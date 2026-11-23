@@ -169,10 +169,10 @@ func tuiOptions() []tui.Option {
 		}
 		l.Session, l.SessionID = tuiSession, tuiSessionID
 		l.EnvSnapshot = tuiEnv // turn-0 environment context (LOOP-7)
-		if delegationEnabled() {
-			l.Delegate = makeDelegate(transport, cwd, modelID) // AGENT-1
-		}
 		mcpEnv.ApplyTo(l)
+		if delegationEnabled() {
+			l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks) // AGENT-1/2/4
+		}
 		if choice.Mode == account.Subscription && hasActive {
 			l.Failover = func(err error) (model.Transport, string) {
 				fix, latched := latchTOSViolation(store, active.ID, err)
@@ -282,8 +282,9 @@ func runHeadless(promptText, format, permission, backend string) int {
 	}
 	l.Mode = mode                    // gate every tool call (§12.2); headless has no approver
 	l.EnvSnapshot = envSnapshot(cwd) // turn-0 environment context (LOOP-7)
+	mcpEnv.ApplyTo(l)
 	if delegationEnabled() {
-		l.Delegate = makeDelegate(transport, cwd, modelID) // AGENT-1
+		l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks) // AGENT-1/2/4
 	}
 	if sess, sid := startSession(cwd); sess != nil {
 		l.Session = sess // persist the run (SESS-1), so gty sessions list|search read it
@@ -305,7 +306,6 @@ func runHeadless(promptText, format, permission, backend string) int {
 			return nil, ""
 		}
 	}
-	mcpEnv.ApplyTo(l)
 	return runtime.RunHeadless(context.Background(), l, promptText, f, os.Stdout)
 }
 
