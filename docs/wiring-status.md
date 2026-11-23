@@ -151,13 +151,23 @@ non-test callers; each is now wired into the running loop and tested:
 - **EXT-2** — DONE (2026-11-24): stdio servers declare from a manifest cache
   without forking at launch, dial on first tool call, and idle-stop after the
   configured timeout (runtime lazyConn + Environment sweep); HTTP dialed at load.
-- **EXT-4** — mid-session MCP tool changes (the Session declared/deferred pool)
-  have no in-loop path.
-- **EDIT-8** (should) — LSP diagnostics are not run after an edit.
-- **TUI-13** (must) — `--screen-reader` does not switch to the linear renderer.
-- **GAPI-1/2** — media/research tools are not registered as in-loop agent tools;
-  execution is billing-gated regardless.
-- **VER-2/3** — the `--review`/`--attempts` verify loop is not driven in the
-  binary; it needs an out-of-family model to grade.
-- **PERF-1..6** — budgets are asserted by constants/tests, not measured against a
-  running process.
+All the always-on and opt-in BUILDABLE behaviours are now wired (CTX-3/4/5,
+LOOP-3/5b/7, AGENT-1/2/4, EXT-2/3, TUI-13, EDIT-8, backend selection, TOOL-3,
+session persistence). What remains is owner-gated or needs an external
+dependency, not a wiring gap I can close:
+
+- **GAPI-1/2** — media/research tools: execution is billing-gated, so declaring
+  them as in-loop agent tools would only ever return a billing error; deferred
+  deliberately until an api-key account with billing exists.
+- **VER-2/3** — the `--review`/`--attempts` verify loop needs an out-of-family
+  model (like the decision-panel lanes) to grade; it is driven by the shipyard
+  verify stage, not the bare binary.
+- **PERF-1..6** — the budgets are asserted by constants/tests; measuring them
+  needs a process sampler against a running build.
+- **EXT-4** — the stable-declared-list invariant holds (build-once + resend);
+  mid-session tool DISCOVERY would need MCP list-changed notifications, which the
+  client does not handle (and there is no other trigger, since Gravity never
+  re-lists a server mid-session).
+- The 7 owner-blocked items (EVAL-3/4/5 live runs, GAPI-3/4 Interactions API,
+  SEC-5 signing cert, ENG-5) and a live subscription generation (non-banned
+  account), unchanged.
