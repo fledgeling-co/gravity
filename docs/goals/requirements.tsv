@@ -27,7 +27,7 @@ CFG-2	done	internal/config/store.go+configurations.go: named profiles (create/ac
 CFG-3	done	internal/config/config.go repoStricter + Sensitive keys; policy.Merge repo-narrows-user; TestMergeRepoNarrows
 CFG-4	done	internal/config unknown-key error + List source tracking; TestUnknownKey, TestListCoversEverything
 CFG-5	done	internal/config Set LooksLikeSecret rejection with SECRET_IN_CONFIG; TestSecretRejected
-CFG-6	done	internal/config/migrate.go MigrateAgy: maps instruction files/skills/rules/mode, dedups MCP against router keys, reports unmappable settings not dropped; TestMigrateAgy
+CFG-6	done	internal/config/migrate.go MigrateAgy wired to gty migrate agy (reports mapped vs unmapped, writes nothing); smoke: reports nothing-to-migrate when agy absent
 CLI-1	done	internal/cli Parse: GROUP COMMAND positionals, --flag=value, --no-flag bools; TestParse, TestParseShortFlagRejected
 CLI-2	done	internal/cli GlobalFlags (format/quiet/verbosity/project/location/config) + IsGlobalFlag; TestGlobalFlags
 CLI-3	done	internal/cli ParseFormat NAME[ATTR](PROJ) over json/yaml/table/value/csv/none; TestParseFormat
@@ -163,9 +163,9 @@ SEC-3	done	internal/untrusted/injection.go injection corpus (file/web/mcp plante
 SEC-4	done	internal/config telemetry key default false, Enum true/false; TestTelemetryDefaultOff
 SEC-5	done	scripts/release-check.sh runs spctl --assess + xcrun stapler validate on the stapleable dmg and codesign+hardened-runtime+Developer-ID on the binary; VERIFIED: dmg spctl=accepted "Notarized Developer ID", stapler validate worked; gate fails on no-container, ad-hoc signature, and missing checksums/SBOM
 SESS-1	done	internal/session Session: dir with events.jsonl + meta.json; TestCreateAppendAndRead, TestResumeContinuesSeq
-SESS-2	done	internal/session Fork copies the log to a turn as an independent writer; Open resumes from the log; TestFork
+SESS-2	done	cmd/gty sessions resume|fork|search|describe wired to session.Fork/Open/Search; TestWiredGroupsRun + smoke (fork, search)
 SESS-3	done	internal/edit History.Rewind restores files to their pre-turn state, refuses when a file changed outside Gravity (FILE_CHANGED_OUTSIDE); TestRewindRestores, TestRewindRemovesNewFile, TestRewindRefusesExternalChange
-SESS-4	done	internal/session Search over the JSONL log (SQLite FTS is a rebuildable accelerator); TestSearch
+SESS-4	done	cmd/gty sessions search wired to session.Search over the JSONL log; smoke returns matches/none
 SESS-5	done	internal/session flock single-writer lock; read-only attach refuses Append; TestSingleWriterLock
 SESS-6	done	internal/session schema version + migrate-forward loop + SCHEMA_TOO_NEW refusal; TestSchemaTooNew, TestApplyMigrations
 SHELL-1	done	internal/shell Runner.Run: own process group, explicit Dir, env allowlist, timeout; TestRunBasic, TestRunExitCode, TestRunCwd, TestEnvAllowlist

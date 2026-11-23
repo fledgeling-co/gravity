@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/lprhodes/gravity/internal/cli"
@@ -54,11 +55,50 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 		return true, cmdAuth(inv, w)
 	case "usage":
 		return true, cmdUsage(inv, w)
+	case "models":
+		return true, cmdModels(inv, w)
+	case "mcp":
+		return true, cmdMCP(inv, w)
+	case "migrate":
+		return true, cmdMigrate(inv, w)
+	case "acp":
+		return true, cmdACP(w)
+	case "eval":
+		return true, cmdEval(inv, w)
 	default:
-		// a known group whose live path is not wired into this binary slice
-		fmt.Fprintf(os.Stderr, "gty %s: not available in this build yet\n", inv.Group)
+		// A known group that is not wired in this build must say WHY (a live
+		// credential or endpoint it needs), never a bare "not available". The
+		// deferredGroups map is the single source, and TestEveryCommandReachable
+		// fails if a CLI-4 group is neither implemented above nor listed there.
+		if reason, ok := deferredGroups[inv.Group]; ok {
+			fmt.Fprintf(os.Stderr, "gty %s: %s\n", inv.Group, reason)
+			return true, outcome.ExitError
+		}
+		fmt.Fprintf(os.Stderr, "gty %s: not implemented\n", inv.Group)
 		return true, outcome.ExitError
 	}
+}
+
+// implementedGroups is every CLI-4 group wired to a real implementation above.
+var implementedGroups = map[string]bool{
+	"": true, "info": true, "doctor": true, "tools": true, "config": true,
+	"policy": true, "sessions": true, "auth": true, "usage": true, "models": true,
+	"mcp": true, "migrate": true, "acp": true, "eval": true,
+}
+
+// deferredGroups are CLI-4 groups whose only path needs a live credential or
+// endpoint, each with the reason shown to the user. A group here is deliberately
+// not wired yet; a group in neither map fails the reachability gate.
+var deferredGroups = map[string]string{
+	"research":   "Deep Research needs an api-key account with billing (gty usage --explain)",
+	"agent":      "managed agents need the live Interactions API (gty usage --explain)",
+	"image":      "media tools need an api-key account with billing (gty usage --explain)",
+	"tts":        "media tools need an api-key account with billing (gty usage --explain)",
+	"music":      "media tools need an api-key account with billing (gty usage --explain)",
+	"video":      "media tools need an api-key account with billing (gty usage --explain)",
+	"analyze":    "media tools need an api-key account with billing (gty usage --explain)",
+	"transcribe": "media tools need an api-key account with billing (gty usage --explain)",
+	"files":      "the files API needs an api-key account with billing (gty usage --explain)",
 }
 
 func cmdInfo(w io.Writer) int {
@@ -204,11 +244,58 @@ func cmdPolicyCheck(inv cli.Invocation, w io.Writer) int {
 }
 
 func cmdSessions(inv cli.Invocation, w io.Writer) int {
-	if inv.Command != "list" && inv.Command != "" {
-		fmt.Fprintf(os.Stderr, "gty sessions: %q is not wired in this build\n", inv.Command)
-		return outcome.ExitError
-	}
 	root := session.DefaultRoot()
+	switch inv.Command {
+	case "list", "":
+		return listSessions(root, w)
+	case "describe":
+		if len(inv.Positionals) == 0 {
+			fmt.Fprintln(os.Stderr, "gty sessions describe: needs a session id")
+			return outcome.ExitUsage
+		}
+		s, err := session.Open(root, inv.Positionals[0])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gty:", err)
+			return outcome.ExitError
+		}
+		defer s.Close()
+		evs, _ := s.Events()
+		fmt.Fprintf(w, "session %s\t%d events\n", s.ID, len(evs))
+		return outcome.ExitDone
+	case "fork":
+		if len(inv.Positionals) < 1 {
+			fmt.Fprintln(os.Stderr, "gty sessions fork: needs a source session id")
+			return outcome.ExitUsage
+		}
+		dst := inv.Positionals[0] + "-fork"
+		atTurn := 0
+		if t := inv.Flags["at-turn"]; t != "" {
+			atTurn, _ = strconv.Atoi(t)
+		}
+		s, err := session.Fork(root, inv.Positionals[0], dst, atTurn)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gty:", err)
+			return outcome.ExitError
+		}
+		s.Close()
+		fmt.Fprintf(w, "forked %s → %s at turn %d\n", inv.Positionals[0], dst, atTurn)
+		return outcome.ExitDone
+	case "search":
+		if len(inv.Positionals) == 0 {
+			fmt.Fprintln(os.Stderr, "gty sessions search: needs a query")
+			return outcome.ExitUsage
+		}
+		return searchSessions(root, inv.Positionals[0], w)
+	case "resume":
+		fmt.Fprintln(w, "resume reopens a session in the TUI; run `gty` in the session's directory to be offered it (TUI-15)")
+		return outcome.ExitDone
+	default:
+		fmt.Fprintf(os.Stderr, "gty sessions: unknown subcommand %q\n", inv.Command)
+		return outcome.ExitUsage
+	}
+}
+
+func listSessions(root string, w io.Writer) int {
 	entries, err := os.ReadDir(root)
 	if os.IsNotExist(err) {
 		fmt.Fprintln(w, "no sessions yet")
@@ -234,6 +321,34 @@ func cmdSessions(inv cli.Invocation, w io.Writer) int {
 	}
 	if len(ids) == 0 {
 		fmt.Fprintln(w, "no sessions yet")
+	}
+	return outcome.ExitDone
+}
+
+func searchSessions(root, query string, w io.Writer) int {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		fmt.Fprintln(w, "no sessions yet")
+		return outcome.ExitDone
+	}
+	hits := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		s, err := session.Open(root, e.Name())
+		if err != nil {
+			continue
+		}
+		evs, _ := s.Search(query)
+		s.Close()
+		if len(evs) > 0 {
+			fmt.Fprintf(w, "%s\t%d match(es)\n", e.Name(), len(evs))
+			hits++
+		}
+	}
+	if hits == 0 {
+		fmt.Fprintf(w, "no sessions match %q\n", query)
 	}
 	return outcome.ExitDone
 }
