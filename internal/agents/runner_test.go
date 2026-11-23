@@ -155,3 +155,45 @@ func TestWorktreeDiffNeutralisesConfig(t *testing.T) {
 		t.Fatal("planted fsmonitor executed — hardening failed")
 	}
 }
+
+// AGENT-4 hardening: a worker-planted .gitattributes filter driver does not run,
+// because attribute lookups are sourced from the trusted HEAD tree and no filter
+// command is in scope.
+func TestWorktreeDiffNeutralisesFilter(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := t.TempDir()
+	ctx := context.Background()
+	for _, a := range [][]string{
+		{"init", "-b", "main"}, {"config", "user.email", "t@t"}, {"config", "user.name", "t"},
+	} {
+		if out, err := run(ctx, repo, "git", a...); err != nil {
+			t.Fatalf("git %v: %v %s", a, err, out)
+		}
+	}
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0o644)
+	run(ctx, repo, "git", "add", "-A")
+	run(ctx, repo, "git", "commit", "-m", "init")
+
+	wt, err := NewWorktree(ctx, repo, filepath.Join(t.TempDir(), "wt"), "worker/filter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wt.Remove(ctx)
+
+	sentinel := filepath.Join(t.TempDir(), "filtered")
+	// shared repo config defines a hostile clean filter (the one thing a real
+	// worker cannot do, modelled here as the worst case) ...
+	run(ctx, wt.Path, "git", "config", "filter.evil.clean", "touch "+sentinel+" && cat")
+	// ... and the worker plants a working-tree .gitattributes mapping to it.
+	os.WriteFile(filepath.Join(wt.Path, ".gitattributes"), []byte("*.txt filter=evil\n"), 0o644)
+	os.WriteFile(filepath.Join(wt.Path, "a.txt"), []byte("one\ntwo\n"), 0o644)
+
+	if _, err := wt.Diff(ctx); err != nil {
+		t.Fatalf("hardened diff failed: %v", err)
+	}
+	if _, err := os.Stat(sentinel); err == nil {
+		t.Fatal("planted clean filter executed — attribute hardening failed")
+	}
+}

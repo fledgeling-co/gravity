@@ -182,7 +182,7 @@ TOOL-4	done	internal/tools CapOutput 32KB cap → head+tail+size+artifact note; 
 TOOL-5	done	internal/errs actionable errors: what happened + Fix() (e.g. EDIT_TARGET_NOT_UNIQUE carries count + 'add surrounding lines or set AllowMultiple'); TestRender, TestAIPEnvelope
 TOOL-6	done	internal/tools ToolChoice (auto/any/none/validated) + PreferredChoice=validated when supported; TestToolChoice
 TOOL-7	done	internal/tools BashOnlySurface (run_command+view_file) configuration; TestBashOnlySurface
-TUI-1	todo	
+TUI-1	done	internal/theme/material.go Material role model: baseline light/dark tones per role, exact CIELAB L*→sRGB tonal mapping for neutral roles, brand-seeded primary/error; TestBaselineTones/ToneMonotone/RoleContrastBothModes
 TUI-10	done	internal/tui RenderApproval: inline command + reviewer fields + rule + three yes scopes; TestRenderApproval
 TUI-11	done	internal/tui DefaultKeys (esc interrupt, esc-esc clear, ? help) + KeyFor + EscClearTimeout; keybindings.yaml overridable; TestKeys
 TUI-12	done	internal/tui Glyphs small fixed set (✓✗●○◐▸⋯) with ASCII fallbacks + labels; TestGlyphs

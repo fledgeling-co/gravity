@@ -82,22 +82,49 @@ func run(ctx context.Context, dir, name string, args ...string) (string, error) 
 	return string(out), err
 }
 
-// hardenedGit is the config a worker's worktree runs git under, so a worker that
-// plants hostile git config or hooks in its own checkout cannot turn a routine
-// `git add`/`git diff` into command execution (the worktree is written by a
-// model-driven worker, so its contents are untrusted). The edit engine already
-// denies writes to `.git` paths (SBX-2); this neutralises the config that would
-// matter even if one slipped through.
+// hardenedGit is the config a worker's worktree runs git under. A worker's
+// worktree is written by a model-driven worker, so its contents are untrusted.
+// Two layers protect the routine `git add`/`git diff`:
+//
+//  1. isolateEnv strips system and global git config and attributes from the
+//     environment, so no user-level or machine-level config (and no planted
+//     global filter/hook) is in scope at all.
+//  2. these -c overrides neutralise the per-repo config that git worktrees share,
+//     covering hooks, fsmonitor, external diff/pager, ssh and attribute files.
+//
+// An in-tree `.gitattributes` cannot trigger a clean/smudge filter on its own:
+// the filter *command* must be defined in git config, which (1) and (2) deny and
+// which the edit engine refuses to write (SBX-2 blocks `.git/config`). As a third
+// layer, isolateEnv sets GIT_ATTR_SOURCE=HEAD so attribute lookups read the
+// trusted committed tree, not a worker-planted working-tree `.gitattributes`.
 var hardenedGit = []string{
 	"-c", "core.hooksPath=/dev/null",
 	"-c", "core.fsmonitor=false",
 	"-c", "diff.external=",
 	"-c", "core.pager=cat",
 	"-c", "core.sshCommand=false",
+	"-c", "core.attributesFile=/dev/null",
 }
 
-// git runs a hardened git subcommand inside the worktree.
+// isolateEnv is the environment for a worktree git call: no system config, an
+// empty global config, and no system attributes, so only the repo config (itself
+// neutralised by hardenedGit) is in scope.
+func isolateEnv() []string {
+	return append(os.Environ(),
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_ATTR_NOSYSTEM=1",
+		"GIT_ATTR_SOURCE=HEAD",
+	)
+}
+
+// git runs a hardened, config-isolated git subcommand inside the worktree.
 func (w *Worktree) git(ctx context.Context, args ...string) (string, error) {
 	full := append(append([]string{}, hardenedGit...), args...)
-	return run(ctx, w.Path, "git", full...)
+	cmd := exec.CommandContext(ctx, "git", full...)
+	cmd.Dir = w.Path
+	cmd.Env = isolateEnv()
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
