@@ -44,9 +44,10 @@ Last reviewed: 2026-11-24.
 - Web search (TOOL-3): the api-key request declares the Gemini built-in
   `google_search` and `url_context` tool blocks alongside the function
   declarations, gated by the `tools.web_search` setting (default on). A model
-  that rejects the built-in + function combination is the one untested live risk;
-  the setting turns it off without a code change (`TestBuildAPIKeyTransport` /
-  `TestBuildAPIKeyTransportNoWebSearch`).
+  that rejects the combination needs tool_config.includeServerSideToolInvocations,
+  which the request now sets; verified live 2026-11-24 — the api-key endpoint
+  stopped rejecting the combination and returned only a transient load error
+  (`TestBuildAPIKeyTransport` / `TestBuildAPIKeyTransportNoWebSearch`).
 - Plugins and skills (§15.2, EXT-7): one composition root
   (`runtime.AssembleEnvironment`) merges each installed plugin's `.mcp.json`
   servers, skill dirs and hook file with the user's own config, and both the
@@ -106,10 +107,11 @@ Antigravity CLI. An honest User-Agent gets `UNSUPPORTED_CLIENT` [P1].
   `TestSubscriptionWireHeadersMatchAgy` fails on any other header; arming it with
   an injected `X-Goog-Api-Client` made it fail. No Gravity, telemetry or
   `x-goog-api-client` header reaches Google on this path.
-- **The binary does not use this path yet.** `gty` and `gty -p` build only the
-  api-key transport (`x-goog-api-key` to `generativelanguage.googleapis.com`).
-  That is a normal public-API call and does not present as agy. The
-  subscription transport is built and header-tested but no command constructs it.
+- **Backend selection is now wired (decision 2026-11-24).** `gty` and `gty -p`
+  select the backend by the active account's mode (resolveBackend); a subscription
+  account builds the present-as-agy transport, api-key is the default/fallback.
+  So the subscription transport IS constructed when a subscription account is
+  active; live generation on it stays BLOCKED on a non-banned account.
 - **The four live-only unknowns are now settled** (verified 2026-11-24): the
   keyring token format (decoded by `token.go`), the envelope's `project` (set from
   the `loadCodeAssist` binding), the bootstrap itself (`bootstrap.go`), and that

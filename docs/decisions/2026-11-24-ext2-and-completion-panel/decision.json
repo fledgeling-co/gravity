@@ -1,0 +1,33 @@
+{
+  "lang": "en-AU",
+  "title": "How to implement EXT-2's lazy MCP lifecycle, and the honest PRD-completion verdict",
+  "kicker": "gravity · decision · 24 November 2026",
+  "status": "decided",
+  "decision": {
+    "option": "B",
+    "summary": "Implement EXT-2 as lazy-start with cached manifests: persist each stdio server's tool list keyed by a hash of its command/args/env, declare from the cache without dialing at launch, dial a stdio server only on its first real tool call and idle-stop it after, revalidate on dial with changes taking effect next session; a cache miss falls back to today's assembly dial; HTTP servers are untouched. And the honest verdict: the PRD is NOT 100% implemented — many requirements are component-built but have no non-test caller, so they never run in the loop.",
+    "confidence": "high",
+    "tally": "2 of 2 valid lanes (Fable, Wonder); 3 unavailable"
+  },
+  "why": "Both reachable lanes independently chose B at high confidence: A still forks every stdio server at launch, breaching EXT-2's first clause and the one-process idle budget (prd.md:436, prd.md:611), and C leaves a must-requirement unimplemented while the ledger says done. More importantly, both lanes audited the code against the PRD and found the same thing: the component gate is green but a large set of requirements have no non-test caller and so never execute in the running binary — context masking/compaction (CTX-3/4/5), next-speaker and the second loop-detection layer and the turn-0 env snapshot (LOOP-3/5b/7), subagent delegation and the verify/review loop (AGENT-1..4, VER-2/3, LOOP-10), the media/research tools (GAPI-1/2), LSP diagnostics (EDIT-8), screen-reader mode (TUI-13), and the MCP session pool (EXT-4). Verified by grep: each has zero non-test callers in internal/runtime and cmd/gty.",
+  "next": [
+    { "action": "Implement EXT-2 as B; wire the confirmed unwired requirements into the loop, load-bearing first (compaction, next-speaker, delegation).", "needs_confirmation": false },
+    { "action": "Run the eval baselines and any live subscription generation.", "needs_confirmation": true }
+  ],
+  "options": [
+    { "id": "B", "label": "Lazy-start + cached manifests", "outcome": "chosen", "votes": ["Fable","Wonder"], "reason": "The only option meeting start-on-first-use plus fixed declarations; the cache is the necessary prior knowledge." },
+    { "id": "A", "label": "Idle-stop only", "outcome": "dismissed", "votes": [], "reason": "Still forks every stdio server at launch, so EXT-2's first clause and the idle budget stay failed." },
+    { "id": "C", "label": "Leave as documented refinement", "outcome": "dismissed", "votes": [], "reason": "EXT-2 is a must; documentation is not implementation." }
+  ],
+  "models": [
+    { "name": "Fable", "model": "claude-fable-5-2", "verdict": "chose", "option": "B", "position": "Chose B; found EXT-2/3/4, CTX-3/4/5, LOOP-3/5b/7, AGENT/VER, GAPI-1/2, EDIT-8, TUI-13, SBX-6, PERF unwired or thinner than spec." },
+    { "name": "Wonder", "model": "muse-wonder-full-1.0", "verdict": "chose", "option": "B", "position": "Chose B; found EXT-2/3/4, GAPI-2, PERF, EVAL-3/4/5, EDIT-6/7, SESS-4 thinner than spec, and a stale wiring-status contradiction." },
+    { "name": "Astra", "model": "gpt-6.2-astra", "verdict": "failed", "option": "", "position": "Unavailable — codex usage limit." },
+    { "name": "Argon", "model": "gemini-4-argon-medium (agy)", "verdict": "failed", "option": "", "position": "Unavailable — 403 TOS_VIOLATION (the banned account)." },
+    { "name": "Carbon", "model": "gemini-4-carbon-medium (agy)", "verdict": "failed", "option": "", "position": "Unavailable — 403 TOS_VIOLATION (the banned account)." }
+  ],
+  "dissent": "",
+  "evidence": ["docs/prd.md:436","docs/prd.md:611","internal/runtime/mcp.go:35","internal/mcp/mcp.go:51","internal/ctx/compact.go","internal/loop/loop.go:26","docs/goals/requirements.tsv:83"],
+  "made": ["Five frontier lanes briefed; three unavailable (two agy lanes hit the account ToS ban, codex over its usage limit). Claude Fable (in-family) and Meta Wonder (independent) both chose B and both audited the code for gaps; their no-caller findings were verified by grep. No round two: the valid lanes agreed."],
+  "source": "docs/decisions/2026-11-24-ext2-and-completion-panel/"
+}

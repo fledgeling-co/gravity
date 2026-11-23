@@ -1,0 +1,5 @@
+error: This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.
+AGY_ERROR: {"short_error":"PERMISSION_DENIED (code 403): This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.","status":"PERMISSION_DENIED","error_code":403,"code_kind":"http","retryable":false,"error_id":"3aa24cf5-9b11-480d-b40b-c9d4f972dd6f-1"}
+model=gemini-4-carbon-medium
+effort=medium
+rc=3

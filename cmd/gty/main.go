@@ -152,6 +152,9 @@ func tuiOptions() []tui.Option {
 		}
 		transport = apiTransport
 	}
+	// One session for the whole interactive conversation (SESS-1); each turn's loop
+	// appends to it, so gty sessions list|search read it. Released on process exit.
+	tuiSession, tuiSessionID := startSession(cwd)
 	runner := func(ctx context.Context, promptText string) <-chan tui.SessionEvent {
 		ch := make(chan tui.SessionEvent, 16)
 		l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(false), modelID, loop.Budget{MaxTurns: 50})
@@ -159,6 +162,7 @@ func tuiOptions() []tui.Option {
 			go func() { ch <- tui.EvErr{Err: err}; close(ch) }()
 			return ch
 		}
+		l.Session, l.SessionID = tuiSession, tuiSessionID
 		mcpEnv.ApplyTo(l)
 		if choice.Mode == account.Subscription && hasActive {
 			l.Failover = func(err error) (model.Transport, string) {
@@ -264,6 +268,11 @@ func runHeadless(promptText, format, permission, backend string) int {
 		return outcome.ExitError
 	}
 	l.Mode = mode // gate every tool call (§12.2); headless has no approver
+	if sess, sid := startSession(cwd); sess != nil {
+		l.Session = sess // persist the run (SESS-1), so gty sessions list|search read it
+		l.SessionID = sid
+		defer sess.Close()
+	}
 	// A generation-time TOS_VIOLATION (the banned account's bootstrap passes; only
 	// generation 403s) latches the account so later runs stop before any network
 	// call (AUTH-13a). It is terminal and never swaps backend.

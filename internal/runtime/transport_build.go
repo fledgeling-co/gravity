@@ -23,7 +23,18 @@ type apiKeyBody struct {
 	Contents          []model.Content `json:"contents"`
 	SystemInstruction *sysInstruction `json:"systemInstruction,omitempty"`
 	Tools             []any           `json:"tools,omitempty"`
+	ToolConfig        *toolConfig     `json:"toolConfig,omitempty"`
 	GenerationConfig  genConfig       `json:"generationConfig"`
+}
+
+// toolConfig carries the flag the API requires when built-in tools (google_search,
+// url_context) are combined with function declarations: without
+// includeServerSideToolInvocations the endpoint rejects the request
+// ("Please enable tool_config.include_server_side_tool_invocations to use Built-in
+// tools with Function calling", observed live 2026-11-24). Set only when web
+// search is on, so a functions-only request is unchanged (TOOL-3).
+type toolConfig struct {
+	IncludeServerSideToolInvocations bool `json:"includeServerSideToolInvocations"`
 }
 
 // apiToolBlock wraps the function declarations as the API expects.
@@ -58,16 +69,18 @@ func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string, web
 		Build: func(r model.Request) ([]byte, error) {
 			r = r.WithDefaults()
 			toolBlocks := []any{apiToolBlock{FunctionDeclarations: append(tools.FunctionDeclarations(), extraDecls...)}}
+			body := apiKeyBody{
+				Contents:         r.Contents,
+				GenerationConfig: genConfig{MaxOutputTokens: r.Config.MaxOutputTokens},
+			}
 			if webSearch {
 				for _, b := range tools.WebSearchToolBlocks() {
 					toolBlocks = append(toolBlocks, b)
 				}
+				// combining built-ins with functions requires this flag (TOOL-3)
+				body.ToolConfig = &toolConfig{IncludeServerSideToolInvocations: true}
 			}
-			body := apiKeyBody{
-				Contents:         r.Contents,
-				GenerationConfig: genConfig{MaxOutputTokens: r.Config.MaxOutputTokens},
-				Tools:            toolBlocks,
-			}
+			body.Tools = toolBlocks
 			if strings.TrimSpace(r.System) != "" {
 				body.SystemInstruction = &sysInstruction{Parts: []model.Part{{Text: r.System}}}
 			}

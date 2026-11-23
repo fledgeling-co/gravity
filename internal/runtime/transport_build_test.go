@@ -46,6 +46,9 @@ func TestBuildAPIKeyTransport(t *testing.T) {
 	if !strings.Contains(gotBody, "google_search") || !strings.Contains(gotBody, "url_context") {
 		t.Errorf("web search on: body should declare the built-in tools (TOOL-3): %s", gotBody)
 	}
+	if !strings.Contains(gotBody, "includeServerSideToolInvocations") {
+		t.Errorf("web search on: body must set tool_config.includeServerSideToolInvocations (TOOL-3, required to combine built-ins with functions): %s", gotBody)
+	}
 }
 
 // TOOL-3: with web search off, the built-in tool blocks are not sent.

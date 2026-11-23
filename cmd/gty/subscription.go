@@ -16,6 +16,7 @@ import (
 	"github.com/lprhodes/gravity/internal/keyring"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/runtime"
+	"github.com/lprhodes/gravity/internal/session"
 )
 
 // Building the present-as-agy subscription transport (AUTH-1..10). This composes
@@ -134,4 +135,20 @@ func conversationSessionID() string {
 	_, _ = rand.Read(b[:])
 	v := int64(binary.BigEndian.Uint64(b[:]))
 	return strconv.FormatInt(v, 10)
+}
+
+// startSession creates and attaches a session so a run is persisted (SESS-1), the
+// record gty sessions list|describe|search|resume|fork read. A failure to create
+// it is not fatal — the run proceeds without a persisted record rather than not
+// running — but it is reported, because a silently unsaved run is the gap this
+// fixes.
+func startSession(cwd string) (*session.Session, string) {
+	id := time.Now().UTC().Format("20060102T150405") + "-" + newUUID()[:8]
+	s, err := session.Create(session.DefaultRoot(), id)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gty: could not create a session record (the run will not be saved):", err)
+		return nil, ""
+	}
+	_ = s.RecordWorkDir(cwd)
+	return s, id
 }
