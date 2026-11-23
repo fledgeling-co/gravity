@@ -68,10 +68,26 @@ func (macKeyring) Get(ctx context.Context, service, account string) (string, err
 }
 
 func (macKeyring) Set(ctx context.Context, service, account, secret string) error {
-	// -U updates an existing item rather than failing on a duplicate.
-	_, err := output(ctx, "security", "add-generic-password",
-		"-s", service, "-a", account, "-w", secret, "-U")
-	return err
+	// Pass the command on stdin via `security -i`, never the secret in argv, so it
+	// is not visible in the process table. -U updates an existing item. Values are
+	// quoted for security(1)'s own argument tokenizer.
+	cmd := exec.CommandContext(ctx, "security", "-i")
+	script := fmt.Sprintf("add-generic-password -U -s %s -a %s -w %s\n",
+		secQuote(service), secQuote(account), secQuote(secret))
+	cmd.Stdin = strings.NewReader(script)
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("security add-generic-password: %w: %s", err, strings.TrimSpace(errb.String()))
+	}
+	return nil
+}
+
+// secQuote double-quotes a value for security(1)'s interactive tokenizer,
+// escaping backslash and double quote so a secret with either is passed intact.
+func secQuote(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	return `"` + r.Replace(s) + `"`
 }
 
 func (macKeyring) Delete(ctx context.Context, service, account string) error {

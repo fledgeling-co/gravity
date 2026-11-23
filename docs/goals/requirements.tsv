@@ -89,7 +89,7 @@ EXT-7	done	internal/ext DiscoverSkills from .agents/skills + ~/.config/gravity/s
 EXT-8	done	internal/ext ParseCommand: slash command Markdown with YAML front matter → description + body; TestParseCommand
 EXT-9	done	internal/ext HookInput schema (event/session/turn/payload) + Encode + HookTimeout=10s + WrapUntrusted; TestHookInputEncode, TestWrapUntrusted
 GAPI-1	done	internal/gemapi Registered: native tools always, media tools only when CLI detected or --enable-media-tools; TestRegistered
-GAPI-1a	todo	
+GAPI-1a	done	internal/gemapi/subprocess.go SubprocessEnv injects active-account GEMINI_API_KEY and scrubs the CLI own auth vars; SpawnMedia fails fast (no install prompt) when CLI/key absent; TestSubprocessEnv/SpawnMediaFailsFast
 GAPI-2	done	internal/gemapi BySlash slash↔tool map (policy-gated agent tools + TUI slash commands); TestBySlash
 GAPI-3	blocked	Deep Research managed agent needs live Interactions API + api-key billing; owner-gated
 GAPI-4	blocked	managed-agent plumbing (environments/webhooks/triggers) needs live API; not a 1.0 gate; owner-gated
@@ -113,7 +113,7 @@ LOOP-7	done	internal/loop EnvSnapshotCommand (pwd/ls-20/git/versions/pkg-mgrs/me
 LOOP-8	done	internal/loop DefaultPhaseThinking: plan/verify high, act medium; TestPhaseThinking
 LOOP-9	done	internal/loop TimeSignal elapsed/budget, off by default; TestTimeSignal
 MODEL-1	done	internal/model BackendKind (subscription/api-key/vertex/gateway/acp) + v1internal endpoints + content/part canonical history behind one interface; TestEndpointURLs, TestEnvelope
-MODEL-10	todo	
+MODEL-10	done	internal/model/gateway.go BuildGatewayBody (Gemini roles→OpenAI messages, system+max_tokens) + GatewayRequest (chat/completions, Bearer); TestBuildGatewayBody/GatewayRequest
 MODEL-11	done	internal/model Registry: model ids as data (Gemini 4 family), Default + Register override; TestRegistry
 MODEL-12	done	deferred by design (not built for 1.0); content/part canonical history (MODEL-1) keeps a future stateless Interactions adapter single, not a rewrite
 MODEL-13	done	internal/model Limiter: concurrency cap across loop/subagents/helpers; Acquire waits; TestLimiter

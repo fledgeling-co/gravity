@@ -34,3 +34,11 @@ func TestServiceIsGravityOwned(t *testing.T) {
 		t.Errorf("service name must be Gravity-owned, got %q", Service)
 	}
 }
+
+// A secret with quotes/backslashes is quoted intact for security(1), and never
+// passed in argv (Set writes it to stdin).
+func TestSecQuote(t *testing.T) {
+	if secQuote(`a"b\c`) != `"a\"b\\c"` {
+		t.Errorf("secQuote wrong: %s", secQuote(`a"b\c`))
+	}
+}
