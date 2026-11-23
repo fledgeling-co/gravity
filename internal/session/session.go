@@ -45,11 +45,11 @@ const (
 
 // Event is one line of the JSONL log.
 type Event struct {
-	Seq  int             `json:"seq"`
-	Type EventType       `json:"type"`
-	Turn int             `json:"turn"`
-	Time time.Time       `json:"ts"`
-	Data map[string]any  `json:"data,omitempty"`
+	Seq  int            `json:"seq"`
+	Type EventType      `json:"type"`
+	Turn int            `json:"turn"`
+	Time time.Time      `json:"ts"`
+	Data map[string]any `json:"data,omitempty"`
 }
 
 type meta struct {
@@ -63,11 +63,11 @@ type Session struct {
 	Dir      string
 	ReadOnly bool
 
-	mu     sync.Mutex
-	log    *os.File
-	lock   *os.File
-	seq    int
-	now    func() time.Time
+	mu   sync.Mutex
+	log  *os.File
+	lock *os.File
+	seq  int
+	now  func() time.Time
 }
 
 // DefaultRoot is the sessions root: $XDG_STATE_HOME/gravity/sessions or

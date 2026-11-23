@@ -9,21 +9,21 @@ package errs
 // code, meaning and fix, and docs/errors.md is regenerated (see TestErrorsDoc).
 
 const (
-	ReasonSandboxUnavailable    Reason = "SANDBOX_UNAVAILABLE"
-	ReasonPathOutsideWorkspace  Reason = "PATH_OUTSIDE_WORKSPACE"
-	ReasonEditTargetNotUnique   Reason = "EDIT_TARGET_NOT_UNIQUE"
-	ReasonModelRateLimited      Reason = "MODEL_RATE_LIMITED"
-	ReasonPolicyApprovalRequired Reason = "POLICY_APPROVAL_REQUIRED"
-	ReasonUnsupportedClient     Reason = "UNSUPPORTED_CLIENT"
+	ReasonSandboxUnavailable      Reason = "SANDBOX_UNAVAILABLE"
+	ReasonPathOutsideWorkspace    Reason = "PATH_OUTSIDE_WORKSPACE"
+	ReasonEditTargetNotUnique     Reason = "EDIT_TARGET_NOT_UNIQUE"
+	ReasonModelRateLimited        Reason = "MODEL_RATE_LIMITED"
+	ReasonPolicyApprovalRequired  Reason = "POLICY_APPROVAL_REQUIRED"
+	ReasonUnsupportedClient       Reason = "UNSUPPORTED_CLIENT"
 	ReasonSubscriptionAuthExpired Reason = "SUBSCRIPTION_AUTH_EXPIRED"
-	ReasonBudgetExhausted       Reason = "BUDGET_EXHAUSTED"
-	ReasonSchemaTooNew          Reason = "SCHEMA_TOO_NEW"
-	ReasonUnknownConfigKey      Reason = "UNKNOWN_CONFIG_KEY"
-	ReasonSecretInConfig        Reason = "SECRET_IN_CONFIG"
-	ReasonInvalidConfigValue    Reason = "INVALID_CONFIG_VALUE"
-	ReasonSessionLocked         Reason = "SESSION_LOCKED"
-	ReasonSessionReadOnly       Reason = "SESSION_READ_ONLY"
-	ReasonSchemaMigrationMissing Reason = "SCHEMA_MIGRATION_MISSING"
+	ReasonBudgetExhausted         Reason = "BUDGET_EXHAUSTED"
+	ReasonSchemaTooNew            Reason = "SCHEMA_TOO_NEW"
+	ReasonUnknownConfigKey        Reason = "UNKNOWN_CONFIG_KEY"
+	ReasonSecretInConfig          Reason = "SECRET_IN_CONFIG"
+	ReasonInvalidConfigValue      Reason = "INVALID_CONFIG_VALUE"
+	ReasonSessionLocked           Reason = "SESSION_LOCKED"
+	ReasonSessionReadOnly         Reason = "SESSION_READ_ONLY"
+	ReasonSchemaMigrationMissing  Reason = "SCHEMA_MIGRATION_MISSING"
 )
 
 // entry is one catalogue row.

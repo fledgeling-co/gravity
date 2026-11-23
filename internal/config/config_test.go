@@ -94,9 +94,9 @@ func TestSecretRejected(t *testing.T) {
 
 func TestEnvKey(t *testing.T) {
 	cases := map[string]string{
-		"model.default":   "GRAVITY_MODEL_DEFAULT",
+		"model.default":            "GRAVITY_MODEL_DEFAULT",
 		"mcp.idle_timeout_minutes": "GRAVITY_MCP_IDLE_TIMEOUT_MINUTES",
-		"theme":           "GRAVITY_THEME",
+		"theme":                    "GRAVITY_THEME",
 	}
 	for key, want := range cases {
 		if got := EnvKey(key); got != want {
