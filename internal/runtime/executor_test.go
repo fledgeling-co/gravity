@@ -152,3 +152,17 @@ func TestRunCommandCwdEscape(t *testing.T) {
 		t.Errorf("default cwd should be the workspace root: %+v", r)
 	}
 }
+
+// AGENT-2: a subagent executor refuses a tool outside its allowed subset.
+func TestExecutorAllowedTools(t *testing.T) {
+	e, dir := newExec(t)
+	e.AllowedTools = map[string]bool{"view_file": true, "grep_search": true} // read-only subset
+	os.WriteFile(filepath.Join(dir, "a.go"), []byte("package main\n"), 0o644)
+	if r := e.Execute(context.Background(), call("view_file", map[string]any{"path": "a.go"})); r.IsError {
+		t.Errorf("an allowed tool should run: %+v", r)
+	}
+	r := e.Execute(context.Background(), call("write_to_file", map[string]any{"path": "b.go", "content": "x"}))
+	if !r.IsError || !strings.Contains(r.Output, "not available to this subagent") {
+		t.Errorf("a tool outside the subset must be refused (AGENT-2): %+v", r)
+	}
+}

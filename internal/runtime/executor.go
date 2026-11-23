@@ -60,6 +60,10 @@ type Executor struct {
 	// when every MCP tool is declared directly. tool_search searches it and
 	// mcp_invoke calls into MCP by name; both are declared in the deferred case.
 	MCPDeferred []MCPToolDoc
+	// AllowedTools, when non-nil, restricts which tools this executor will run
+	// (AGENT-2): a subagent gets only its kind's subset, so a read-only subagent
+	// cannot write. nil means every tool is allowed (the primary agent).
+	AllowedTools map[string]bool
 }
 
 // outputCap bounds a tool result's text (TOOL-4); CapOutput shapes the overflow.
@@ -69,6 +73,9 @@ const grepMatchCap = 200
 // an error result, not a panic, so a hallucinated tool name ends the call
 // cleanly.
 func (e *Executor) Execute(ctx context.Context, call model.FunctionCall) ToolResult {
+	if e.AllowedTools != nil && !e.AllowedTools[call.Name] {
+		return errResult("tool %q is not available to this subagent", call.Name)
+	}
 	switch call.Name {
 	case "view_file":
 		return e.viewFile(call.Args)

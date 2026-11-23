@@ -55,14 +55,20 @@ func allModelDecls(env *runtime.Environment) []runtime.MCPDecl {
 	return env.MCPDecls
 }
 
-// webSearchEnabled resolves the tools.web_search setting (default true, TOOL-3):
-// whether the Gemini built-in google_search / url_context tools are declared.
-func webSearchEnabled() bool {
+// configResolver builds a config resolver with the env and the active named
+// configuration applied, for reading a setting's effective value.
+func configResolver() *config.Resolver {
 	r := config.New().WithEnv(os.Getenv)
 	if cfg, err := config.LoadConfiguration(""); err == nil {
 		_ = cfg.ApplyTo(r)
 	}
-	v, err := r.Get("tools.web_search")
+	return r
+}
+
+// webSearchEnabled resolves the tools.web_search setting (default true, TOOL-3):
+// whether the Gemini built-in google_search / url_context tools are declared.
+func webSearchEnabled() bool {
+	v, err := configResolver().Get("tools.web_search")
 	if err != nil {
 		return true
 	}

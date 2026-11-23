@@ -78,6 +78,7 @@ var registry = map[string]Spec{
 	"theme":                    {Default: "auto", Doc: "colour theme (TUI-3)", Enum: []string{"auto", "light", "dark"}},
 	"telemetry":                {Default: "false", Doc: "export OpenTelemetry traces to a user endpoint (SEC-4); off by default", Enum: []string{"true", "false"}},
 	"tools.web_search":         {Default: "true", Doc: "declare the Gemini built-in google_search and url_context tools so the model can search the web (TOOL-3)", Enum: []string{"true", "false"}},
+	"agents.enabled":           {Default: "false", Doc: "declare the delegate tool so the model can spawn subagents (AGENT-1/5); off by default", Enum: []string{"true", "false"}},
 }
 
 // Register adds a key to the schema. It panics on a duplicate, a programmer

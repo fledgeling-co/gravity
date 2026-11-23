@@ -146,7 +146,11 @@ func tuiOptions() []tui.Option {
 		if apiKey == "" {
 			return opts // no runner; the TUI shows the first-run screen (and /plugins still works)
 		}
-		apiTransport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearch, allModelDecls(mcpEnv)...)
+		extra := allModelDecls(mcpEnv)
+		if delegationEnabled() {
+			extra = append(extra, delegateDeclaration())
+		}
+		apiTransport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearch, extra...)
 		if err != nil {
 			return opts
 		}
@@ -165,6 +169,9 @@ func tuiOptions() []tui.Option {
 		}
 		l.Session, l.SessionID = tuiSession, tuiSessionID
 		l.EnvSnapshot = tuiEnv // turn-0 environment context (LOOP-7)
+		if delegationEnabled() {
+			l.Delegate = makeDelegate(transport, cwd, modelID) // AGENT-1
+		}
 		mcpEnv.ApplyTo(l)
 		if choice.Mode == account.Subscription && hasActive {
 			l.Failover = func(err error) (model.Transport, string) {
@@ -256,7 +263,11 @@ func runHeadless(promptText, format, permission, backend string) int {
 			fmt.Fprintln(os.Stderr, "gty: headless runs need an api-key account; run gty auth login and select one, or set GEMINI_API_KEY")
 			return outcome.ExitError
 		}
-		apiTransport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearch, allModelDecls(mcpEnv)...)
+		extra := allModelDecls(mcpEnv)
+		if delegationEnabled() {
+			extra = append(extra, delegateDeclaration())
+		}
+		apiTransport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearch, extra...)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "gty:", err)
 			return outcome.ExitError
@@ -271,6 +282,9 @@ func runHeadless(promptText, format, permission, backend string) int {
 	}
 	l.Mode = mode                    // gate every tool call (§12.2); headless has no approver
 	l.EnvSnapshot = envSnapshot(cwd) // turn-0 environment context (LOOP-7)
+	if delegationEnabled() {
+		l.Delegate = makeDelegate(transport, cwd, modelID) // AGENT-1
+	}
 	if sess, sid := startSession(cwd); sess != nil {
 		l.Session = sess // persist the run (SESS-1), so gty sessions list|search read it
 		l.SessionID = sid

@@ -1,6 +1,6 @@
 id	status	evidence
-AGENT-1	done	internal/agents/runner.go Runner.Spawn: goroutine subagents with own context, ToolSubset and Limits budget, no process; TestRunnerSpawn/WallClock
-AGENT-2	done	internal/agents Kind explore/review/worker + ToolSubset per kind; TestToolSubsets, TestCanWrite
+AGENT-1	done	internal/agents Runner.Spawn (goroutine subagents, no process) WIRED into the loop: cmd makeDelegate sets l.Delegate, the delegate tool runs a subagent loop over the same transport with a bounded budget; TestMakeDelegate, TestRunnerSpawn
+AGENT-2	done	internal/agents ToolSubset per kind enforced by the subagent Executor.AllowedTools (a read-only explore/review subagent is refused a write tool); TestExecutorAllowedTools, TestToolSubsets
 AGENT-3	done	internal/agents MaxDepth=1, MaxConcurrency=3, Limits token/wall; TestCaps
 AGENT-4	done	internal/agents/worktree.go Worktree add/Diff/Apply/Remove: worker writes only in its git worktree, parent applies/rejects the diff; TestWorktreeDiffApply
 AGENT-5	done	internal/prompt Delegation section: when to delegate (independent/sizeable/read-heavy) and not (few calls / self-check); TestDelegationGuidance
