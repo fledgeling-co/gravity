@@ -168,13 +168,13 @@ SESS-3	todo
 SESS-4	todo	
 SESS-5	done	internal/session flock single-writer lock; read-only attach refuses Append; TestSingleWriterLock
 SESS-6	done	internal/session schema version + migrate-forward loop + SCHEMA_TOO_NEW refusal; TestSchemaTooNew, TestApplyMigrations
-SHELL-1	todo	
+SHELL-1	done	internal/shell Runner.Run: own process group, explicit Dir, env allowlist, timeout; TestRunBasic, TestRunExitCode, TestRunCwd, TestEnvAllowlist
 SHELL-2	todo	
 SHELL-3	todo	
 SHELL-4	todo	
-SHELL-5	todo	
-SHELL-6	todo	
-SHELL-7	todo	
+SHELL-5	done	internal/shell output capture + ShapeOutput head/tail with omitted count; TestShapeOutput
+SHELL-6	done	internal/shell Cancel SIGTERM + WaitDelay force-kill within ~1s grace; TestRunTimeout
+SHELL-7	done	internal/shell Setpgid + process-group SIGTERM on cancel (no orphans); TestRunTimeout
 TOOL-1	todo	
 TOOL-2	todo	
 TOOL-3	todo	
@@ -206,7 +206,7 @@ VER-2	todo
 VER-3	todo	
 WS-1	todo	
 WS-2	done	internal/workspace IsBinary null-byte sniff; View returns type/size note for binaries; TestIsBinary, TestViewBinaryAndSize
-WS-3	done	internal/workspace View size ceiling (2MB default, config) → head+tail+size+lines; TestViewBinaryAndSize
+WS-3	done	internal/workspace View bounded head(16K)/tail(16K) reads, never whole for over-ceiling files; StatRegular refuses non-regular; TestViewBinaryAndSize
 WS-4	todo	
 WS-5	done	internal/workspace Resolve symlink-resolved containment → PATH_OUTSIDE_WORKSPACE on escape; TestResolveWithin, TestResolveSymlinkEscape, TestTempDirAllowed
 WS-6	todo	

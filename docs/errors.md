@@ -32,3 +32,4 @@ Reasons are `UPPER_SNAKE_CASE`, at most 63 characters, matching
 | `INVALID_THINKING_LEVEL` | `INVALID_ARGUMENT` | an unknown thinking level | use `low`, `medium` or `high` (`xhigh` is reachable only on the subscription path) |
 | `EDIT_READ_BEFORE_WRITE` | `FAILED_PRECONDITION` | an edit targets a file that was not read this session | read the file before editing it |
 | `EDIT_STALE_READ` | `ABORTED` | the file changed since it was read, so the edit was not applied | re-read the file and reapply the edit against its current contents |
+| `FILE_TOO_LARGE` | `FAILED_PRECONDITION` | the file is larger than the size ceiling for reading or editing whole | use a line range or `grep_search`, or raise the ceiling in config |

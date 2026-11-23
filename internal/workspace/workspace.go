@@ -7,6 +7,7 @@ package workspace
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,9 +115,42 @@ type FileView struct {
 	Note      string // why the content is not whole
 }
 
-const headTailLines = 100
+// headWindow / tailWindow bound how many bytes of an over-ceiling file are read,
+// so a huge file never gets loaded whole into memory (WS-3).
+const (
+	headWindow = 16 << 10
+	tailWindow = 16 << 10
+)
 
-// View reads a file subject to the containment, binary and size rules.
+// Max returns the effective whole-read ceiling.
+func (w *Workspace) Max() int64 {
+	if w.MaxFileBytes <= 0 {
+		return DefaultMaxFileBytes
+	}
+	return w.MaxFileBytes
+}
+
+// StatRegular resolves path, stats it, and refuses a non-regular file (a device,
+// fifo or directory) so a tool never blocks on one or reads it as bytes.
+func (w *Workspace) StatRegular(path string) (string, os.FileInfo, error) {
+	real, err := w.Resolve(path)
+	if err != nil {
+		return "", nil, err
+	}
+	fi, err := os.Stat(real)
+	if err != nil {
+		return "", nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", nil, errs.New(errs.ReasonFileTooLarge, "not a regular file: "+path,
+			map[string]string{"path": path})
+	}
+	return real, fi, nil
+}
+
+// View reads a file subject to the containment, binary and size rules (WS-2,
+// WS-3). An over-ceiling file is read only at its head and tail — never whole —
+// so its size cannot drive an unbounded allocation.
 func (w *Workspace) View(path string) (FileView, error) {
 	real, err := w.Resolve(path)
 	if err != nil {
@@ -126,30 +160,50 @@ func (w *Workspace) View(path string) (FileView, error) {
 	if err != nil {
 		return FileView{}, err
 	}
-	data, err := os.ReadFile(real)
+	fv := FileView{Path: path, Size: fi.Size()}
+	if !fi.Mode().IsRegular() {
+		fv.Note = "not a regular file; not shown"
+		return fv, nil
+	}
+	f, err := os.Open(real)
 	if err != nil {
 		return FileView{}, err
 	}
-	fv := FileView{Path: path, Size: fi.Size()}
-	if IsBinary(data) {
+	defer f.Close()
+
+	head := make([]byte, headWindow)
+	hn, err := io.ReadFull(f, head)
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+		return FileView{}, err
+	}
+	head = head[:hn]
+	if IsBinary(head) {
 		fv.Binary = true
 		fv.Note = "binary file; not shown as text"
 		return fv, nil
 	}
-	fv.Lines = countLines(data)
-	max := w.MaxFileBytes
-	if max <= 0 {
-		max = DefaultMaxFileBytes
-	}
-	if fi.Size() > max {
+
+	if fi.Size() > w.Max() {
 		fv.Truncated = true
-		lines := strings.Split(string(data), "\n")
-		fv.Head = strings.Join(firstN(lines, headTailLines), "\n")
-		fv.Tail = strings.Join(lastN(lines, headTailLines), "\n")
+		fv.Head = string(head)
+		if fi.Size() > int64(tailWindow) {
+			tbuf := make([]byte, tailWindow)
+			if _, err := f.ReadAt(tbuf, fi.Size()-int64(tailWindow)); err == nil || err == io.EOF {
+				fv.Tail = string(tbuf)
+			}
+		}
 		fv.Note = "file exceeds the size ceiling; showing head and tail — use a line range or grep_search"
 		return fv, nil
 	}
+
+	// small enough to read whole (bounded by the ceiling)
+	rest, err := io.ReadAll(f)
+	if err != nil {
+		return FileView{}, err
+	}
+	data := append(append([]byte{}, head...), rest...)
 	fv.Content = string(data)
+	fv.Lines = countLines(data)
 	return fv, nil
 }
 
@@ -162,18 +216,4 @@ func countLines(data []byte) int {
 		n++
 	}
 	return n
-}
-
-func firstN(s []string, n int) []string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
-}
-
-func lastN(s []string, n int) []string {
-	if len(s) <= n {
-		return s
-	}
-	return s[len(s)-n:]
 }

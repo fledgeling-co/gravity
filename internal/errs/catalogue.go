@@ -30,6 +30,7 @@ const (
 	ReasonInvalidThinkingLevel    Reason = "INVALID_THINKING_LEVEL"
 	ReasonEditReadBeforeWrite     Reason = "EDIT_READ_BEFORE_WRITE"
 	ReasonEditStaleRead           Reason = "EDIT_STALE_READ"
+	ReasonFileTooLarge            Reason = "FILE_TOO_LARGE"
 )
 
 // entry is one catalogue row.
@@ -144,6 +145,11 @@ var catalogue = map[Reason]entry{
 		Code:    CodeAborted,
 		Meaning: "the file changed since it was read, so the edit was not applied",
 		Fix:     "re-read the file and reapply the edit against its current contents",
+	},
+	ReasonFileTooLarge: {
+		Code:    CodeFailedPrecondition,
+		Meaning: "the file is larger than the size ceiling for reading or editing whole",
+		Fix:     "use a line range or grep_search, or raise the ceiling in config",
 	},
 }
 

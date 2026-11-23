@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/lprhodes/gravity/internal/errs"
@@ -83,6 +84,17 @@ func TestApplyAtomic(t *testing.T) {
 	if string(got) != "one 2 3" {
 		t.Errorf("file = %q, want 'one 2 3'", got)
 	}
+}
+
+// a file over the ceiling is refused for whole read/edit (resource cap).
+func TestFileTooLarge(t *testing.T) {
+	ws, _ := workspace.New(t.TempDir())
+	ws.MaxFileBytes = 16
+	e := NewEngine(ws, nil)
+	p := filepath.Join(ws.Root, "big.txt")
+	os.WriteFile(p, []byte(strings.Repeat("x", 100)), 0o600)
+	_, err := e.Read("big.txt")
+	assertReason(t, err, errs.ReasonFileTooLarge)
 }
 
 func assertReason(t *testing.T, err error, want errs.Reason) {

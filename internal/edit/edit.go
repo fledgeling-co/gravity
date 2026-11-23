@@ -92,11 +92,16 @@ func NewEngine(ws *workspace.Workspace, t *Tracker) *Engine {
 	return &Engine{ws: ws, tracker: t}
 }
 
-// Read reads a file and records it so later edits are allowed (EDIT-1).
+// Read reads a file and records it so later edits are allowed (EDIT-1). It
+// refuses a non-regular or over-ceiling file, which cannot be edited whole.
 func (e *Engine) Read(path string) ([]byte, error) {
-	real, err := e.ws.Resolve(path)
+	real, fi, err := e.ws.StatRegular(path)
 	if err != nil {
 		return nil, err
+	}
+	if fi.Size() > e.ws.Max() {
+		return nil, errs.New(errs.ReasonFileTooLarge, "file too large to read whole: "+path,
+			map[string]string{"path": path})
 	}
 	b, err := os.ReadFile(real)
 	if err != nil {
@@ -108,9 +113,13 @@ func (e *Engine) Read(path string) ([]byte, error) {
 
 // Apply applies edits to a file, enforcing EDIT-1/2/3/4.
 func (e *Engine) Apply(path string, edits []Edit) error {
-	real, err := e.ws.Resolve(path)
+	real, fi, err := e.ws.StatRegular(path)
 	if err != nil {
 		return err
+	}
+	if fi.Size() > e.ws.Max() {
+		return errs.New(errs.ReasonFileTooLarge, "file too large to edit whole: "+path,
+			map[string]string{"path": path})
 	}
 	if !e.tracker.WasRead(path) {
 		return errs.New(errs.ReasonEditReadBeforeWrite, "file was not read this session: "+path,
