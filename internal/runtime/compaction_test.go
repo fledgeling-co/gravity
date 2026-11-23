@@ -1,0 +1,77 @@
+package runtime
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/lprhodes/gravity/internal/model"
+)
+
+// CTX-4/5: a working view over budget is compacted — the first turn and the most
+// recent portion are kept verbatim, the middle becomes one snapshot turn.
+func TestCompactIfNeeded(t *testing.T) {
+	big := strings.Repeat("x", 4000) // ~1000 tokens each
+	var contents []model.Content
+	contents = append(contents, model.Content{Role: model.RoleUser, Parts: []model.Part{{Text: "GOAL: build the thing. " + big}}})
+	for i := 0; i < 40; i++ {
+		contents = append(contents, model.Content{Role: model.RoleModel, Parts: []model.Part{
+			{FunctionCall: &model.FunctionCall{Name: "view_file", Args: map[string]any{"path": "f" + string(rune('a'+i%26)) + ".go"}}},
+		}})
+		contents = append(contents, model.Content{Role: model.RoleUser, Parts: []model.Part{{Text: big}}})
+	}
+	before := len(contents)
+
+	out, did := compactIfNeeded(contents, 20_000)
+	if !did {
+		t.Fatalf("a %d-token view over a 20k budget should compact", estimateViewTokens(contents))
+	}
+	if len(out) >= before {
+		t.Errorf("compaction should shrink the turn count: %d -> %d", before, len(out))
+	}
+	// first turn kept verbatim (the goal)
+	if !strings.Contains(out[0].Parts[0].Text, "GOAL: build the thing") {
+		t.Error("the first turn (goal) must be kept verbatim")
+	}
+	// second turn is the snapshot
+	if !strings.Contains(out[1].Parts[0].Text, "<compacted_context>") || !strings.Contains(out[1].Parts[0].Text, "Goal:") {
+		t.Errorf("the second turn should be the structured snapshot: %q", out[1].Parts[0].Text[:min(120, len(out[1].Parts[0].Text))])
+	}
+	// the snapshot names files touched in the replaced span
+	if !strings.Contains(out[1].Parts[0].Text, "Files touched") {
+		t.Error("the snapshot should list files touched in the replaced span")
+	}
+	// the most recent turn is kept verbatim (not the snapshot)
+	last := out[len(out)-1]
+	if last.Parts[0].Text == "" || strings.Contains(last.Parts[0].Text, "<compacted_context>") {
+		t.Error("the most recent turn must be kept verbatim")
+	}
+
+	// a small view is untouched
+	small := contents[:3]
+	if _, did := compactIfNeeded(small, 20_000); did {
+		t.Error("a small view under budget must not compact")
+	}
+}
+
+// CTX-3: old tool observations are masked to placeholders in batches; the recent
+// tail and non-observation parts are untouched.
+func TestMaskOldObservations(t *testing.T) {
+	var contents []model.Content
+	// 35 tool-result turns: beyond recent 10 + trigger 20, the oldest batch masks.
+	for i := 0; i < 35; i++ {
+		contents = append(contents, model.Content{Role: model.RoleUser, Parts: []model.Part{
+			{FunctionResponse: &model.FunctionResponse{Name: "view_file", Response: map[string]any{"content": "big output here"}}},
+		}})
+	}
+	n := maskOldObservations(contents)
+	if n == 0 {
+		t.Fatal("with 35 observations beyond the recent window, a batch should mask")
+	}
+	// the oldest is masked (placeholder), the most recent is not
+	if _, masked := contents[0].Parts[0].FunctionResponse.Response["masked"]; !masked {
+		t.Error("the oldest observation should be masked")
+	}
+	if _, masked := contents[len(contents)-1].Parts[0].FunctionResponse.Response["masked"]; masked {
+		t.Error("the most recent observation must not be masked")
+	}
+}

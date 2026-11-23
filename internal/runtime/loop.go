@@ -67,6 +67,12 @@ type Loop struct {
 	// Instructions is the assembled GEMINI.md/CLAUDE.md/AGENTS.md content for this
 	// workspace (CTX-7), placed in the first user turn before the prompt (CTX-1).
 	Instructions string
+	// ViewBudget is the working-view token budget that triggers compaction (CTX-4);
+	// 0 uses ctx.DefaultViewBudgetTokens.
+	ViewBudget int
+	// EnvSnapshot is the turn-0 environment snapshot (LOOP-7) placed in the first
+	// user turn; "" omits it. The cmd layer computes it from EnvSnapshotCommand.
+	EnvSnapshot string
 
 	gate  loop.Gate
 	spent loop.Spent
@@ -102,16 +108,32 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 	if strings.TrimSpace(l.Instructions) != "" {
 		firstParts = append(firstParts, model.Part{Text: l.Instructions})
 	}
+	if strings.TrimSpace(l.EnvSnapshot) != "" {
+		firstParts = append(firstParts, model.Part{Text: "<environment>\n" + l.EnvSnapshot + "\n</environment>"})
+	}
 	firstParts = append(firstParts, model.Part{Text: "<user_request>\n" + userPrompt + "\n</user_request>"})
 	contents := []model.Content{{Role: model.RoleUser, Parts: firstParts}}
 	l.record(session.EventUserTurn, map[string]any{"text": userPrompt})
 
 	var finalText string
+	autoContinues := 0 // LOOP-3 auto-continuations used, bounded by MaxAutoContinuations
 	for {
 		if l.Budget.MaxTurns > 0 && l.spent.Turns >= l.Budget.MaxTurns {
 			return l.end(outcome.BudgetExhausted, "turns", finalText), nil
 		}
 		l.spent.Turns++
+
+		// Keep the working view under budget (CTX-3/4/5): mask old tool observations
+		// to placeholders, then compact the middle of the transcript when it would
+		// still exceed the budget, keeping the first turn and the most recent portion
+		// verbatim.
+		if masked := maskOldObservations(contents); masked > 0 {
+			l.record(session.EventCompaction, map[string]any{"masked": masked})
+		}
+		if compacted, did := compactIfNeeded(contents, l.ViewBudget); did {
+			contents = compacted
+			l.record(session.EventCompaction, map[string]any{"turns": len(contents)})
+		}
 
 		req := model.Request{Model: l.Model, System: l.System, Contents: contents}
 		modelParts, text, usage, err := l.callModel(ctx, req)
@@ -144,21 +166,35 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 
 		calls := functionCalls(modelParts)
 		if len(calls) == 0 {
-			// A reply with no tool call is a report: the task is done (LOOP-3,
-			// deterministic stage; the fast-model stage is off by default). The
-			// completion gate decides done vs done_unverified (LOOP-6).
+			// No tool call: consult the deterministic next-speaker (LOOP-3). If the
+			// model ended by asking the user a question, control returns to the user.
+			// Otherwise, while the completion gate is unsatisfied and auto-continues
+			// remain, nudge the model to continue rather than stopping prematurely;
+			// the fast-model ambiguous stage is off by default.
+			speaker := loop.DeterministicNextSpeaker(false, text, endsWithQuestion(text))
+			if speaker != loop.SpeakerUser && !l.gate.Verified() && autoContinues < loop.MaxAutoContinuations {
+				autoContinues++
+				contents = append(contents, model.Content{Role: model.RoleUser, Parts: []model.Part{{Text: "<system_note>Continue. If the task is complete and a verification command has passed since your last edit, say so and stop. Otherwise take the next step.</system_note>"}}})
+				l.record(session.EventUserTurn, map[string]any{"auto_continue": autoContinues})
+				continue
+			}
+			// The completion gate decides done vs done_unverified (LOOP-6).
 			if l.gate.Verified() {
 				return l.end(outcome.Done, "", finalText), nil
 			}
 			return l.end(outcome.DoneUnverified, "", finalText), nil
 		}
 
-		// Loop detection (LOOP-5): identical consecutive tool calls.
+		// Loop detection (LOOP-5): identical consecutive tool calls (a), or the model
+		// emitting the same text chunk over and over (b).
 		for _, c := range calls {
 			l.calls = append(l.calls, loop.Call{Tool: c.Name, Args: fmt.Sprint(c.Args)})
 		}
 		if loop.IdenticalCalls(l.calls, 5) {
 			return l.end(outcome.Stalled, "five identical tool calls", finalText), nil
+		}
+		if loop.RepeatedChunk(text, 120, 3) {
+			return l.end(outcome.Stalled, "the model repeated the same output", finalText), nil
 		}
 
 		// Dispatch: read-only calls may run together, writes in order (LOOP-2).
@@ -419,4 +455,20 @@ func DetectSandbox() sandbox.State {
 		}
 	}
 	return sandbox.StateNone
+}
+
+// endsWithQuestion reports whether the model's reply ends by asking the user a
+// question (LOOP-3): the last non-empty line ends with a question mark.
+func endsWithQuestion(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return false
+	}
+	lines := strings.Split(t, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if l := strings.TrimSpace(lines[i]); l != "" {
+			return strings.HasSuffix(l, "?")
+		}
+	}
+	return false
 }

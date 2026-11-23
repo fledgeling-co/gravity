@@ -41,6 +41,7 @@ const (
 	EventUsage        EventType = "usage"
 	EventOutcome      EventType = "outcome"
 	EventMigration    EventType = "migration"
+	EventCompaction   EventType = "compaction"
 )
 
 // Event is one line of the JSONL log.

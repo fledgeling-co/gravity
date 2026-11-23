@@ -155,6 +155,7 @@ func tuiOptions() []tui.Option {
 	// One session for the whole interactive conversation (SESS-1); each turn's loop
 	// appends to it, so gty sessions list|search read it. Released on process exit.
 	tuiSession, tuiSessionID := startSession(cwd)
+	tuiEnv := envSnapshot(cwd)
 	runner := func(ctx context.Context, promptText string) <-chan tui.SessionEvent {
 		ch := make(chan tui.SessionEvent, 16)
 		l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(false), modelID, loop.Budget{MaxTurns: 50})
@@ -163,6 +164,7 @@ func tuiOptions() []tui.Option {
 			return ch
 		}
 		l.Session, l.SessionID = tuiSession, tuiSessionID
+		l.EnvSnapshot = tuiEnv // turn-0 environment context (LOOP-7)
 		mcpEnv.ApplyTo(l)
 		if choice.Mode == account.Subscription && hasActive {
 			l.Failover = func(err error) (model.Transport, string) {
@@ -267,7 +269,8 @@ func runHeadless(promptText, format, permission, backend string) int {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitError
 	}
-	l.Mode = mode // gate every tool call (§12.2); headless has no approver
+	l.Mode = mode                    // gate every tool call (§12.2); headless has no approver
+	l.EnvSnapshot = envSnapshot(cwd) // turn-0 environment context (LOOP-7)
 	if sess, sid := startSession(cwd); sess != nil {
 		l.Session = sess // persist the run (SESS-1), so gty sessions list|search read it
 		l.SessionID = sid

@@ -42,9 +42,9 @@ COPY-3	done	internal/tui/strings Lint: error must lead with what happened, not a
 COPY-4	done	internal/tui/strings single Catalogue + Lint run in CI; TestCatalogueClean passes the shipped catalogue
 CTX-1	done	internal/ctx/instructions.go AssembleInstructions (global→extension→project in first user turn); internal/prompt Hash stable prefix; TestAssembleInstructions
 CTX-2	done	internal/session/session.go JSONL log (full events) + internal/ctx bounded working view via MaskBatch/CompactionSplit; TestMaskBatch
-CTX-3	done	internal/ctx MaskBatch: mask oldest 10 past recent-10+20 threshold; reasoning/actions never masked; TestMaskBatch, TestMaskNeverTouchesReasoningOrActions
-CTX-4	done	internal/ctx ShouldCompact + DefaultViewBudgetTokens=128000; TestShouldCompact
-CTX-5	done	internal/ctx CompactionSplit keeps recent 30% verbatim + Snapshot struct (10 fields); TestCompactionSplit
+CTX-3	done	internal/ctx MaskBatch now WIRED into the loop via runtime maskOldObservations: old tool-result parts beyond the recent window become one-line placeholders each turn; TestMaskOldObservations
+CTX-4	done	internal/ctx ShouldCompact + DefaultViewBudgetTokens wired into the loop via runtime compactIfNeeded (l.ViewBudget) each turn before the model call; TestCompactIfNeeded
+CTX-5	done	internal/ctx CompactionSplit + KeepRecentFraction wired via runtime snapshotContent: keeps the first turn and recent 30% verbatim, replaces the middle with a structured <compacted_context> snapshot (goal/files/actions); TestCompactIfNeeded
 CTX-6	done	internal/model/usage.go CachedFraction + EventUsage recorded each turn; prefix stability via prompt.Hash (CTX-1); TestModelSupport (CachedFraction) in modelsupport_test.go
 CTX-7	done	internal/ctx/discover.go reads GEMINI.md/AGENTS.md/CLAUDE.md at global (config/~/.gemini/home) + project (repo-root→cwd, deeper wins) scope; AssembleLoop feeds them into the first user turn (CTX-1); TestDiscoverProjectInstructions/GlobalInstructions, TestLoopInstructionsInFirstTurn
 CTX-8	done	internal/ctx AppendSystemNote wraps per-turn notes in <system_note> appended after tool results, never spliced; TestAppendSystemNote
@@ -105,11 +105,11 @@ LOG-4	done	internal/diag BundleContents states what gty doctor --bundle collects
 LOOP-1	done	internal/agents CanWrite (only worker, in its own worktree) + session single-writer lock (SESS-5) + edit engine own all workspace writes; TestCanWrite, TestSingleWriterLock
 LOOP-10	done	internal/verify Checklist (completion check behind a flag, off by default); TestChecklist
 LOOP-2	done	internal/runtime/loop.go drives the turn (assemble→stream→dispatch in emission order→record→decide); internal/loop pure logic consulted; TestLoopEndToEnd runs a real read→edit→verify→report cycle against a fake model
-LOOP-3	done	internal/loop DeterministicNextSpeaker (tool-result/empty→model, question→user, else ambiguous) + MaxAutoContinuations=2; TestDeterministicNextSpeaker
+LOOP-3	done	internal/loop DeterministicNextSpeaker + MaxAutoContinuations WIRED into the loop: a no-tool-call reply yields to the user on a question, else nudges to continue up to the budget while unverified; TestLoopAutoContinuation, TestLoopYieldsOnQuestion
 LOOP-4	done	internal/runtime/loop.go enforces loop.Budget each turn, ends budget_exhausted with the budget name; TestLoopBudget
-LOOP-5	done	internal/runtime/loop.go loop.IdenticalCalls(5) ends stalled; internal/loop RepeatedChunk/IdleLimit; TestLoopDetectsStall
+LOOP-5	done	internal/loop IdenticalCalls (5 identical tool calls) AND RepeatedChunk (same output chunk x3) both WIRED into the loop's detection; TestLoopEndToEnd + loop-detect unit tests
 LOOP-6	done	internal/runtime/loop.go completion gate: an edit needs a later verification command or the run ends done_unverified; TestLoopUnverified vs TestLoopEndToEnd
-LOOP-7	done	internal/loop EnvSnapshotCommand (pwd/ls-20/git/versions/pkg-mgrs/mem) capped at EnvSnapshotTimeout=15s, fails silently; TestEnvSnapshot
+LOOP-7	done	internal/loop EnvSnapshotCommand WIRED: cmd envSnapshot runs it at turn 0 and the loop places the capped output in the first turn's <environment> block
 LOOP-8	done	internal/loop DefaultPhaseThinking: plan/verify high, act medium; TestPhaseThinking
 LOOP-9	done	internal/loop TimeSignal elapsed/budget, off by default; TestTimeSignal
 MODEL-1	done	internal/model/transport.go HTTPTransport POSTs the envelope + DecodeSSE decodes the streamed Content/Parts; exercised end-to-end by internal/runtime loop against a fake SSE server + scripted model; TestHTTPTransportStream, TestLoopEndToEnd

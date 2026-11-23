@@ -369,3 +369,52 @@ func TestLoopMCPToolCallable(t *testing.T) {
 		t.Fatalf("outcome %q (%s)", res.Outcome, res.Reason)
 	}
 }
+
+// LOOP-3: a plain (non-question) reply while unverified is nudged to continue, up
+// to MaxAutoContinuations; a question yields to the user.
+func TestLoopAutoContinuation(t *testing.T) {
+	// The model yields plain text three times with no tool call and no verification.
+	// It should be nudged MaxAutoContinuations (2) times, then end DoneUnverified.
+	dir := t.TempDir()
+	_ = dir
+	l, wd := newLoop(t, []modeltest.Turn{
+		modeltest.Call("write_to_file", map[string]any{"path": "a.txt", "content": "x"}),
+		modeltest.Text("I made the change."),  // unverified edit pending -> nudge 1
+		modeltest.Text("Still finishing up."), // -> nudge 2
+		modeltest.Text("Done, I think."),      // budget exhausted -> end
+	})
+	_ = wd
+	res, err := l.Run(context.Background(), "do the thing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != outcome.DoneUnverified {
+		t.Errorf("after the auto-continuation budget, an unverified run should end done_unverified, got %s", res.Outcome)
+	}
+	if res.Turns < 3 {
+		t.Errorf("expected the model to be nudged and re-asked (>=3 turns), got %d", res.Turns)
+	}
+}
+
+// LOOP-3: a reply that asks the user a question yields immediately (no nudge).
+func TestLoopYieldsOnQuestion(t *testing.T) {
+	l, _ := newLoop(t, []modeltest.Turn{
+		modeltest.Text("Which database should I use, Postgres or SQLite?"),
+	})
+	res, err := l.Run(context.Background(), "set up the db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Turns != 1 {
+		t.Errorf("a question should yield on the first reply without a nudge, got %d turns", res.Turns)
+	}
+}
+
+func TestEndsWithQuestion(t *testing.T) {
+	if !endsWithQuestion("Here are options.\nWhich do you want?") {
+		t.Error("a trailing question line should be detected")
+	}
+	if endsWithQuestion("I finished the task.") {
+		t.Error("a statement is not a question")
+	}
+}
