@@ -5,11 +5,15 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/lprhodes/gravity/internal/edit"
 	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/lprhodes/gravity/internal/plan"
 	"github.com/lprhodes/gravity/internal/session"
+	"github.com/lprhodes/gravity/internal/shell"
 	"github.com/lprhodes/gravity/internal/untrusted"
+	"github.com/lprhodes/gravity/internal/workspace"
 )
 
 // Loop drives a turn (PRD §7, LOOP-2): assemble context → call the model
@@ -228,4 +232,31 @@ func functionCalls(parts []model.Part) []model.FunctionCall {
 		}
 	}
 	return calls
+}
+
+// AssembleLoop builds a ready-to-run loop over a workspace root with the given
+// transport (§5.3). It wires the workspace, edit engine, shell runner, job
+// manager, plan and executor, and the assembled system instruction. The caller
+// chooses the transport (real or fake) and the model id.
+func AssembleLoop(root string, transport model.Transport, systemInstruction, modelID string, budget loop.Budget) (*Loop, error) {
+	ws, err := workspace.New(root)
+	if err != nil {
+		return nil, err
+	}
+	run := shell.New()
+	exec := &Executor{
+		WS:     ws,
+		Edit:   edit.NewEngine(ws, edit.NewTracker()),
+		Shell:  run,
+		Jobs:   shell.NewJobManager(run),
+		Plan:   &plan.Plan{},
+		Ignore: workspace.NewIgnorer(".git/", "node_modules/", ".gravity/"),
+	}
+	return &Loop{
+		Transport: transport,
+		Exec:      exec,
+		System:    systemInstruction,
+		Model:     modelID,
+		Budget:    budget,
+	}, nil
 }

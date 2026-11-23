@@ -1,17 +1,24 @@
-// Command gty is Gravity: a coding agent for Gemini models. This first slice
-// starts the terminal UI — the launch sequence and the first-run screen. The
-// agent loop, model backend and subcommands arrive in later milestones (PRD §23).
+// Command gty is Gravity: a coding agent for Gemini models. It runs headless
+// (`gty -p "<prompt>"`) or as the terminal UI; the agent loop is the same, only
+// the rendering differs (PRD §5.3). Subcommands dispatch to their packages.
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/lprhodes/gravity/internal/loop"
+	"github.com/lprhodes/gravity/internal/model"
+	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/perf"
+	"github.com/lprhodes/gravity/internal/prompt"
+	"github.com/lprhodes/gravity/internal/runtime"
 	"github.com/lprhodes/gravity/internal/theme"
 	"github.com/lprhodes/gravity/internal/tui"
 	"github.com/lprhodes/gravity/internal/tui/splash"
@@ -19,22 +26,44 @@ import (
 
 const version = "0.0.0-dev"
 
+// defaultModel is the model id used when none is configured (MODEL-11). The
+// backend's own default applies server-side; this names one for the api-key URL.
+const defaultModel = "gemini-4-pro"
+
 func main() {
 	// bound GC headroom, the one memory cost inherent to Go (PERF-8)
 	perf.ApplyMemLimit(perf.DefaultGoMemLimitBytes)
-	args := os.Args[1:]
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
 	noSplash := false
-	rest := args[:0]
-	for _, a := range args {
-		switch a {
-		case "--no-splash":
+	promptText := ""
+	format := "text"
+	var rest []string
+
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--no-splash":
 			noSplash = true
-		case "--version", "version":
+		case a == "--version" || a == "version":
 			fmt.Println("gty", version)
-			return
-		case "-h", "--help", "help":
+			return 0
+		case a == "-h" || a == "--help" || a == "help":
 			usage()
-			return
+			return 0
+		case a == "-p" || a == "--prompt":
+			if i+1 < len(args) {
+				promptText = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(a, "-p="):
+			promptText = a[len("-p="):]
+		case strings.HasPrefix(a, "--prompt="):
+			promptText = a[len("--prompt="):]
+		case strings.HasPrefix(a, "--output-format="):
+			format = a[len("--output-format="):]
 		default:
 			rest = append(rest, a)
 		}
@@ -42,14 +71,56 @@ func main() {
 
 	if len(rest) > 0 && rest[0] == "splash" {
 		runSplashDemo(rest[1:])
-		return
+		return 0
+	}
+
+	// Headless run (CLI-4): -p drives a task with no TUI.
+	if promptText != "" {
+		return runHeadless(promptText, format)
 	}
 
 	p := tea.NewProgram(tui.New(noSplash), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
+}
+
+// runHeadless assembles the loop and runs one prompt, returning the CLI-5 exit
+// code. It uses the api-key backend from GEMINI_API_KEY (the simplest real path);
+// without a key it reports that auth is needed rather than failing opaquely.
+func runHeadless(promptText, format string) int {
+	f := runtime.OutputFormat(format)
+	if !runtime.ValidFormat(f) {
+		fmt.Fprintf(os.Stderr, "gty: unknown --output-format %q (use text, json or stream-json)\n", format)
+		return outcome.ExitUsage
+	}
+	apiKey := os.Getenv("GEMINI_API_KEY")
+	if apiKey == "" {
+		fmt.Fprintln(os.Stderr, "gty: headless runs need an api-key account; run gty auth login and select one, or set GEMINI_API_KEY")
+		return outcome.ExitError
+	}
+	modelID := defaultModel
+	if m := os.Getenv("GRAVITY_MODEL_DEFAULT"); m != "" {
+		modelID = m
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gty:", err)
+		return outcome.ExitError
+	}
+	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gty:", err)
+		return outcome.ExitError
+	}
+	l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(true), modelID, loop.Budget{MaxTurns: 50})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gty:", err)
+		return outcome.ExitError
+	}
+	return runtime.RunHeadless(context.Background(), l, promptText, f, os.Stdout)
 }
 
 // runSplashDemo renders the launch sequence to stdout without the alt-screen:
@@ -70,10 +141,9 @@ func runSplashDemo(args []string) {
 		}
 	}
 
-	// animate once, redrawing in place
 	for f := 0; f < a.Frames(); f++ {
 		if f > 0 {
-			fmt.Printf("\x1b[%dA", 16) // cursor up 16 rows
+			fmt.Printf("\x1b[%dA", 16)
 		}
 		fmt.Println(a.RenderANSI(f, caps))
 		time.Sleep(time.Second / 30)
@@ -84,10 +154,11 @@ func usage() {
 	fmt.Print(`gty — a coding agent for Gemini models
 
 usage:
-  gty                 start the terminal UI
-  gty --no-splash     start without the launch animation
-  gty splash          play the launch animation in place (demo)
-  gty splash --frame N  print one frame of the launch animation
-  gty version         print the version
+  gty                         start the terminal UI
+  gty -p "<prompt>"           run one task headless
+      --output-format=text|json|stream-json
+  gty --no-splash             start without the launch animation
+  gty splash [--frame N]      play or print the launch animation (demo)
+  gty version                 print the version
 `)
 }

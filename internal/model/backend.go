@@ -93,3 +93,13 @@ const (
 func NeedsBackgroundDecode(expectedOutputTokens int) bool {
 	return expectedOutputTokens > BackgroundDecodeThreshold
 }
+
+// GeminiAPIHost is the public Gemini API host (api-key and the default for the
+// Go SDK path).
+const GeminiAPIHost = "https://generativelanguage.googleapis.com"
+
+// APIKeyStreamURL is the public generateContent streaming endpoint for a model
+// on the api-key backend; ?alt=sse requests the SSE stream (MODEL-1).
+func APIKeyStreamURL(host, modelID string) string {
+	return host + "/v1beta/models/" + modelID + ":streamGenerateContent?alt=sse"
+}
