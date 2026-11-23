@@ -186,9 +186,9 @@ TUI-1	done	internal/theme/material.go Material role model: baseline light/dark t
 TUI-10	done	internal/tui RenderApproval: inline command + reviewer fields + rule + three yes scopes; TestRenderApproval
 TUI-11	done	internal/tui DefaultKeys (esc interrupt, esc-esc clear, ? help) + KeyFor + EscClearTimeout; keybindings.yaml overridable; TestKeys
 TUI-12	done	internal/tui Glyphs small fixed set (✓✗●○◐▸⋯) with ASCII fallbacks + labels; TestGlyphs
-TUI-13	todo	
+TUI-13	done	internal/tui/screenreader.go ScreenReader: linear append-only transcript, labelled lines + streamed reply, strips all ANSI/control sequences (no cursor movement); TestScreenReaderLinear/StripsControl
 TUI-14	done	internal/tui SlashCommands 22 built-ins + MatchSlash filter; TestSlashCommands
-TUI-15	todo	
+TUI-15	done	internal/session/resume.go RecordWorkDir + FindResumeCandidate: durable JSONL log survives resize/crash, reopening offers the newest unlocked session for the cwd, skips a live writer; app.go WindowSizeMsg re-renders from state; TestFindResumeCandidate/SkipsLiveWriter
 TUI-16	done	docs/design/tui/README.md Fonts (TUI-16): Google Sans Code; terminal font user choice
 TUI-17	done	internal/theme ContrastRatio (WCAG) + palette meets AA (body≥4.5, glyphs≥3) in dark; TestPaletteContrast, TestContrastRatioKnown
 TUI-18	done	internal/tui Label word-forms + Status labelled fields → meaning never colour-alone; TestGlyphs, TestStatusRender

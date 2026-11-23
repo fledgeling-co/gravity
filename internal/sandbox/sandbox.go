@@ -97,6 +97,23 @@ func WriteDenied(path string) bool {
 	return false
 }
 
+// ReadDenyPaths returns the absolute paths always denied for read under home
+// (SBX-3): SSH, AWS and gcloud credentials, OS keychains and shell history. It is
+// the single source both ReadDenied and the sandbox profiles read, so the
+// Seatbelt deny rules cannot drift from the in-process check.
+func ReadDenyPaths(home string) []string {
+	return []string{
+		filepath.Join(home, ".ssh"),
+		filepath.Join(home, ".aws"),
+		filepath.Join(home, ".config", "gcloud"),
+		filepath.Join(home, ".bash_history"),
+		filepath.Join(home, ".zsh_history"),
+		filepath.Join(home, ".config", "fish", "fish_history"),
+		filepath.Join(home, "Library", "Keychains"),
+		"/Library/Keychains",
+	}
+}
+
 // ReadDenied reports whether reading absPath is always denied (SBX-3): SSH, AWS
 // and gcloud credentials, OS keychains and shell history, under the given home.
 // The comparison is case-folded for the same reason as WriteDenied. The caller
@@ -104,18 +121,8 @@ func WriteDenied(path string) bool {
 // point a benign-looking name at a denied location.
 func ReadDenied(absPath, home string) bool {
 	p := strings.ToLower(filepath.Clean(absPath))
-	h := strings.ToLower(home)
-	denied := []string{
-		filepath.Join(h, ".ssh"),
-		filepath.Join(h, ".aws"),
-		filepath.Join(h, ".config", "gcloud"),
-		filepath.Join(h, ".bash_history"),
-		filepath.Join(h, ".zsh_history"),
-		filepath.Join(h, ".config", "fish", "fish_history"),
-		filepath.Join(h, "library", "keychains"),
-		"/library/keychains",
-	}
-	for _, d := range denied {
+	for _, d := range ReadDenyPaths(home) {
+		d = strings.ToLower(d)
 		if p == d || strings.HasPrefix(p, d+string(filepath.Separator)) {
 			return true
 		}

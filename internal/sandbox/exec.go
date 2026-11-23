@@ -2,41 +2,60 @@ package sandbox
 
 import (
 	"fmt"
+	"path/filepath"
 	"runtime"
 	"strings"
 )
 
 // OS sandbox command wrapping (SBX-1). Model-issued commands run in an OS sandbox
 // by default: a Seatbelt profile via sandbox-exec on macOS, bubblewrap (plus
-// Landlock and seccomp) on Linux. This file builds the wrapper argv and the
-// Seatbelt profile deterministically; the platform tools consume them. Network is
-// off unless the NetworkPolicy allows hosts (SBX-4), and only the workspace is
-// writable (SBX-2/3 govern the always-denied paths within it).
+// Landlock and seccomp) on Linux. The profile encodes the same deny rules as the
+// in-process checks — only the workspace is writable and the credential paths are
+// unreadable (SBX-2/3) — and OS network stays off (SBX-4); a host allowlist is
+// enforced by a loopback proxy, not by opening the sandbox.
 
-// SeatbeltProfile builds a macOS Seatbelt profile (SBX-1). It denies everything
-// by default, allows process execution and reads, allows writes only under the
-// workspace, and allows network only when the policy enables it (SBX-4).
-func SeatbeltProfile(workspace string, net NetworkPolicy) string {
+// SeatbeltProfile builds a macOS Seatbelt profile (SBX-1). It denies by default,
+// allows reads except the credential paths (SBX-3), allows writes only under the
+// workspace while denying the guardrail paths within it (SBX-2), and denies
+// network outright (SBX-4) — an allowlist is applied by a loopback proxy, which
+// the profile permits only to localhost.
+func SeatbeltProfile(workspace, home string, net NetworkPolicy) string {
 	var b strings.Builder
 	b.WriteString("(version 1)\n(deny default)\n")
-	b.WriteString("(allow process-exec)\n(allow process-fork)\n")
+	b.WriteString("(allow process-exec)\n(allow process-fork)\n(allow sysctl-read)\n")
+
 	b.WriteString("(allow file-read*)\n")
-	b.WriteString("(allow sysctl-read)\n")
+	// SBX-3: credential and history paths are never readable, even under a
+	// blanket read allow.
+	for _, p := range ReadDenyPaths(home) {
+		b.WriteString(fmt.Sprintf("(deny file-read* (subpath %q))\n", p))
+	}
+
 	b.WriteString(fmt.Sprintf("(allow file-write* (subpath %q))\n", workspace))
 	b.WriteString("(allow file-write* (subpath \"/dev\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\"))\n")
+	// SBX-2: the guardrail paths inside the workspace stay read-only.
+	b.WriteString(fmt.Sprintf("(deny file-write* (regex #%q))\n", `\.git(/|$)`))
+	b.WriteString(fmt.Sprintf("(deny file-write* (subpath %q))\n", filepath.Join(workspace, ".gravity")))
+	b.WriteString(fmt.Sprintf("(deny file-write* (subpath %q))\n", filepath.Join(workspace, ".git")))
+
+	// SBX-4: OS network off. A host allowlist runs through a loopback proxy, so
+	// the profile permits only localhost, never general egress.
+	b.WriteString("(deny network*)\n")
 	if net.NetworkEnabled() {
-		b.WriteString("(allow network*)\n") // host filtering is enforced at the policy layer
-	} else {
-		b.WriteString("(deny network*)\n")
+		b.WriteString("(allow network-outbound (remote ip \"localhost:*\"))\n")
+		b.WriteString("(allow network-outbound (remote unix-socket))\n")
 	}
 	return b.String()
 }
 
-// BwrapArgs builds the bubblewrap argv prefix (SBX-1). It makes the root
-// read-only, binds the workspace read-write, drops into a new namespace, and
-// unshares the network namespace when network is off (SBX-4). The caller appends
-// the command and its args.
-func BwrapArgs(workspace string, net NetworkPolicy) []string {
+// BwrapArgs builds the bubblewrap argv prefix (SBX-1). HOME is never bound, so the
+// credential paths are absent from the sandbox (SBX-3) without explicit deny
+// rules. The workspace is bound read-write with its guardrail paths rebound
+// read-only (SBX-2). The network namespace is always unshared (SBX-4); a host
+// allowlist is served by a loopback proxy on a bound unix socket, not by sharing
+// the host network. TIOCSTI terminal injection and privilege escalation are shut
+// off with --new-session, --unshare-user-try and --cap-drop ALL.
+func BwrapArgs(workspace, home string, net NetworkPolicy) []string {
 	args := []string{
 		"bwrap",
 		"--ro-bind", "/usr", "/usr",
@@ -48,15 +67,21 @@ func BwrapArgs(workspace string, net NetworkPolicy) []string {
 		"--dev", "/dev",
 		"--tmpfs", "/tmp",
 		"--bind", workspace, workspace,
+		// SBX-2: the guardrail paths within the workspace are read-only.
+		"--ro-bind-try", filepath.Join(workspace, ".git"), filepath.Join(workspace, ".git"),
+		"--ro-bind-try", filepath.Join(workspace, ".gravity"), filepath.Join(workspace, ".gravity"),
 		"--chdir", workspace,
 		"--die-with-parent",
+		"--new-session", // SBX: no controlling tty → no TIOCSTI injection
 		"--unshare-pid",
 		"--unshare-ipc",
 		"--unshare-uts",
+		"--unshare-user-try", // drop into a new user namespace where possible
+		"--cap-drop", "ALL",
 	}
-	if !net.NetworkEnabled() {
-		args = append(args, "--unshare-net") // no network namespace at all (SBX-4)
-	}
+	// SBX-4: the network namespace is always unshared; an allowlist is a proxy
+	// concern, not a reason to share the host network.
+	args = append(args, "--unshare-net")
 	return args
 }
 
@@ -66,17 +91,17 @@ func BwrapArgs(workspace string, net NetworkPolicy) []string {
 // because Landlock+seccomp are applied to the child in a pre-exec step, not as an
 // argv wrapper. For host-declared or none it returns argv unchanged. It refuses
 // when commands are not allowed to run at all.
-func WrapCommand(state State, workspace string, net NetworkPolicy, argv []string) (wrapped []string, inProcessLandlock bool, err error) {
+func WrapCommand(state State, workspace, home string, net NetworkPolicy, argv []string) (wrapped []string, inProcessLandlock bool, err error) {
 	if len(argv) == 0 {
 		return nil, false, fmt.Errorf("no command to wrap")
 	}
 	switch state {
 	case StateBwrap:
 		if runtime.GOOS == "darwin" {
-			prof := SeatbeltProfile(workspace, net)
+			prof := SeatbeltProfile(workspace, home, net)
 			return append([]string{"sandbox-exec", "-p", prof}, argv...), false, nil
 		}
-		return append(BwrapArgs(workspace, net), argv...), false, nil
+		return append(BwrapArgs(workspace, home, net), argv...), false, nil
 	case StatePartial:
 		return argv, true, nil // Landlock+seccomp applied in a pre-exec step
 	case StateHostDeclared, StateNone:

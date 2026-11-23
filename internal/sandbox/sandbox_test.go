@@ -137,12 +137,12 @@ func TestMCPAllowedTracksCommands(t *testing.T) {
 }
 
 // SBX-1: a full sandbox wraps the command; partial applies in-process; none/host
-// pass through; network off means no net.
+// pass through.
 func TestWrapCommand(t *testing.T) {
 	net := NetworkPolicy{} // off
 	argv := []string{"go", "test", "./..."}
 
-	wrapped, inProc, err := WrapCommand(StateBwrap, "/ws", net, argv)
+	wrapped, inProc, err := WrapCommand(StateBwrap, "/ws", "/home/u", net, argv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,45 +157,70 @@ func TestWrapCommand(t *testing.T) {
 		t.Error("command should be appended after the wrapper")
 	}
 
-	bare, inProc2, _ := WrapCommand(StatePartial, "/ws", net, argv)
+	bare, inProc2, _ := WrapCommand(StatePartial, "/ws", "/home/u", net, argv)
 	if !inProc2 || bare[0] != "go" {
 		t.Error("partial state applies in-process and leaves argv bare")
 	}
 
-	none, _, _ := WrapCommand(StateNone, "/ws", net, argv)
+	none, _, _ := WrapCommand(StateNone, "/ws", "/home/u", net, argv)
 	if none[0] != "go" {
 		t.Error("none state passes argv through")
 	}
 
-	if _, _, err := WrapCommand(StateBwrap, "/ws", net, nil); err == nil {
+	if _, _, err := WrapCommand(StateBwrap, "/ws", "/home/u", net, nil); err == nil {
 		t.Error("empty argv should error")
 	}
 }
 
-func TestBwrapNetworkToggle(t *testing.T) {
-	off := BwrapArgs("/ws", NetworkPolicy{})
-	foundUnshare := false
-	for _, a := range off {
-		if a == "--unshare-net" {
-			foundUnshare = true
+// SBX-4: bwrap always unshares the net namespace, even with an allowlist (host
+// filtering is a proxy concern). SBX: TIOCSTI and privilege hardening present.
+func TestBwrapHardening(t *testing.T) {
+	for _, net := range []NetworkPolicy{{}, {AllowHosts: []string{"api.x"}}} {
+		args := BwrapArgs("/ws", "/home/u", net)
+		if !containsArg(args, "--unshare-net") {
+			t.Error("network namespace must always be unshared")
 		}
-	}
-	if !foundUnshare {
-		t.Error("network off must unshare the net namespace")
-	}
-	on := BwrapArgs("/ws", NetworkPolicy{AllowHosts: []string{"api.x"}})
-	for _, a := range on {
-		if a == "--unshare-net" {
-			t.Error("network on must keep the net namespace")
+		for _, want := range []string{"--new-session", "--unshare-user-try", "--cap-drop", "--die-with-parent"} {
+			if !containsArg(args, want) {
+				t.Errorf("missing hardening flag %q", want)
+			}
+		}
+		// SBX-2: the guardrail paths are rebound read-only.
+		if !containsArg(args, "--ro-bind-try") {
+			t.Error("workspace .git/.gravity should be rebound read-only")
 		}
 	}
 }
 
-func TestSeatbeltProfileNetwork(t *testing.T) {
-	if !strings.Contains(SeatbeltProfile("/ws", NetworkPolicy{}), "(deny network*)") {
-		t.Error("network off should deny network in the profile")
+func TestSeatbeltProfileDenies(t *testing.T) {
+	p := SeatbeltProfile("/ws", "/home/u", NetworkPolicy{})
+	// SBX-4: network denied at the OS layer regardless of the allowlist.
+	if !strings.Contains(p, "(deny network*)") {
+		t.Error("profile must deny network")
 	}
-	if !strings.Contains(SeatbeltProfile("/ws", NetworkPolicy{AllowHosts: []string{"x"}}), "(allow network*)") {
-		t.Error("network on should allow network in the profile")
+	if strings.Contains(p, "(allow network*)") {
+		t.Error("profile must never grant blanket network")
 	}
+	// SBX-3: credential paths are read-denied.
+	if !strings.Contains(p, "/home/u/.ssh") || !strings.Contains(p, "Keychains") {
+		t.Error("credential read-deny rules missing")
+	}
+	// SBX-2: workspace guardrail paths are write-denied.
+	if !strings.Contains(p, ".gravity") || !strings.Contains(p, `\.git`) {
+		t.Error("workspace write-deny rules missing")
+	}
+	// With an allowlist, only localhost/unix egress is permitted (for a proxy).
+	withNet := SeatbeltProfile("/ws", "/home/u", NetworkPolicy{AllowHosts: []string{"x"}})
+	if !strings.Contains(withNet, "localhost") || strings.Contains(withNet, "(allow network*)") {
+		t.Error("allowlist should permit only a loopback proxy, not general egress")
+	}
+}
+
+func containsArg(args []string, want string) bool {
+	for _, a := range args {
+		if a == want {
+			return true
+		}
+	}
+	return false
 }
