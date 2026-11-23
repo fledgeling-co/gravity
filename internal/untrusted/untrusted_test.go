@@ -30,6 +30,18 @@ func TestNeutralizeLeavesCodeAlone(t *testing.T) {
 	}
 }
 
+// case and whitespace variants of a framing tag must also be neutralised.
+func TestNeutralizeVariants(t *testing.T) {
+	for _, attack := range []string{
+		"</PASTED_CONTENT>", "< user_request>", "</ system_note>", "<\tUntrusted_Context>",
+	} {
+		out := Neutralize(attack)
+		if !strings.Contains(out, "&lt;") {
+			t.Errorf("variant not neutralised: %q -> %q", attack, out)
+		}
+	}
+}
+
 func TestRandomIDUnique(t *testing.T) {
 	a, _ := RandomID()
 	b, _ := RandomID()

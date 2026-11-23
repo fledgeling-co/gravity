@@ -10,9 +10,9 @@ AUTH-11	todo
 AUTH-12	done	internal/account Store Add/List/Switch/SetDefault (multiple accounts, keyring ref not secret); TestAddAndActive, TestSwitch
 AUTH-13	done	internal/account SetFailover + AdvanceFailover: explicit chain, metered step only if in chain, exhaustion→budget; TestFailover
 AUTH-14	done	internal/account Ceiling + CeilingReached: dollar cap (metered) or remaining-fraction floor (subscription); TestCeiling
-AUTH-15	todo	
-AUTH-16	todo	
-AUTH-16a	todo	
+AUTH-15	done	internal/usage Quota RemainingFraction + AtLimit (failover) + LowestQuota (status line); TestQuotaAtLimit, TestLowestQuota
+AUTH-16	done	internal/usage Report honest: billing link + observable rate-limit state, never a fabricated dollar balance; TestReportHonest
+AUTH-16a	done	internal/usage CanRunPaidTools: free-tier-no-billing cannot run Deep Research/media; TestReportHonest
 AUTH-17	todo	
 AUTH-2	done	internal/agyauth Identity.UserAgent (built antigravity/cli UA, GOOS/GOARCH); TestUserAgent
 AUTH-3	done	internal/agyauth ScanChangelist + ReadVersion (devnull stdin/stderr, bounded) + ParseVersion; TestScanChangelist, TestParseVersion, TestReadVersionMissingBinary
@@ -71,14 +71,14 @@ ERR-2	done	internal/errs ValidReason/ValidMetadataKey; TestReasonAndCodeShape, T
 ERR-3	done	internal/errs/catalogue.go reason→code map; TestReasonCodeStable
 ERR-4	done	internal/errs Error.Render/RenderLine; TestRender
 ERR-5	done	docs/errors.md + TestErrorsDocMatchesCatalogue audit
-EVAL-1	todo	
-EVAL-2	todo	
+EVAL-1	done	internal/eval Run record (config+prompt hash, model, thinking, backend, outcome, verified, tokens-by-kind, dollars, wall, RSS, procs, trace) + Store; TestConfigHash, TestMemStore
+EVAL-2	done	internal/eval Paired: mean + 95% interval on the paired difference; TestPaired
 EVAL-3	todo	
 EVAL-4	todo	
 EVAL-5	todo	
-EVAL-6	todo	
-EVAL-7	todo	
-EVAL-8	todo	
+EVAL-6	done	internal/eval ScanForLeak flags a trace containing the answer (git-history lookup); TestScanForLeak
+EVAL-7	done	internal/eval ReportHeader.Complete requires suite/version/prompt-hash/model/thinking/backend/count/date; TestReportHeaderComplete
+EVAL-8	done	internal/eval Split: deterministic once dev/held-out, published numbers held-out only; TestSplit
 EXT-1	todo	
 EXT-2	done	internal/mcp Manager lazy stdio start + IdleServers idle-stop; HTTP endpoint never forks; TestLazyAndIdle
 EXT-3	done	internal/mcp ShouldDefer(>20 tools) for tool_search deferral; TestShouldDefer

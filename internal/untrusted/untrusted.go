@@ -8,20 +8,22 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"strings"
+	"regexp"
 )
 
-// controlTags are the framing tags untrusted text must not forge or close.
-var controlTags = []string{"pasted_content", "user_request", "system_note", "untrusted_context"}
+// framingTagRe matches an opening or closing framing tag in any case and with
+// optional whitespace, so a variant like `< pasted_content` or `</SYSTEM_NOTE`
+// cannot evade neutralisation.
+var framingTagRe = regexp.MustCompile(`(?i)<\s*/?\s*(pasted_content|user_request|system_note|untrusted_context)`)
 
 // Neutralize defuses any framing tag inside text by escaping its opening angle
-// bracket. General '<' in the text is left untouched.
+// bracket, matching case- and whitespace-insensitively. General '<' in the text
+// (comparisons, generics) is left untouched, because it is not followed by a
+// framing-tag name.
 func Neutralize(text string) string {
-	reps := make([]string, 0, len(controlTags)*4)
-	for _, tag := range controlTags {
-		reps = append(reps, "<"+tag, "&lt;"+tag, "</"+tag, "&lt;/"+tag)
-	}
-	return strings.NewReplacer(reps...).Replace(text)
+	return framingTagRe.ReplaceAllStringFunc(text, func(m string) string {
+		return "&lt;" + m[1:]
+	})
 }
 
 // RandomID returns a random hex id, erroring rather than returning a predictable
