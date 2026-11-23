@@ -212,3 +212,11 @@ func assertReason(t *testing.T, err error, want errs.Reason) {
 		t.Errorf("reason = %s, want %s", ge.Reason, want)
 	}
 }
+
+// SEC-4: telemetry is off by default.
+func TestTelemetryDefaultOff(t *testing.T) {
+	r := New().WithEnv(noEnv)
+	if v, _ := r.Get("telemetry"); v != "false" {
+		t.Errorf("telemetry default = %q, want false", v)
+	}
+}

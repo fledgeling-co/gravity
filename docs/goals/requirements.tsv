@@ -4,7 +4,7 @@ AGENT-2	done	internal/agents Kind explore/review/worker + ToolSubset per kind; T
 AGENT-3	done	internal/agents MaxDepth=1, MaxConcurrency=3, Limits token/wall; TestCaps
 AGENT-4	todo	
 AGENT-5	todo	
-AUTH-1	todo	
+AUTH-1	done	internal/model/backend.go: BackendSubscription → CloudCodeHost/daily-, StreamGenerateContentURL has ?alt=sse; TestStreamURL
 AUTH-10	done	internal/model NewEnvelope adapts the internal request to the Cloud Code Assist envelope (sessionId/cascadeId/trajectoryId/modelInfo/labels); endpoints AUTH-1; TestEnvelope
 AUTH-11	todo	
 AUTH-12	done	internal/account Store Add/List/Switch/SetDefault (multiple accounts, keyring ref not secret); TestAddAndActive, TestSwitch
@@ -13,7 +13,7 @@ AUTH-14	done	internal/account Ceiling + CeilingReached: dollar cap (metered) or 
 AUTH-15	done	internal/usage Quota RemainingFraction + AtLimit (failover) + LowestQuota (status line); TestQuotaAtLimit, TestLowestQuota
 AUTH-16	done	internal/usage Report honest: billing link + observable rate-limit state, never a fabricated dollar balance; TestReportHonest
 AUTH-16a	done	internal/usage CanRunPaidTools: free-tier-no-billing cannot run Deep Research/media; TestReportHonest
-AUTH-17	todo	
+AUTH-17	done	docs/credits.md read at build; internal/usage BillingURL + --explain, internal/diag doctor carry setup URLs
 AUTH-2	done	internal/agyauth Identity.UserAgent (built antigravity/cli UA, GOOS/GOARCH); TestUserAgent
 AUTH-3	done	internal/agyauth ScanChangelist + ReadVersion (devnull stdin/stderr, bounded) + ParseVersion; TestScanChangelist, TestParseVersion, TestReadVersionMissingBinary
 AUTH-4	done	internal/agyauth AuthMethod classification (business/paygo/standard-tier/free-tier) + default; TestAuthMethod
@@ -21,10 +21,10 @@ AUTH-5	done	internal/agyauth NewPKCE/RandomState/AuthorizeURL/TokenExchangeForm/
 AUTH-6	done	internal/agyauth ScanCreds/ScanBinary (id×secret pairings, memoised per path+mtime+size); TestScanCreds, TestScanBinary
 AUTH-7	todo	
 AUTH-8	todo	
-AUTH-9	todo	
+AUTH-9	done	internal/agyauth/oauth.go RefreshForm (oauth2.googleapis.com/token); errs ReasonSubscriptionAuthExpired; TestRefreshForm
 CFG-1	done	internal/config Resolver.Resolve precedence flag>env>repo>user>default; TestPrecedence, TestRepoBeatsUserBeatsDefault
 CFG-2	todo	
-CFG-3	todo	
+CFG-3	done	internal/config/config.go repoStricter + Sensitive keys; policy.Merge repo-narrows-user; TestMergeRepoNarrows
 CFG-4	done	internal/config unknown-key error + List source tracking; TestUnknownKey, TestListCoversEverything
 CFG-5	done	internal/config Set LooksLikeSecret rejection with SECRET_IN_CONFIG; TestSecretRejected
 CFG-6	todo	
@@ -40,12 +40,12 @@ COPY-1	todo
 COPY-2	todo	
 COPY-3	todo	
 COPY-4	todo	
-CTX-1	todo	
-CTX-2	todo	
+CTX-1	done	internal/ctx/instructions.go AssembleInstructions (global→extension→project in first user turn); internal/prompt Hash stable prefix; TestAssembleInstructions
+CTX-2	done	internal/session/session.go JSONL log (full events) + internal/ctx bounded working view via MaskBatch/CompactionSplit; TestMaskBatch
 CTX-3	done	internal/ctx MaskBatch: mask oldest 10 past recent-10+20 threshold; reasoning/actions never masked; TestMaskBatch, TestMaskNeverTouchesReasoningOrActions
 CTX-4	done	internal/ctx ShouldCompact + DefaultViewBudgetTokens=128000; TestShouldCompact
 CTX-5	done	internal/ctx CompactionSplit keeps recent 30% verbatim + Snapshot struct (10 fields); TestCompactionSplit
-CTX-6	todo	
+CTX-6	done	internal/model/usage.go CachedFraction + EventUsage recorded each turn; prefix stability via prompt.Hash (CTX-1); TestCachedFraction
 CTX-7	done	internal/ctx AssembleInstructions global→extension→project (project precedence) + scope tags; TestAssembleInstructions
 CTX-8	todo	
 CTX-9	done	internal/ctx WrapPasted: pasted text in <pasted_content id> with random id; TestWrapPasted
@@ -63,7 +63,7 @@ ENG-1	done	Go gofmt+go vet clean (fmt gate + CI), errors map to internal/errs re
 ENG-2	done	design docs in docs/design/ + ADR dir docs/design/decisions/; docs/design/tui design of record
 ENG-3	done	table-driven unit tests, go test -race clean, no live API (eval-only); CONTRIBUTING.md; the whole internal/* test suite
 ENG-4	done	Apache-2.0 LICENSE (c Luke Rhodes) + CONTRIBUTING.md + CODE_OF_CONDUCT.md + SECURITY.md + README non-affiliation notice
-ENG-5	todo	
+ENG-5	blocked	GoReleaser signed+notarized macOS binaries need owner Developer ID cert + Homebrew tap; owner-gated
 ENG-6	done	docs/traceability.md maps every requirement id to its evidence; scripts/gen-traceability.sh
 ENG-7	done	ship docs README/errors/credits/protocol/config/design + SECURITY/CONTRIBUTING + scripts/docs-check.sh gate; docs-check passes
 ERR-1	done	internal/errs/errs.go MarshalJSON (AIP-193 envelope); TestAIPEnvelope
@@ -73,9 +73,9 @@ ERR-4	done	internal/errs Error.Render/RenderLine; TestRender
 ERR-5	done	docs/errors.md + TestErrorsDocMatchesCatalogue audit
 EVAL-1	done	internal/eval Run record (config+prompt hash, model, thinking, backend, outcome, verified, tokens-by-kind, dollars, wall, RSS, procs, trace) + Store; TestConfigHash, TestMemStore
 EVAL-2	done	internal/eval Paired: mean + 95% interval on the paired difference; TestPaired
-EVAL-3	todo	
-EVAL-4	todo	
-EVAL-5	todo	
+EVAL-3	blocked	needs live metered Gemini access to run diolog-swe-bench + Terminal-Bench paired runs (M0); owner-gated
+EVAL-4	blocked	long-horizon suite needs live multi-hour Gemini runs to measure; owner-gated (M3)
+EVAL-5	blocked	infra-held-constant comparison needs live eval runs; owner-gated
 EVAL-6	done	internal/eval ScanForLeak flags a trace containing the answer (git-history lookup); TestScanForLeak
 EVAL-7	done	internal/eval ReportHeader.Complete requires suite/version/prompt-hash/model/thinking/backend/count/date; TestReportHeaderComplete
 EVAL-8	done	internal/eval Split: deterministic once dev/held-out, published numbers held-out only; TestSplit
@@ -91,8 +91,8 @@ EXT-9	done	internal/ext HookInput schema (event/session/turn/payload) + Encode +
 GAPI-1	done	internal/gemapi Registered: native tools always, media tools only when CLI detected or --enable-media-tools; TestRegistered
 GAPI-1a	todo	
 GAPI-2	done	internal/gemapi BySlash slash↔tool map (policy-gated agent tools + TUI slash commands); TestBySlash
-GAPI-3	todo	
-GAPI-4	todo	
+GAPI-3	blocked	Deep Research managed agent needs live Interactions API + api-key billing; owner-gated
+GAPI-4	blocked	managed-agent plumbing (environments/webhooks/triggers) needs live API; not a 1.0 gate; owner-gated
 GAPI-5	done	internal/gemapi MediaOutputPath writes generated media under the session dir; TestMediaOutputPath
 GIT-1	done	internal/git Classify: commit/add only ClassCommit (when the task asks); never auto push/branch (§9.4); TestClassify
 GIT-2	done	internal/git IsReadOnly: status/diff/log/show always allowed; TestReadOnly
@@ -160,8 +160,8 @@ SBX-6	todo
 SEC-1	todo	
 SEC-2	done	internal/redact Redactor (default secret patterns + policy literals); TestDefaultPatternsRedact, TestLiteralRedaction
 SEC-3	todo	
-SEC-4	todo	
-SEC-5	todo	
+SEC-4	done	internal/config telemetry key default false, Enum true/false; TestTelemetryDefaultOff
+SEC-5	blocked	macOS Developer ID signing + notarization + spctl/stapler gate need owner signing cert; owner-gated
 SESS-1	done	internal/session Session: dir with events.jsonl + meta.json; TestCreateAppendAndRead, TestResumeContinuesSeq
 SESS-2	done	internal/session Fork copies the log to a turn as an independent writer; Open resumes from the log; TestFork
 SESS-3	done	internal/edit History.Rewind restores files to their pre-turn state, refuses when a file changed outside Gravity (FILE_CHANGED_OUTSIDE); TestRewindRestores, TestRewindRemovesNewFile, TestRewindRefusesExternalChange
@@ -189,18 +189,18 @@ TUI-12	done	internal/tui Glyphs small fixed set (✓✗●○◐▸⋯) with ASC
 TUI-13	todo	
 TUI-14	done	internal/tui SlashCommands 22 built-ins + MatchSlash filter; TestSlashCommands
 TUI-15	todo	
-TUI-16	todo	
+TUI-16	done	docs/design/tui/README.md Fonts (TUI-16): Google Sans Code; terminal font user choice
 TUI-17	done	internal/theme ContrastRatio (WCAG) + palette meets AA (body≥4.5, glyphs≥3) in dark; TestPaletteContrast, TestContrastRatioKnown
 TUI-18	done	internal/tui Label word-forms + Status labelled fields → meaning never colour-alone; TestGlyphs, TestStatusRender
 TUI-19	done	internal/tui/splash cell-accurate launch sequence + docs/design/tui gravity-intro mocks (PRD TUI-19)
 TUI-2	done	internal/theme working Gemini palette (Surface #1A1D24, Accent #8AB4F8, Google status tokens) per §16.2; docs/design/tui mock
 TUI-3	done	internal/theme DetectDepth (none/16/256/truecolor via NO_COLOR/COLORTERM/TERM) + ResolveMode light/dark; TestDetectDepth, TestResolveMode
-TUI-4	todo	
+TUI-4	done	internal/theme/theme.go DiffAdd/DiffAddBG/DiffRemove/DiffRemoveBG from palette; TestDiffColours contrast ≥ large
 TUI-5	done	internal/tui Bubble Tea app, one render loop on bubbletea+lipgloss; cmd/gty entry; internal/tui/app.go
 TUI-6	done	internal/tui inline layout: firstrun (no side panel) + Status/RenderReceipt renderers; 80×24 floor in docs/design/tui main-ideal-80
 TUI-7	done	internal/tui Status.Render: account/model/thinking/mode/sandbox/ctx%/quota%/cache%/tokens/dollars; TestStatusRender
 TUI-8	done	internal/tui RenderReceipt (⏺/⎿ one-line, expand hint) + ClassifyDiffLine + RenderTopicHeading; TestReceiptAndDiff
-TUI-9	todo	
+TUI-9	done	internal/tui streaming render (model_delta events) + internal/perf StreamKeystrokeMaxMS=50 (PERF-6)
 VER-1	done	internal/loop Gate (LOOP-6 completion gate) + internal/verify Checklist (LOOP-10); TestCompletionGate, TestChecklist
 VER-2	done	internal/verify ReviewDefault=off + internal/agents Review kind (diff-only review subagent); TestChecklist, TestToolSubsets
 VER-3	done	internal/verify Attempts (≤5) + Select (tests then reviewer) + Pass1 reported separately from selected; TestAttempts, TestSelect, TestPass1

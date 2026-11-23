@@ -63,3 +63,13 @@ func TestResolveMode(t *testing.T) {
 		t.Error("auto defaults to dark")
 	}
 }
+
+// TUI-4: diff text reads on its own tinted band.
+func TestDiffColours(t *testing.T) {
+	if r := ContrastRatio(DiffAdd, DiffAddBG); r < ContrastLarge {
+		t.Errorf("diff-add contrast %.2f < %.1f", r, ContrastLarge)
+	}
+	if r := ContrastRatio(DiffRemove, DiffRemoveBG); r < ContrastLarge {
+		t.Errorf("diff-remove contrast %.2f < %.1f", r, ContrastLarge)
+	}
+}

@@ -40,3 +40,10 @@ a tool call (`main-diff`), the `☒ ◐ ☐` todo list (every session frame), ba
   `/compact`, `/cost`, `/mode`, `/think` panels (the palette lists them; their own surfaces are not
   drawn). - The media tools (`/image`, `/tts`, `/video`, `/transcribe`). - Light theme (TUI-3 ships
   both; only dark is composed here). - `--screen-reader` linear mode (TUI-13).
+
+## Fonts (TUI-16)
+
+Documentation and screenshots use **Google Sans Code**, Google's open
+fixed-width family made for Gemini and Android Studio. The terminal font is the
+user's choice; Gravity does not depend on it and renders correctly in any
+monospace font.

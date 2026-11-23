@@ -76,6 +76,7 @@ var registry = map[string]Spec{
 	"budget.dollars":           {Default: "0", Doc: "per-run dollar budget; 0 is unlimited (MODEL-7)", Sensitive: true},
 	"tui.splash":               {Default: "true", Doc: "play the launch sequence on an interactive start (TUI-19)", Enum: []string{"true", "false"}},
 	"theme":                    {Default: "auto", Doc: "colour theme (TUI-3)", Enum: []string{"auto", "light", "dark"}},
+	"telemetry":                {Default: "false", Doc: "export OpenTelemetry traces to a user endpoint (SEC-4); off by default", Enum: []string{"true", "false"}},
 }
 
 // Register adds a key to the schema. It panics on a duplicate, a programmer

@@ -96,3 +96,12 @@ func NewStyles(caps Caps) Styles {
 			BorderForeground(Accent.Lip()),
 	}
 }
+
+// Diff colours derive from the same palette (TUI-4): added text on a
+// success-container tint, removed on an error-container tint.
+var (
+	DiffAdd      = OK
+	DiffAddBG    = Color{0x18, 0x33, 0x1F}
+	DiffRemove   = Danger
+	DiffRemoveBG = Color{0x3F, 0x24, 0x20}
+)
