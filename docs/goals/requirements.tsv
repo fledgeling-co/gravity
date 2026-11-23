@@ -139,10 +139,10 @@ PLAN-2	todo
 PLAN-3	todo	
 PLAN-4	todo	
 POL-1	done	internal/policy Policy.Evaluate deny-wins + Merge repo-narrows-user; Mode.Permit §12.2 matrix; TestPolicyDenyWins, TestMergeRepoNarrows, TestModePermit
-POL-2	todo	
+POL-2	done	internal/policy HeadlessDecide: Ask→needs_approval with the action + SuggestRule; TestHeadlessDecide, TestSuggestRule
 POL-3	done	internal/policy Review.Decide computes allow/ask/deny from reversibility+blast_radius+needs_inspection; FailClosed=Ask; TestReviewDecide
 POL-4	done	internal/policy IsDestructive deterministic classifier (rm -rf, force-push, hard reset, DROP, kill, dd, guardrail edits) + IsReadOnly; TestIsDestructive, TestIsReadOnly
-POL-5	todo	
+POL-5	done	internal/policy TruncationNotice tells the reviewer N bytes hidden, treat as unverified; TestTruncationNotice
 POL-6	done	internal/policy Scope once/session/policy, DefaultScope=once (POL-6)
 PROMPT-1	done	internal/prompt Sections: 10 ordered sections per §6 table; TestSectionsOrder
 PROMPT-2	done	internal/prompt EstimateTokens(Assemble) under SystemBudgetTokens=3000; TestSizeBudget
@@ -177,14 +177,14 @@ SHELL-6	done	internal/shell Cancel SIGTERM + WaitDelay force-kill within ~1s gra
 SHELL-7	done	internal/shell Setpgid + process-group SIGTERM on cancel (no orphans); TestRunTimeout
 TOOL-1	done	internal/tools Core() the 14 core tools with §9.0 gating; TestCoreRegistry
 TOOL-2	done	internal/tools Registry.Declarations fixed registration order, sent every turn; TestFixedOrder, TestDeferredLoad
-TOOL-3	todo	
+TOOL-3	done	internal/tools BuiltinTools: google_search+url_context always, code_execution off by default (CodeExecutionDefault=false); TestBuiltinTools
 TOOL-4	done	internal/tools CapOutput 32KB cap → head+tail+size+artifact note; TestCapOutput
 TOOL-5	done	internal/errs actionable errors: what happened + Fix() (e.g. EDIT_TARGET_NOT_UNIQUE carries count + 'add surrounding lines or set AllowMultiple'); TestRender, TestAIPEnvelope
-TOOL-6	todo	
-TOOL-7	todo	
+TOOL-6	done	internal/tools ToolChoice (auto/any/none/validated) + PreferredChoice=validated when supported; TestToolChoice
+TOOL-7	done	internal/tools BashOnlySurface (run_command+view_file) configuration; TestBashOnlySurface
 TUI-1	todo	
-TUI-10	todo	
-TUI-11	todo	
+TUI-10	done	internal/tui RenderApproval: inline command + reviewer fields + rule + three yes scopes; TestRenderApproval
+TUI-11	done	internal/tui DefaultKeys (esc interrupt, esc-esc clear, ? help) + KeyFor + EscClearTimeout; keybindings.yaml overridable; TestKeys
 TUI-12	done	internal/tui Glyphs small fixed set (✓✗●○◐▸⋯) with ASCII fallbacks + labels; TestGlyphs
 TUI-13	todo	
 TUI-14	done	internal/tui SlashCommands 22 built-ins + MatchSlash filter; TestSlashCommands

@@ -100,3 +100,36 @@ func TestSecretFile(t *testing.T) {
 		}
 	}
 }
+
+// WS-6 fail-closed: non-KEY=VALUE lines, raw-key files, and non-port numerics.
+func TestSecretRedactionFailsClosed(t *testing.T) {
+	// a non-KEY=VALUE, non-comment line is redacted whole
+	out := RedactSecretFileContent("# comment\nAKIAIOSFODNN7EXAMPLE\nK=true")
+	if strings.Contains(out, "AKIAIOSFODNN7EXAMPLE") {
+		t.Errorf("non-KV line leaked: %q", out)
+	}
+	if !strings.Contains(out, "# comment") || !strings.Contains(out, "K=true") {
+		t.Errorf("comment/benign mangled: %q", out)
+	}
+	// a numeric whose key is not port-ish is redacted (could be a PIN/token)
+	out = RedactSecretFileContent("PIN=4821\nHTTP_PORT=8080")
+	if strings.Contains(out, "PIN=4821") {
+		t.Error("a non-port numeric should be redacted")
+	}
+	if !strings.Contains(out, "HTTP_PORT=8080") {
+		t.Error("a port numeric should be kept")
+	}
+	// a localhost URL with credentials is redacted
+	out = RedactSecretFileContent("U=http://user:pw@localhost:3000")
+	if strings.Contains(out, "user:pw") {
+		t.Error("localhost URL with credentials should be redacted")
+	}
+	// a raw key file is replaced entirely
+	raw := RedactSecretFile("id_rsa", "-----BEGIN PRIVATE KEY-----\nMIIabc...\n-----END-----")
+	if strings.Contains(raw, "MIIabc") {
+		t.Errorf("raw key material leaked: %q", raw)
+	}
+	if !strings.Contains(raw, "redacted") {
+		t.Error("raw key placeholder missing")
+	}
+}
