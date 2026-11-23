@@ -19,9 +19,21 @@ Last reviewed: 2026-11-24.
 - Subcommands: `info`, `doctor`, `tools`, `config`, `policy`, `auth`
   (status/list/switch/login --import-agy), `usage [--explain]`, `sessions`
   (list/describe/fork/search/resume), `models list`, `mcp list`, `migrate agy`,
-  `acp` (stdio ACP server), `eval list|report`.
+  `acp` (stdio ACP server), `eval list|report`, `plugin list|install|uninstall|update`,
+  `marketplace add|list|update|auto-update`, `skills list`.
 - Account persistence, usage failover in the loop (AUTH-13), EXT-9 lifecycle
   hooks (pre_tool can block a call).
+- MCP (EXT-1/3): configured servers are dialed at run start, their tools are
+  declared to the model as `<server>__<tool>`, and calls are routed to the
+  server (`TestLoopMCPToolCallable`).
+- Instruction files (CTX-7): GEMINI.md / AGENTS.md / CLAUDE.md at global and
+  project scope are read into the first user turn.
+- Plugins and skills (§15.2, EXT-7): one composition root
+  (`runtime.AssembleEnvironment`) merges each installed plugin's `.mcp.json`
+  servers, skill dirs and hook file with the user's own config, and both the
+  TUI and `gty -p` apply it. Skills reach the model as an availability list it
+  loads on demand with view_file. Marketplace auto-update pulls git
+  marketplaces at run start when it is on.
 
 ## Component-only — built and unit-tested, NOT yet reachable/driven
 
@@ -30,7 +42,8 @@ These are genuine gaps, not owner-gated by credentials:
 | Requirement | Component | What is missing |
 |---|---|---|
 | TOOL-3 | `google_search` / `url_context` are in the tool registry | They are NOT sent in the model request, so the model cannot web-search. The PRD says Gemini 3/4 allow combining built-in tools with function declarations; wiring them into the request body is pending a live combine check on a Gemini 3/4 model. |
-| EXT-1/2/3 | `internal/mcp` Manager (start/idle-stop, defer threshold) | MCP tools are not added to the loop's tool surface, so the model cannot call an MCP server's tools. Needs a configured server to exercise. |
+| EXT-2/3 | `internal/mcp` Manager (idle-stop, defer threshold) | MCP tools are dialed and callable (above), but the idle-stop lifecycle and the `tool_search` deferral above the threshold are not applied in the loop: every server tool is declared up front. |
+| TUI plugins | — | No TUI view yet for managing plugins, marketplaces and skills; management is CLI-only. |
 | GAPI-1/GAPI-2 | `internal/gemapi` native + media/research clients | The media/research tools are not registered as callable agent tools or TUI slash commands inside the loop. Execution is also billing-gated (AUTH-16), but the in-loop wiring is the missing part. |
 
 ## Owner-gated (built, needs a credential/endpoint to exercise — not a wiring gap)
@@ -40,3 +53,40 @@ These are genuine gaps, not owner-gated by credentials:
   (`gty research`, `gty image`, …) — need an api-key account with billing.
 - Live multi-account failover end-to-end — the mechanism is wired and tested with
   fakes; it needs a second account to exercise against a real refusal.
+
+## Presenting as agy (§8.4) — what is faithful, what is not yet used
+
+Google's Cloud Code endpoint serves a caller only if it looks exactly like the
+Antigravity CLI. An honest User-Agent gets `UNSUPPORTED_CLIENT` [P1].
+
+- **Wire headers: faithful, and locked by a test.** The subscription transport
+  sends agy's exact set: User-Agent in agy's product format
+  (`antigravity/cli/<ver> (aidev_client; os_type=…; arch=…; cl=…; auth_method=…)`),
+  `Authorization: Bearer`, `Content-Type: application/json`, plus what Go's
+  net/http always adds (`Accept-Encoding`, `Content-Length`). agy is itself a raw
+  net/http Go client for this endpoint, so that set is agy's own.
+  `TestSubscriptionWireHeadersMatchAgy` fails on any other header; arming it with
+  an injected `X-Goog-Api-Client` made it fail. No Gravity, telemetry or
+  `x-goog-api-client` header reaches Google on this path.
+- **The binary does not use this path yet.** `gty` and `gty -p` build only the
+  api-key transport (`x-goog-api-key` to `generativelanguage.googleapis.com`).
+  That is a normal public-API call and does not present as agy. The
+  subscription transport is built and header-tested but no command constructs it.
+- **What a live subscription run still needs.** None of these four can be built
+  correctly without a live capture against the real endpoint (§24 q9):
+  1. the token format in agy's keyring item (a raw access token, or a JSON
+     `oauth2.Token` with a refresh token and expiry);
+  2. whether the envelope must carry the `cloudaicompanionProject` that
+     `loadCodeAssist` returns. `NewEnvelope` sets no project today;
+  3. the `loadCodeAssist` bootstrap, which returns the project and the tier that
+     feeds `auth_method`;
+  4. token refresh.
+  The capture makes a live call to Google with the owner's agy login, presenting
+  as agy, so it carries the terms-of-service risk the PRD records. It waits for
+  the owner's go-ahead.
+- **System prompt: not agy's.** The request body carries Gravity's own system
+  instruction ("Gravity is a coding agent…"). PROMPT-5 forbids claiming Google
+  authorship, and this is why. The gate is on the headers, not the body, so this
+  does not stop a run being served. It is a visible difference from agy if
+  Google inspects request bodies. Whether to match agy's prompt is the owner's
+  call.
