@@ -3,14 +3,19 @@ package git
 import "testing"
 
 func TestReadOnly(t *testing.T) {
-	ro := [][]string{{"status"}, {"diff"}, {"log", "--oneline"}, {"show", "HEAD"}, {"branch"}, {"branch", "-a"}}
+	ro := [][]string{{"status"}, {"diff"}, {"log", "--oneline"}, {"show", "HEAD"}, {"branch"}, {"branch", "-a"},
+		{"remote"}, {"remote", "-v"}, {"config", "--get", "user.name"}, {"tag"}, {"tag", "--list"}}
 	for _, a := range ro {
 		if !IsReadOnly(a) {
 			t.Errorf("%v should be read-only", a)
 		}
 	}
-	// a read-only-looking command with a mutating flag is not read-only
-	for _, a := range [][]string{{"branch", "-D", "feature"}, {"tag", "-d", "v1"}, {"config", "user.name", "x"}} {
+	// allowlist: a positional creates, a dangerous flag writes/execs → not read-only
+	for _, a := range [][]string{
+		{"branch", "-D", "feature"}, {"tag", "-d", "v1"}, {"config", "user.name", "x"},
+		{"branch", "newbranch"}, {"tag", "v1"}, {"remote", "add", "x", "url"},
+		{"config", "--unset", "key"}, {"log", "--output=/etc/passwd"}, {"diff", "--ext-diff"},
+	} {
 		if IsReadOnly(a) {
 			t.Errorf("%v should not be read-only", a)
 		}

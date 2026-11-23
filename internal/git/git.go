@@ -16,38 +16,78 @@ const (
 	ClassOther       Class = "other"       // a mutating-but-local command, asks
 )
 
-var readOnlySubcommands = map[string]bool{
+// alwaysReadOnly subcommands are read-only whatever their positionals, but still
+// reject flags that write a file or run a program.
+var alwaysReadOnly = map[string]bool{
 	"status": true, "diff": true, "log": true, "show": true, "blame": true,
-	"branch": true, "remote": true, "describe": true, "rev-parse": true,
-	"ls-files": true, "shortlog": true, "cat-file": true, "config": true, "tag": true,
+	"shortlog": true, "cat-file": true, "describe": true, "rev-parse": true,
+	"ls-files": true, "ls-tree": true, "reflog": false,
 }
 
-// IsReadOnly reports whether a git subcommand is read-only (GIT-2). `branch` and
-// `tag` are read-only only without a mutating flag, handled by IsDestructive.
+// dangerousGitFlags let a read-only-looking command write a file or run a program.
+var dangerousGitFlags = []string{"--output", "-o", "-O", "--ext-diff", "--textconv", "--exec", "--open-files-in-pager"}
+
+// IsReadOnly reports whether a git command is read-only (GIT-2), by an allowlist
+// of permitted forms per subcommand — not a denylist of mutating flags, which
+// leaks (git branch <new>, git remote add, git config --unset).
 func IsReadOnly(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	return readOnlySubcommands[args[0]] && !mutatesReadonlyLooking(args)
+	sub, rest := args[0], args[1:]
+	if alwaysReadOnly[sub] {
+		return !hasDangerousFlag(rest)
+	}
+	switch sub {
+	case "branch", "tag":
+		// read-only only as a listing: no positional (a positional creates one)
+		return !hasPositional(rest)
+	case "remote":
+		if len(rest) == 0 {
+			return true
+		}
+		if rest[0] == "show" || rest[0] == "get-url" {
+			return true
+		}
+		return onlyFlags(rest, "-v", "--verbose")
+	case "config":
+		return hasAny(rest, "--get", "--get-all", "--list", "-l", "--get-regexp", "--get-urlmatch")
+	}
+	return false
 }
 
-// mutatesReadonlyLooking catches a flag that turns a read-only-looking command
-// into a mutation (git branch -D, git tag -d, git config --global x y).
-func mutatesReadonlyLooking(args []string) bool {
-	switch args[0] {
-	case "branch":
-		return hasAny(args[1:], "-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C")
-	case "tag":
-		return hasAny(args[1:], "-d", "--delete", "-f", "--force")
-	case "config":
-		// a config read has one key; a write has a key and a value (len > 2 non-flag)
-		nonFlag := 0
-		for _, a := range args[1:] {
-			if !strings.HasPrefix(a, "-") {
-				nonFlag++
+func hasPositional(args []string) bool {
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			return true
+		}
+	}
+	return false
+}
+
+func onlyFlags(args []string, allowed ...string) bool {
+	for _, a := range args {
+		ok := false
+		for _, f := range allowed {
+			if a == f {
+				ok = true
+				break
 			}
 		}
-		return nonFlag >= 2
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func hasDangerousFlag(args []string) bool {
+	for _, a := range args {
+		for _, f := range dangerousGitFlags {
+			if a == f || strings.HasPrefix(a, f+"=") {
+				return true
+			}
+		}
 	}
 	return false
 }
