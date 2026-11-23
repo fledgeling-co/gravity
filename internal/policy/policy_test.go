@@ -123,3 +123,46 @@ func TestReviewDecide(t *testing.T) {
 		t.Error("FailClosed should ask")
 	}
 }
+
+// The classifier bypasses the security review flagged must stay closed.
+func TestClassifierBypassesClosed(t *testing.T) {
+	if IsReadOnly("ls\nrm -rf /") {
+		t.Error("newline-chained command read as read-only (plan-mode bypass)")
+	}
+	if ok, _ := IsDestructive("ls\nrm -rf /"); !ok {
+		t.Error("newline-chained rm -rf not caught")
+	}
+	for _, c := range []string{"rm --recursive --force /x", "rm -R /x", "git push --mirror", "git push +main"} {
+		if ok, _ := IsDestructive(c); !ok {
+			t.Errorf("%q should be destructive", c)
+		}
+	}
+	if ok, _ := IsDestructive("rm -rf \"unterminated"); !ok {
+		t.Error("unparseable command should fail toward destructive")
+	}
+	for _, c := range []string{"cat x | sh", "echo hi > f", "echo $(rm -rf /)", "ls && rm x"} {
+		if IsReadOnly(c) {
+			t.Errorf("%q should not be read-only", c)
+		}
+	}
+}
+
+// Deny rules must survive command obfuscation (wrapper, path, env, spacing).
+func TestDenyRuleNotBypassable(t *testing.T) {
+	p := Policy{Rules: []Rule{{Effect: Deny, CommandPrefix: "git push"}}}
+	for _, c := range []string{
+		"git push origin main",
+		"git  push origin main",
+		"/usr/bin/git push",
+		"sudo git push",
+		"VAR=x git push --force",
+		"ls && git push",
+	} {
+		if d, _ := p.Evaluate(Action{Command: c}); d != Deny {
+			t.Errorf("deny bypassed by %q: got %s", c, d)
+		}
+	}
+	if d, _ := p.Evaluate(Action{Command: "github-cli status"}); d == Deny {
+		t.Error("deny wrongly matched github-cli")
+	}
+}

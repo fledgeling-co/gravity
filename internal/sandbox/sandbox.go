@@ -1,0 +1,110 @@
+// Package sandbox is Gravity's OS-sandbox decision and path policy (PRD §12.1).
+// This package owns the deterministic parts: which paths are always denied for
+// write (SBX-2) or read (SBX-3), and the fail-closed decision that picks a
+// sandbox state or refuses to run model commands when no boundary exists (SBX-5).
+// The platform executors (Seatbelt, bubblewrap+Landlock+seccomp) consume this
+// policy; they are built on top of it.
+package sandbox
+
+import (
+	"path/filepath"
+	"strings"
+
+	"github.com/lprhodes/gravity/internal/errs"
+)
+
+// State is the sandbox a run executed under, recorded on every run (SBX-5).
+type State string
+
+const (
+	StateBwrap        State = "bwrap"         // full OS sandbox
+	StatePartial      State = "partial"       // Landlock+seccomp, no namespace (network not restricted)
+	StateHostDeclared State = "host-declared" // an external boundary was declared
+	StateNone         State = "none"          // no boundary (explicitly accepted)
+)
+
+// Sandboxed reports whether the state imposes a real boundary.
+func (s State) Sandboxed() bool { return s == StateBwrap || s == StatePartial }
+
+// Availability is what the host can provide.
+type Availability struct {
+	Full    bool // bubblewrap + user namespaces (Linux) or Seatbelt (macOS)
+	Partial bool // Landlock + seccomp, no namespace
+}
+
+// Flags are the explicit, recorded sandbox overrides (SBX-5).
+type Flags struct {
+	NoSandbox       bool // "I accept no boundary"
+	HostIsSandboxed bool // "an external boundary already exists"
+}
+
+// Outcome is the result of the sandbox decision.
+type Outcome struct {
+	State           State
+	CommandsAllowed bool // whether model-issued commands may run
+}
+
+// Decide chooses the sandbox state and whether commands may run (SBX-5). It
+// fails closed: when no sandbox is available and no override is declared, read-
+// only work still runs but model commands are refused with SANDBOX_UNAVAILABLE.
+// It never downgrades on detection — only an explicit flag accepts no boundary.
+func Decide(a Availability, f Flags) (Outcome, *errs.Error) {
+	switch {
+	case f.NoSandbox:
+		return Outcome{State: StateNone, CommandsAllowed: true}, nil
+	case f.HostIsSandboxed:
+		return Outcome{State: StateHostDeclared, CommandsAllowed: true}, nil
+	case a.Full:
+		return Outcome{State: StateBwrap, CommandsAllowed: true}, nil
+	case a.Partial:
+		return Outcome{State: StatePartial, CommandsAllowed: true}, nil
+	default:
+		return Outcome{State: StateNone, CommandsAllowed: false},
+			errs.New(errs.ReasonSandboxUnavailable,
+				"no sandbox is available, so model-issued commands were not run",
+				map[string]string{"fix": "install bubblewrap, or pass --host-is-sandboxed if an external boundary exists, or --no-sandbox to accept none"})
+	}
+}
+
+// writeDenyFragments are path fragments always denied for write, even inside the
+// workspace (SBX-2): git hooks and config, and Gravity's own guardrail files.
+var writeDenyFragments = []string{
+	".git/hooks", ".git/config", ".gravity/", "/gravity/policy.yaml", "/gravity/config",
+}
+
+// WriteDenied reports whether writing to path is always denied (SBX-2).
+func WriteDenied(path string) bool {
+	p := filepath.ToSlash(filepath.Clean(path))
+	for _, frag := range writeDenyFragments {
+		if strings.Contains(p, frag) || strings.HasSuffix(p, strings.TrimSuffix(frag, "/")) {
+			return true
+		}
+	}
+	// policy.yaml / policy file at any gravity config location
+	if strings.HasSuffix(p, "policy.yaml") {
+		return true
+	}
+	return false
+}
+
+// ReadDenied reports whether reading absPath is always denied (SBX-3): SSH, AWS
+// and gcloud credentials, OS keychains and shell history, under the given home.
+func ReadDenied(absPath, home string) bool {
+	p := filepath.Clean(absPath)
+	denied := []string{
+		filepath.Join(home, ".ssh"),
+		filepath.Join(home, ".aws"),
+		filepath.Join(home, ".config", "gcloud"),
+		filepath.Join(home, ".bash_history"),
+		filepath.Join(home, ".zsh_history"),
+		filepath.Join(home, ".config", "fish", "fish_history"),
+		filepath.Join(home, "Library", "Keychains"),
+		"/Library/Keychains",
+	}
+	for _, d := range denied {
+		if p == d || strings.HasPrefix(p, d+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}

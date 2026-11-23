@@ -152,10 +152,10 @@ PROMPT-5	todo
 PROMPT-6	todo	
 PROMPT-7	todo	
 SBX-1	todo	
-SBX-2	todo	
-SBX-3	todo	
+SBX-2	done	internal/sandbox WriteDenied: .git/hooks, .git/config, .gravity/, policy.yaml always denied for write; TestWriteDenied
+SBX-3	done	internal/sandbox ReadDenied: ~/.ssh, ~/.aws, ~/.config/gcloud, keychains, shell history always denied for read; TestReadDenied
 SBX-4	todo	
-SBX-5	todo	
+SBX-5	done	internal/sandbox Decide fail-closed (bwrap/partial/host-declared/none); no commands + SANDBOX_UNAVAILABLE when no boundary, no downgrade on detection; TestDecide
 SBX-6	todo	
 SEC-1	todo	
 SEC-2	done	internal/redact Redactor (default secret patterns + policy literals); TestDefaultPatternsRedact, TestLiteralRedaction
