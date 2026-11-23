@@ -62,10 +62,27 @@ These are genuine gaps, not owner-gated by credentials:
 - Live multi-account failover end-to-end — the mechanism is wired and tested with
   fakes; it needs a second account to exercise against a real refusal.
 
-## Presenting as agy (§8.4) — what is faithful, what is not yet used
+## Presenting as agy (§8.4) — live-verified protocol, ToS-banned account
 
 Google's Cloud Code endpoint serves a caller only if it looks exactly like the
 Antigravity CLI. An honest User-Agent gets `UNSUPPORTED_CLIENT` [P1].
+
+**Verified live on 2026-11-24** (owner-authorised), presenting as agy to
+`daily-cloudcode-pa.googleapis.com` with the agy identity read from the keyring:
+
+- `loadCodeAssist` → **HTTP 200**, project `aicode-consumers`, tier `free-tier`.
+- `fetchAvailableModels` → **HTTP 200**, 42 models (gemini-4 argon/carbon/hydrogen,
+  claude-opus-5-5), each with its `MODEL_PLACEHOLDER_M<n>` enum and output ceiling.
+- The identity is accepted — no `UNSUPPORTED_CLIENT`. The request shapes Gravity
+  builds (`internal/agyauth/bootstrap.go`, `internal/model/backend.go`) match what
+  the live endpoint returned; `internal/agyauth/token.go` decodes the real keyring
+  format (service `gemini`, account `antigravity`, go-keyring-base64 of a JSON
+  carrying the access/refresh token, auth_method and email).
+- `streamGenerateContent` → **HTTP 403 TOS_VIOLATION**. The account whose token is
+  in the keyring is disabled for a Terms-of-Service violation (a well-formed
+  envelope — 403, not a 400 — so this is an account ban, not a protocol error; it
+  is the shared-backend ban the PRD predicted). **A non-banned agy account is
+  needed to verify a live generation**, and that is an owner decision.
 
 - **Wire headers: faithful, and locked by a test.** The subscription transport
   sends agy's exact set: User-Agent in agy's product format
@@ -80,18 +97,13 @@ Antigravity CLI. An honest User-Agent gets `UNSUPPORTED_CLIENT` [P1].
   api-key transport (`x-goog-api-key` to `generativelanguage.googleapis.com`).
   That is a normal public-API call and does not present as agy. The
   subscription transport is built and header-tested but no command constructs it.
-- **What a live subscription run still needs.** None of these four can be built
-  correctly without a live capture against the real endpoint (§24 q9):
-  1. the token format in agy's keyring item (a raw access token, or a JSON
-     `oauth2.Token` with a refresh token and expiry);
-  2. whether the envelope must carry the `cloudaicompanionProject` that
-     `loadCodeAssist` returns. `NewEnvelope` sets no project today;
-  3. the `loadCodeAssist` bootstrap, which returns the project and the tier that
-     feeds `auth_method`;
-  4. token refresh.
-  The capture makes a live call to Google with the owner's agy login, presenting
-  as agy, so it carries the terms-of-service risk the PRD records. It waits for
-  the owner's go-ahead.
+- **The four live-only unknowns are now settled** (verified 2026-11-24): the
+  keyring token format (decoded by `token.go`), the envelope's `project` (set from
+  the `loadCodeAssist` binding), the bootstrap itself (`bootstrap.go`), and that
+  `auth_method` is the real string in the stored blob ("consumer" on the tested
+  account). What remains before `gty` uses the subscription path by default is an
+  account decision: the only agy token on this machine is ToS-banned for
+  generation, so routing the binary to it would 403.
 - **System prompt: not agy's.** The request body carries Gravity's own system
   instruction ("Gravity is a coding agent…"). PROMPT-5 forbids claiming Google
   authorship, and this is why. The gate is on the headers, not the body, so this

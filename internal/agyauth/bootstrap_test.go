@@ -1,0 +1,119 @@
+package agyauth
+
+import (
+	"context"
+	"encoding/base64"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// The token decoder handles agy's real keyring format: go-keyring-base64 wrapping
+// {"token":{...},"auth_method","id_token_email"} (verified live 2026-11-24).
+func TestDecodeAgyToken(t *testing.T) {
+	inner := `{"token":{"access_token":"ya29.abc","refresh_token":"1//0gxyz","token_type":"Bearer","expiry":"2099-01-01T00:00:00Z"},"auth_method":"consumer","id_token_email":"someone@example.com"}`
+	raw := goKeyringBase64Prefix + base64.StdEncoding.EncodeToString([]byte(inner))
+
+	tok, err := DecodeAgyToken(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.AccessToken != "ya29.abc" || tok.RefreshToken != "1//0gxyz" || tok.TokenType != "Bearer" {
+		t.Errorf("token fields = %+v", tok)
+	}
+	if tok.AuthMethod != "consumer" {
+		t.Errorf("auth_method = %q (the real agy string must survive even though AUTH-4 predates it)", tok.AuthMethod)
+	}
+	if tok.Email != "someone@example.com" {
+		t.Errorf("email = %q", tok.Email)
+	}
+	if tok.Expired() {
+		t.Error("a 2099 expiry should not read as expired")
+	}
+
+	// a near-past expiry reads as expired (refresh needed).
+	past := `{"token":{"access_token":"ya29.x","expiry":"2000-01-01T00:00:00Z"}}`
+	tok2, _ := DecodeAgyToken(goKeyringBase64Prefix + base64.StdEncoding.EncodeToString([]byte(past)))
+	if !tok2.Expired() {
+		t.Error("a 2000 expiry should read as expired")
+	}
+
+	// a value without the wrapper is rejected.
+	if _, err := DecodeAgyToken("ya29.raw"); err == nil {
+		t.Error("a value without the go-keyring-base64 wrapper should be rejected")
+	}
+	// a wrapped value with no access token is rejected.
+	empty := goKeyringBase64Prefix + base64.StdEncoding.EncodeToString([]byte(`{"token":{}}`))
+	if _, err := DecodeAgyToken(empty); err == nil {
+		t.Error("a token with no access_token should be rejected")
+	}
+}
+
+// Bootstrap.Binding and .Models decode the live loadCodeAssist /
+// fetchAvailableModels shapes and send the agy identity headers.
+func TestBootstrap(t *testing.T) {
+	var gotUA, gotAuth, gotPath, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		switch {
+		case strings.Contains(r.URL.Path, "loadCodeAssist"):
+			w.Write([]byte(`{"cloudaicompanionProject":"aicode-consumers","currentTier":{"id":"free-tier"}}`))
+		case strings.Contains(r.URL.Path, "fetchAvailableModels"):
+			w.Write([]byte(`{"models":{"gemini-4-argon-medium":{"model":"MODEL_PLACEHOLDER_M418","maxOutputTokens":65536}}}`))
+		}
+	}))
+	defer srv.Close()
+
+	b := Bootstrap{
+		Client:    srv.Client(),
+		Host:      srv.URL,
+		Identity:  NewIdentity("1.5.15", "1027820220", AuthMethod("consumer")),
+		AuthToken: "ya29.tok",
+	}
+	binding, err := b.Binding(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binding.Project != "aicode-consumers" || binding.TierID != "free-tier" {
+		t.Errorf("binding = %+v", binding)
+	}
+	if !strings.HasPrefix(gotUA, "antigravity/cli/1.5.15 (aidev_client;") || gotAuth != "Bearer ya29.tok" {
+		t.Errorf("identity headers UA=%q auth=%q", gotUA, gotAuth)
+	}
+	if gotBody != `{"metadata":{"ideType":"ANTIGRAVITY"}}` {
+		t.Errorf("loadCodeAssist body = %q", gotBody)
+	}
+
+	models, err := b.Models(context.Background(), "aicode-consumers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := models["gemini-4-argon-medium"]
+	if !ok || m.ModelEnum != "MODEL_PLACEHOLDER_M418" || m.MaxOutputTokens != 65536 {
+		t.Errorf("models = %+v", models)
+	}
+	if !strings.Contains(gotPath, "fetchAvailableModels") || !strings.Contains(gotBody, `"project":"aicode-consumers"`) {
+		t.Errorf("fetchAvailableModels path=%q body=%q", gotPath, gotBody)
+	}
+}
+
+// A non-200 bootstrap response is an error carrying the status (so a 403
+// TOS_VIOLATION on a flagged account is reported, not swallowed).
+func TestBootstrapError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"error":{"code":403,"status":"PERMISSION_DENIED","message":"disabled for violation of Terms of Service"}}`))
+	}))
+	defer srv.Close()
+	b := Bootstrap{Client: srv.Client(), Host: srv.URL, Identity: NewIdentity("1", "1", "consumer"), AuthToken: "t"}
+	_, err := b.Binding(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Errorf("a 403 should be reported with its status, got %v", err)
+	}
+}
