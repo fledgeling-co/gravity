@@ -46,7 +46,7 @@ CTX-3	done	internal/ctx MaskBatch: mask oldest 10 past recent-10+20 threshold; r
 CTX-4	done	internal/ctx ShouldCompact + DefaultViewBudgetTokens=128000; TestShouldCompact
 CTX-5	done	internal/ctx CompactionSplit keeps recent 30% verbatim + Snapshot struct (10 fields); TestCompactionSplit
 CTX-6	done	internal/model/usage.go CachedFraction + EventUsage recorded each turn; prefix stability via prompt.Hash (CTX-1); TestModelSupport (CachedFraction) in modelsupport_test.go
-CTX-7	done	internal/ctx AssembleInstructions global→extension→project (project precedence) + scope tags; TestAssembleInstructions
+CTX-7	done	internal/ctx/discover.go reads GEMINI.md/AGENTS.md/CLAUDE.md at global (config/~/.gemini/home) + project (repo-root→cwd, deeper wins) scope; AssembleLoop feeds them into the first user turn (CTX-1); TestDiscoverProjectInstructions/GlobalInstructions, TestLoopInstructionsInFirstTurn
 CTX-8	done	internal/ctx AppendSystemNote wraps per-turn notes in <system_note> appended after tool results, never spliced; TestAppendSystemNote
 CTX-9	done	internal/ctx WrapPasted: pasted text in <pasted_content id> with random id; TestWrapPasted
 EDIT-1	done	internal/edit Engine.Apply refuses a file not read this session (EDIT_READ_BEFORE_WRITE); TestReadBeforeWrite

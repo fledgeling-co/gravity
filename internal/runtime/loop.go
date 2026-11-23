@@ -9,6 +9,8 @@ import (
 
 	"encoding/json"
 
+	"github.com/lprhodes/gravity/internal/config"
+	"github.com/lprhodes/gravity/internal/ctx"
 	"github.com/lprhodes/gravity/internal/edit"
 	"github.com/lprhodes/gravity/internal/ext"
 	"github.com/lprhodes/gravity/internal/loop"
@@ -62,6 +64,9 @@ type Loop struct {
 	Hooks *ext.Hooks
 	// SessionID identifies the run in hook inputs.
 	SessionID string
+	// Instructions is the assembled GEMINI.md/CLAUDE.md/AGENTS.md content for this
+	// workspace (CTX-7), placed in the first user turn before the prompt (CTX-1).
+	Instructions string
 
 	gate  loop.Gate
 	spent loop.Spent
@@ -93,7 +98,12 @@ func isVerification(command string) bool {
 // (§7.2). It stops when the model replies without a tool call (the task is
 // reported done), when a budget is hit, when a loop is detected, or on an error.
 func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
-	contents := []model.Content{{Role: model.RoleUser, Parts: []model.Part{{Text: userPrompt}}}}
+	var firstParts []model.Part
+	if strings.TrimSpace(l.Instructions) != "" {
+		firstParts = append(firstParts, model.Part{Text: l.Instructions})
+	}
+	firstParts = append(firstParts, model.Part{Text: "<user_request>\n" + userPrompt + "\n</user_request>"})
+	contents := []model.Content{{Role: model.RoleUser, Parts: firstParts}}
 	l.record(session.EventUserTurn, map[string]any{"text": userPrompt})
 
 	var finalText string
@@ -372,12 +382,15 @@ func AssembleLoop(root string, transport model.Transport, systemInstruction, mod
 		Sandbox: DetectSandbox(),
 		Home:    home,
 	}
+	cfgDir := config.ConfigDir()
+	global, project := ctx.DiscoverInstructions(home, cfgDir, root)
 	return &Loop{
-		Transport: transport,
-		Exec:      exec,
-		System:    systemInstruction,
-		Model:     modelID,
-		Budget:    budget,
+		Transport:    transport,
+		Exec:         exec,
+		System:       systemInstruction,
+		Model:        modelID,
+		Budget:       budget,
+		Instructions: ctx.AssembleInstructions(global, "", project),
 	}, nil
 }
 

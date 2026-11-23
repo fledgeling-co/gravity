@@ -317,3 +317,23 @@ func TestLoopPreToolHookAllows(t *testing.T) {
 		t.Errorf("an allowing hook should let the write through: %q", b)
 	}
 }
+
+// CTX-7/CTX-1: discovered instructions are placed in the first user turn.
+func TestLoopInstructionsInFirstTurn(t *testing.T) {
+	sc := &modeltest.Scripted{Turns: []modeltest.Turn{modeltest.Text("ok")}}
+	l, _ := newLoop(t, nil)
+	l.Transport = sc
+	l.Instructions = "<project_context>\nalways run tests\n</project_context>"
+	l.Run(context.Background(), "do a thing")
+	if len(sc.Seen) == 0 {
+		t.Fatal("no request sent")
+	}
+	first := sc.Seen[0].Contents[0]
+	joined := ""
+	for _, p := range first.Parts {
+		joined += p.Text
+	}
+	if !strings.Contains(joined, "always run tests") || !strings.Contains(joined, "do a thing") {
+		t.Errorf("first turn should carry instructions + the prompt: %q", joined)
+	}
+}
