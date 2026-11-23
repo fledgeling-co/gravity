@@ -19,8 +19,8 @@ AUTH-3	done	internal/agyauth ScanChangelist + ReadVersion (devnull stdin/stderr,
 AUTH-4	done	internal/agyauth AuthMethod classification (business/paygo/standard-tier/free-tier) + default; TestAuthMethod
 AUTH-5	done	internal/agyauth NewPKCE/RandomState/AuthorizeURL/TokenExchangeForm/RefreshForm; TestPKCE, TestAuthorizeURL, TestTokenForms
 AUTH-6	done	internal/agyauth ScanCreds/ScanBinary (id×secret pairings, memoised per path+mtime+size); TestScanCreds, TestScanBinary
-AUTH-7	todo	
-AUTH-8	todo	
+AUTH-7	done	internal/keyring: OAuth tokens in OS keychain under Gravity-owned service dev.gravity.cli via security/secret-tool, Memory fake for tests, bounded reads; TestMemoryKeyring/ServiceIsGravityOwned
+AUTH-8	done	internal/agyauth/import.go ImportAgyLogin: reads ~/.gemini/google_accounts.json active account + token from agy keyring service, one bounded read, no fallback; Gravity re-stores under its own service; TestImportAgyLogin
 AUTH-9	done	internal/agyauth/oauth.go RefreshForm (oauth2.googleapis.com/token); errs ReasonSubscriptionAuthExpired; TestRefreshForm
 CFG-1	done	internal/config Resolver.Resolve precedence flag>env>repo>user>default; TestPrecedence, TestRepoBeatsUserBeatsDefault
 CFG-2	done	internal/config/store.go+configurations.go: named profiles (create/activate/list, ApplyTo for --config) naming default account+model; TestConfigurationsLifecycle/RoundTrip
