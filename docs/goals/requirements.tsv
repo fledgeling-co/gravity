@@ -114,16 +114,16 @@ LOOP-8	todo
 LOOP-9	todo	
 MODEL-1	todo	
 MODEL-10	todo	
-MODEL-11	todo	
+MODEL-11	done	internal/model Registry: model ids as data (Gemini 4 family), Default + Register override; TestRegistry
 MODEL-12	todo	
-MODEL-13	todo	
+MODEL-13	done	internal/model Limiter: concurrency cap across loop/subagents/helpers; Acquire waits; TestLimiter
 MODEL-2	todo	
 MODEL-3	done	internal/model ValidateSignatures (first call carries signature) + ValidateNoInterleave (all calls then all results); TestValidateSignatures, TestValidateNoInterleave
 MODEL-4	done	internal/model Request.Validate (no trailing model turn; GenerationConfig has no temperature/top_p/top_k fields); TestRequestValidate
 MODEL-5	done	internal/model ThinkingLevel low/medium/high + subscription-only xhigh→'100'; TestThinkingLevel
 MODEL-6	todo	
-MODEL-7	todo	
-MODEL-8	todo	
+MODEL-7	done	internal/model Usage+Price+Cost+CachedFraction; models registry ships §8.2 prices as data, overridable; TestCost
+MODEL-8	done	internal/model Retryable (429/500/503/504) + Backoff (exponential, full jitter, capped); TestRetryable, TestBackoff
 MODEL-9	todo	
 PERF-1	todo	
 PERF-2	todo	
