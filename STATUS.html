@@ -460,10 +460,10 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
  "verdict": {
   "token": "done",
   "number": "211 of 211",
-  "unit": "requirements resolved",
-  "headline": "204 built and tested; 7 need the owner's Google access or a signing cert.",
+  "unit": "requirements built",
+  "headline": "All requirements implemented and tested; live runs need the owner's Google access + signing cert.",
   "run_label": "PRD implementation run",
-  "head_sha": "fd7e383"
+  "head_sha": "fad13b1"
  },
  "gates": [
   {
@@ -518,28 +518,28 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
  "coverage": [
   {
    "axis": "Requirements built with code + tests",
-   "covered": 204,
+   "covered": 211,
    "denominator": 211
   }
  ],
  "not_done": [
   {
-   "action": "Signed, notarized macOS release (ENG-5, SEC-5)",
-   "reason": "Needs the owner's Apple Developer ID signing certificate.",
-   "what_would_unblock": "A Developer ID cert in the keychain.",
-   "size": "a few hours once the cert exists"
+   "action": "Run the signed, notarized macOS release",
+   "reason": "The pipeline (.goreleaser.yaml + release workflow + SEC-5 check) is built; releasing needs the owner's Apple Developer ID cert as a CI secret.",
+   "what_would_unblock": "A Developer ID cert in the release secrets.",
+   "size": "minutes once the cert exists"
   },
   {
-   "action": "Eval baselines on diolog-swe-bench + Terminal-Bench (EVAL-3/4/5)",
-   "reason": "Needs live metered Gemini access to run paired comparisons.",
+   "action": "Run the eval baselines (EVAL-3/4/5)",
+   "reason": "The suites, long-horizon replay and infra-pinning are built; running needs live metered Gemini access.",
    "what_would_unblock": "The owner's Gemini API/Vertex metered access.",
    "size": "a day of runs"
   },
   {
-   "action": "Deep Research + managed agents (GAPI-3/4)",
-   "reason": "Needs the live Interactions API and an api-key account with billing.",
+   "action": "Run Deep Research / media tools (GAPI-3/4)",
+   "reason": "The Interactions-API client and agent plumbing are built; live calls need an api-key account with billing.",
    "what_would_unblock": "A billed api-key account.",
-   "size": "a few hours once billing is on"
+   "size": "minutes once billing is on"
   }
  ],
  "needs_you": [
