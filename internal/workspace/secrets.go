@@ -81,7 +81,37 @@ func RedactSecretFileContent(content string) string {
 	return strings.Join(lines, "\n")
 }
 
-var portishKeyRe = regexp.MustCompile(`(?i)(port|count|timeout|max|min|size|limit|interval|retr|workers?|ttl|replicas?|concurrency)`)
+var portishTokens = map[string]bool{
+	"port": true, "count": true, "timeout": true, "max": true, "min": true, "size": true,
+	"limit": true, "interval": true, "retries": true, "retry": true, "workers": true,
+	"worker": true, "ttl": true, "replicas": true, "replica": true, "concurrency": true,
+}
+
+var secretKeyTokens = []string{"pass", "pin", "token", "secret", "key", "account", "credential", "auth", "private"}
+
+var bareLocalRe = regexp.MustCompile(`^(localhost|127\.0\.0\.1)(:\d{1,5})?$`)
+
+func splitKey(k string) []string {
+	return strings.FieldsFunc(strings.ToLower(k), func(r rune) bool { return r == '_' || r == '-' || r == '.' })
+}
+
+// benignNumericKey reports whether a numeric value under this key may be kept: a
+// whole key token must be a port/count/timeout word, and no token may look like a
+// secret (PASS/PIN/TOKEN/SECRET/KEY/ACCOUNT…).
+func benignNumericKey(key string) bool {
+	kl := strings.ToLower(key)
+	for _, s := range secretKeyTokens {
+		if strings.Contains(kl, s) {
+			return false
+		}
+	}
+	for _, tok := range splitKey(kl) {
+		if portishTokens[tok] {
+			return true
+		}
+	}
+	return false
+}
 
 func isBenignValue(key, v string) bool {
 	v = strings.TrimSpace(strings.Trim(strings.TrimSpace(v), `"'`))
@@ -89,11 +119,11 @@ func isBenignValue(key, v string) bool {
 	case "", "true", "false":
 		return true
 	}
-	// a number is benign only when the key names a port/count/timeout
-	if _, err := strconv.Atoi(v); err == nil && portishKeyRe.MatchString(key) {
+	// a number is benign only under a port/count/timeout key, bounded in length
+	if _, err := strconv.Atoi(v); err == nil && len(v) <= 7 && benignNumericKey(key) {
 		return true
 	}
-	// a localhost URL is benign only when strictly local, with no credentials
+	// a strictly-local URL with no credentials, query, fragment or path
 	if isLocalhostURL(v) {
 		return true
 	}
@@ -102,18 +132,13 @@ func isBenignValue(key, v string) bool {
 
 func isLocalhostURL(v string) bool {
 	u, err := url.Parse(v)
-	if err != nil {
-		return false
-	}
-	if u.Host == "" {
-		// a bare host, maybe with a port: localhost / localhost:3000 / 127.0.0.1
-		host := v
-		if i := strings.IndexByte(host, ':'); i >= 0 {
-			host = host[:i]
-		}
-		return host == "localhost" || host == "127.0.0.1"
+	if err != nil || u.Host == "" {
+		return bareLocalRe.MatchString(v)
 	}
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if u.Path != "" && u.Path != "/" {
 		return false
 	}
 	h := u.Hostname()

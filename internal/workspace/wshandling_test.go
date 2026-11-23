@@ -119,10 +119,18 @@ func TestSecretRedactionFailsClosed(t *testing.T) {
 	if !strings.Contains(out, "HTTP_PORT=8080") {
 		t.Error("a port numeric should be kept")
 	}
-	// a localhost URL with credentials is redacted
-	out = RedactSecretFileContent("U=http://user:pw@localhost:3000")
-	if strings.Contains(out, "user:pw") {
-		t.Error("localhost URL with credentials should be redacted")
+	// a key with 'port' only as a substring is not a port key
+	out = RedactSecretFileContent("SUPPORT_TOKEN=12345\nKEYCOUNT=42")
+	if strings.Contains(out, "SUPPORT_TOKEN=12345") {
+		t.Error("SUPPORT_TOKEN must not be kept via a 'port' substring")
+	}
+	if strings.Contains(out, "KEYCOUNT=42") {
+		t.Error("a key containing KEY must be redacted even if numeric")
+	}
+	// a localhost URL with a path or credentials is redacted
+	out = RedactSecretFileContent("U=http://user:pw@localhost:3000\nV=http://localhost:3000/admin?t=x")
+	if strings.Contains(out, "user:pw") || strings.Contains(out, "/admin") {
+		t.Error("localhost URL with credentials or path should be redacted")
 	}
 	// a raw key file is replaced entirely
 	raw := RedactSecretFile("id_rsa", "-----BEGIN PRIVATE KEY-----\nMIIabc...\n-----END-----")

@@ -103,7 +103,7 @@ LOG-2	done	internal/diag redacts msg+fields via internal/redact; TestRedactionIn
 LOG-3	todo	
 LOG-4	todo	
 LOOP-1	todo	
-LOOP-10	todo	
+LOOP-10	done	internal/verify Checklist (completion check behind a flag, off by default); TestChecklist
 LOOP-2	todo	
 LOOP-3	done	internal/loop DeterministicNextSpeaker (tool-result/empty→model, question→user, else ambiguous) + MaxAutoContinuations=2; TestDeterministicNextSpeaker
 LOOP-4	done	internal/loop Budget.Exceeded (turns/tokens/dollars/wall), zero=unlimited; TestBudgetExceeded
@@ -135,9 +135,9 @@ PERF-7	todo
 PERF-8	todo	
 PERF-9	todo	
 PLAN-1	done	internal/plan Plan: id/text/status(pending/in_progress/done/blocked), Add/SetStatus/Get/Count/OpenItems; TestPlanLifecycle, TestPlanCompletion
-PLAN-2	todo	
-PLAN-3	todo	
-PLAN-4	todo	
+PLAN-2	done	internal/plan Offering: update_plan offered per-model with a default; TestOffering
+PLAN-3	done	internal/plan Artifacts task.md/implementation_plan.md/walkthrough.md on request; TestArtifactsAndStages
+PLAN-4	done	internal/plan PlanModeStages (explore→propose→approve→implement) + policy.ModePlan; TestArtifactsAndStages
 POL-1	done	internal/policy Policy.Evaluate deny-wins + Merge repo-narrows-user; Mode.Permit §12.2 matrix; TestPolicyDenyWins, TestMergeRepoNarrows, TestModePermit
 POL-2	done	internal/policy HeadlessDecide: Ask→needs_approval with the action + SuggestRule; TestHeadlessDecide, TestSuggestRule
 POL-3	done	internal/policy Review.Decide computes allow/ask/deny from reversibility+blast_radius+needs_inspection; FailClosed=Ask; TestReviewDecide
@@ -201,9 +201,9 @@ TUI-6	done	internal/tui inline layout: firstrun (no side panel) + Status/RenderR
 TUI-7	done	internal/tui Status.Render: account/model/thinking/mode/sandbox/ctx%/quota%/cache%/tokens/dollars; TestStatusRender
 TUI-8	done	internal/tui RenderReceipt (⏺/⎿ one-line, expand hint) + ClassifyDiffLine + RenderTopicHeading; TestReceiptAndDiff
 TUI-9	todo	
-VER-1	todo	
-VER-2	todo	
-VER-3	todo	
+VER-1	done	internal/loop Gate (LOOP-6 completion gate) + internal/verify Checklist (LOOP-10); TestCompletionGate, TestChecklist
+VER-2	done	internal/verify ReviewDefault=off + internal/agents Review kind (diff-only review subagent); TestChecklist, TestToolSubsets
+VER-3	done	internal/verify Attempts (≤5) + Select (tests then reviewer) + Pass1 reported separately from selected; TestAttempts, TestSelect, TestPass1
 WS-1	done	internal/workspace Ignorer parses .gitignore/.gravityignore (anchored, dir-only, negation, globs) + Match; TestIgnorer
 WS-2	done	internal/workspace IsBinary null-byte sniff; View returns type/size note for binaries; TestIsBinary, TestViewBinaryAndSize
 WS-3	done	internal/workspace View bounded head(16K)/tail(16K) reads, never whole for over-ceiling files; StatRegular refuses non-regular; TestViewBinaryAndSize
