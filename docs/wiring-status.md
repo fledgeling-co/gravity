@@ -148,9 +148,9 @@ non-test callers; each is now wired into the running loop and tested:
 
 ### Still component-only or owner-gated (honest remaining)
 
-- **EXT-2** — lazy-start + cached manifests (panel decision B, 2026-11-24) is
-  DECIDED but not yet built: stdio servers are still dialed at loop assembly.
-  This is the headline remaining build.
+- **EXT-2** — DONE (2026-11-24): stdio servers declare from a manifest cache
+  without forking at launch, dial on first tool call, and idle-stop after the
+  configured timeout (runtime lazyConn + Environment sweep); HTTP dialed at load.
 - **EXT-4** — mid-session MCP tool changes (the Session declared/deferred pool)
   have no in-loop path.
 - **EDIT-8** (should) — LSP diagnostics are not run after an edit.

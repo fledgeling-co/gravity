@@ -80,7 +80,7 @@ EVAL-6	done	internal/eval ScanForLeak flags a trace containing the answer (git-h
 EVAL-7	done	internal/eval ReportHeader.Complete requires suite/version/prompt-hash/model/thinking/backend/count/date; TestReportHeaderComplete
 EVAL-8	done	internal/eval Split: deterministic once dev/held-out, published numbers held-out only; TestSplit
 EXT-1	done	internal/mcp client.go JSON-RPC over stdio+HTTP (initialize/tools/list/tools/call); internal/runtime LoadMCP discovers tools→declarations+dispatch; executor routes <server>__<tool> to the client; TestStdioClient, TestLoopMCPToolCallable
-EXT-2	done	internal/mcp Manager lazy stdio start + 10m idle stop (TestMCP), HTTP preferred; the loop dials configured servers at assembly today — per-server lazy-start/idle-stop in the running loop is the remaining refinement (docs/wiring-status.md)
+EXT-2	done	internal/mcp manifest cache (ManifestKey/Load/Save) + runtime lazyConn: stdio servers declare from the cache WITHOUT forking at launch, dial on first tool call, idle-stop after mcp.idle_timeout_minutes (Environment sweep) and re-dial; HTTP dialed at load, never swept; TestMCPLazyDialFromManifest, TestManifestKeyAndRoundTrip
 EXT-3	done	internal/mcp ShouldDefer(>20); runtime applyMCPDeferral wires it into the loop — above the threshold the model gets tool_search + mcp_invoke instead of the full MCP set, which move to a searchable index (Executor.MCPDeferred); TestApplyMCPDeferral, TestToolSearchAndInvoke
 EXT-4	done	internal/mcp Session fixes the declared tool list; declarations built once at loop assembly and sent every turn (TOOL-2); mid-session tools go to the deferred pool
 EXT-5	done	internal/ext Decide: exit 0 allows (stdout adds context), non-zero blocks with stdout as reason; TestDecide

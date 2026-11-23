@@ -105,7 +105,7 @@ func (e *Executor) Execute(ctx context.Context, call model.FunctionCall) ToolRes
 		return e.mcpInvoke(ctx, call.Args)
 	default:
 		if route, ok := e.MCP[call.Name]; ok {
-			out, isErr, err := route.client.Call(ctx, route.remote, call.Args)
+			out, isErr, err := route.Call(ctx, call.Args)
 			if err != nil {
 				return errResult("mcp call %s: %v", call.Name, err)
 			}
@@ -555,7 +555,7 @@ func (e *Executor) mcpInvoke(ctx context.Context, args map[string]any) ToolResul
 	if a, ok := args["arguments"].(map[string]any); ok {
 		toolArgs = a
 	}
-	out, isErr, err := route.client.Call(ctx, route.remote, toolArgs)
+	out, isErr, err := route.Call(ctx, toolArgs)
 	if err != nil {
 		return errResult("mcp call %s: %v", name, err)
 	}

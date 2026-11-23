@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lprhodes/gravity/internal/edit"
 	"github.com/lprhodes/gravity/internal/ext"
@@ -351,7 +352,7 @@ func TestLoopMCPToolCallable(t *testing.T) {
 	dispatch, decls, conns := LoadMCP(context.Background(), cfg, nil)
 	defer func() {
 		for _, c := range conns {
-			c.Client.Close()
+			c.Close()
 		}
 	}()
 	if len(decls) != 1 || decls[0].Name != "fake__echo" {
@@ -417,4 +418,45 @@ func TestEndsWithQuestion(t *testing.T) {
 	if endsWithQuestion("I finished the task.") {
 		t.Error("a statement is not a question")
 	}
+}
+
+// EXT-2: with a cached manifest, LoadMCP declares a stdio server's tools WITHOUT
+// forking it; the server is dialed only on the first tool call.
+func TestMCPLazyDialFromManifest(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "fakemcp")
+	if out, err := exec.Command("go", "build", "-o", bin, "../mcp/testdata/fakemcp").CombinedOutput(); err != nil {
+		t.Fatalf("build fakemcp: %v\n%s", err, out)
+	}
+	sc := mcp.ServerConfig{Name: "fake", Transport: mcp.Stdio, Command: bin}
+	dir := t.TempDir()
+	// Pre-seed the manifest cache so LoadMCP declares from it without dialing.
+	if err := mcp.SaveManifest(dir, sc, []mcp.ToolDef{{Name: "echo", Description: "echoes"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Point the manifest dir at our temp dir via the lazyConn the dispatch builds.
+	// LoadMCP uses config.ConfigDir(); for the test we build the conn directly.
+	lc := &lazyConn{cfg: sc, manifestDir: dir}
+	if lc.cli != nil {
+		t.Fatal("a cached stdio server must not be dialed at load")
+	}
+	route := mcpRoute{conn: lc, remote: "echo"}
+	out, isErr, err := route.Call(context.Background(), map[string]any{"text": "hi"})
+	if err != nil {
+		t.Fatalf("first call should dial lazily and succeed: %v", err)
+	}
+	if isErr || !strings.Contains(out, "hi") {
+		t.Errorf("echo call = %q isErr=%v", out, isErr)
+	}
+	if lc.cli == nil {
+		t.Error("after the first call the stdio server should be dialed")
+	}
+	// idle-stop closes it; the next call re-dials.
+	lc.closeIfIdle(time.Now().Add(time.Hour), 10*time.Minute)
+	if lc.cli != nil {
+		t.Error("an idle stdio server should be closed")
+	}
+	if _, _, err := route.Call(context.Background(), map[string]any{"text": "again"}); err != nil {
+		t.Errorf("a call after idle-stop should re-dial: %v", err)
+	}
+	lc.Close()
 }

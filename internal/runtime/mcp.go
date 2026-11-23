@@ -3,49 +3,150 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"sync"
+	"time"
 
+	"github.com/lprhodes/gravity/internal/config"
 	"github.com/lprhodes/gravity/internal/mcp"
 	"github.com/lprhodes/gravity/internal/tools"
 )
 
-// MCP integration (EXT-1/3). At loop assembly Gravity dials the configured MCP
-// servers, lists their tools, and makes them part of the model's surface: each
-// server tool becomes a function declaration sent to the model and a dispatch
-// entry the executor routes to. A server tool name is namespaced "<server>__<tool>"
-// so two servers' same-named tools do not collide.
+// MCP integration (EXT-1/2/3). At loop assembly Gravity makes each configured
+// server's tools part of the model's surface: every server tool becomes a
+// function declaration and a dispatch entry, namespaced "<server>__<tool>".
+//
+// Connection lifecycle (EXT-2): an HTTP server is dialed once at load (it never
+// forks a process) and held. A stdio server is NOT dialed at load — its tools are
+// declared from the manifest cache, and the process is forked only on the first
+// tool call and stopped again after an idle period. A stdio server with no cached
+// manifest is dialed once to learn its tools, cached, and closed immediately, so
+// the launch still does not leave an idle child process holding memory.
 
-// MCPConn is a live server connection plus its tools, kept so the loop can close
-// it when the run ends.
+// MCPConn is a per-server connection handle the loop keeps so it can be
+// idle-stopped and closed at the end of the run.
 type MCPConn struct {
-	Name   string
-	Client mcp.Client
+	Name string
+	conn *lazyConn
 }
 
-// LoadMCP dials every configured server and returns the dispatch map (tool name →
-// client+remote name), the function declarations for the model, and the
-// connections to close. A server that fails to dial is skipped with no fatal
-// error, so one broken server does not sink the run (EXT-1). Above the defer
-// threshold the extra tools are returned deferred (EXT-3) — here they are still
-// declared; the deferral policy is mcp.ShouldDefer.
+// Close releases the server's connection if one is open.
+func (c MCPConn) Close() { c.conn.Close() }
+
+// lazyConn is a per-server connection that dials on first use and can be
+// idle-stopped (EXT-2). stdio servers dial on their first tool call and are
+// closed after an idle period; HTTP servers are dialed at load and never
+// idle-stopped (no process to reclaim).
+type lazyConn struct {
+	mu          sync.Mutex
+	cfg         mcp.ServerConfig
+	baseEnv     []string
+	manifestDir string
+	cli         mcp.Client
+	lastUsed    time.Time
+	http        bool
+	revalidated bool
+}
+
+// call dials the server if needed, marks it used, and runs the tool. On the first
+// dial of a stdio server it re-lists and refreshes the manifest cache, so a tool
+// change is picked up on the NEXT session's declarations (EXT-4 keeps this
+// session's declared list fixed).
+func (lc *lazyConn) call(ctx context.Context, remote string, args map[string]any) (string, bool, error) {
+	lc.mu.Lock()
+	if lc.cli == nil {
+		c, err := mcp.DialServer(ctx, lc.cfg, lc.baseEnv)
+		if err != nil {
+			lc.mu.Unlock()
+			return "", false, err
+		}
+		lc.cli = c
+		if !lc.http && !lc.revalidated && lc.manifestDir != "" {
+			lc.revalidated = true
+			if defs, err := c.ListTools(ctx); err == nil {
+				_ = mcp.SaveManifest(lc.manifestDir, lc.cfg, defs)
+			}
+		}
+	}
+	cli := lc.cli
+	lc.lastUsed = time.Now()
+	lc.mu.Unlock()
+	return cli.Call(ctx, remote, args)
+}
+
+// closeIfIdle stops a stdio server idle at least d (EXT-2); the next call re-dials.
+func (lc *lazyConn) closeIfIdle(now time.Time, d time.Duration) {
+	lc.mu.Lock()
+	defer lc.mu.Unlock()
+	if lc.http || lc.cli == nil {
+		return
+	}
+	if now.Sub(lc.lastUsed) >= d {
+		lc.cli.Close()
+		lc.cli = nil
+	}
+}
+
+// Close releases the connection.
+func (lc *lazyConn) Close() {
+	lc.mu.Lock()
+	defer lc.mu.Unlock()
+	if lc.cli != nil {
+		lc.cli.Close()
+		lc.cli = nil
+	}
+}
+
+// LoadMCP builds the dispatch map and declarations for the configured servers
+// (EXT-1/2). A server that fails to dial or list is skipped so one broken server
+// does not sink the run. stdio tools are declared from the manifest cache without
+// forking; HTTP servers are dialed now.
 func LoadMCP(ctx context.Context, cfg *mcp.Config, baseEnv []string) (dispatch map[string]mcpRoute, decls []tools.FunctionDeclaration, conns []MCPConn) {
 	dispatch = map[string]mcpRoute{}
 	if cfg == nil {
 		return dispatch, nil, nil
 	}
+	manifestDir := config.ConfigDir()
 	for _, sc := range cfg.Servers {
-		client, err := mcp.DialServer(ctx, sc, baseEnv)
-		if err != nil {
-			continue // skip a server that will not dial
-		}
-		defs, err := client.ListTools(ctx)
-		if err != nil {
+		lc := &lazyConn{cfg: sc, baseEnv: baseEnv, manifestDir: manifestDir}
+		var defs []mcp.ToolDef
+		if sc.Transport == mcp.HTTP {
+			// HTTP never forks: dial now, list, and hold the client live.
+			client, err := mcp.DialServer(ctx, sc, baseEnv)
+			if err != nil {
+				continue
+			}
+			d, err := client.ListTools(ctx)
+			if err != nil {
+				client.Close()
+				continue
+			}
+			defs = d
+			lc.cli = client
+			lc.http = true
+		} else if cached, ok := mcp.LoadManifest(manifestDir, sc); ok {
+			// stdio with a cached manifest: declare from it, do NOT fork now (EXT-2).
+			defs = cached
+		} else {
+			// stdio cold: dial once to learn the tools, cache them, then close —
+			// the process is re-forked lazily on the first tool call, not held.
+			client, err := mcp.DialServer(ctx, sc, baseEnv)
+			if err != nil {
+				continue
+			}
+			d, err := client.ListTools(ctx)
+			if err != nil {
+				client.Close()
+				continue
+			}
+			defs = d
+			_ = mcp.SaveManifest(manifestDir, sc, defs)
 			client.Close()
-			continue
+			lc.revalidated = true // just listed; no need to re-list on first dial
 		}
-		conns = append(conns, MCPConn{Name: sc.Name, Client: client})
+		conns = append(conns, MCPConn{Name: sc.Name, conn: lc})
 		for _, d := range defs {
 			name := sc.Name + "__" + d.Name
-			dispatch[name] = mcpRoute{client: client, remote: d.Name}
+			dispatch[name] = mcpRoute{conn: lc, remote: d.Name}
 			decls = append(decls, tools.FunctionDeclaration{
 				Name:        name,
 				Description: "[mcp:" + sc.Name + "] " + d.Description,
@@ -56,10 +157,15 @@ func LoadMCP(ctx context.Context, cfg *mcp.Config, baseEnv []string) (dispatch m
 	return dispatch, decls, conns
 }
 
-// mcpRoute points a namespaced tool name at its server and remote name.
+// mcpRoute points a namespaced tool name at its server connection and remote name.
 type mcpRoute struct {
-	client mcp.Client
+	conn   *lazyConn
 	remote string
+}
+
+// Call runs the tool, dialing the server lazily if needed (EXT-2).
+func (r mcpRoute) Call(ctx context.Context, args map[string]any) (string, bool, error) {
+	return r.conn.call(ctx, r.remote, args)
 }
 
 // MCPToolDoc is one deferred MCP tool's searchable record (EXT-3): its namespaced

@@ -2,8 +2,11 @@ package runtime
 
 import (
 	"context"
+	"github.com/lprhodes/gravity/internal/config"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lprhodes/gravity/internal/ext"
 	"github.com/lprhodes/gravity/internal/mcp"
@@ -26,6 +29,7 @@ type Environment struct {
 	Skills      []ext.Skill
 	SkillsText  string
 	Hooks       *ext.Hooks
+	stopSweep   chan struct{}
 }
 
 // AssembleEnvironment composes the MCP servers, skills and hooks a run should see
@@ -57,6 +61,7 @@ func AssembleEnvironment(cctx context.Context, cwd, mcpCfgPath string, store *pl
 		}
 	}
 	env.MCPDispatch, env.MCPDecls, env.mcpConns = LoadMCP(cctx, cfg, baseEnv)
+	env.startIdleSweep(mcpIdleTimeout()) // EXT-2: stop idle stdio servers
 	// Above the defer threshold the full MCP set is not declared; the model gets
 	// tool_search + mcp_invoke and the tools move to a searchable index (EXT-3).
 	env.MCPDecls, env.MCPDeferred = applyMCPDeferral(env.MCPDecls)
@@ -105,9 +110,55 @@ func (e *Environment) ApplyTo(l *Loop) {
 	}
 }
 
-// Close releases every MCP connection the environment opened.
+// Close releases every MCP connection the environment opened and stops the idle
+// sweep.
 func (e *Environment) Close() {
-	for _, c := range e.mcpConns {
-		c.Client.Close()
+	if e.stopSweep != nil {
+		close(e.stopSweep)
+		e.stopSweep = nil
 	}
+	for _, c := range e.mcpConns {
+		c.Close()
+	}
+}
+
+// startIdleSweep stops idle stdio MCP servers after the configured timeout
+// (EXT-2), re-dialed lazily on the next call. HTTP servers are never swept.
+func (e *Environment) startIdleSweep(idle time.Duration) {
+	if len(e.mcpConns) == 0 || idle <= 0 {
+		return
+	}
+	e.stopSweep = make(chan struct{})
+	stop := e.stopSweep
+	conns := e.mcpConns
+	go func() {
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case now := <-t.C:
+				for _, c := range conns {
+					c.conn.closeIfIdle(now, idle)
+				}
+			}
+		}
+	}()
+}
+
+// mcpIdleTimeout reads the configured stdio-MCP idle-stop timeout (EXT-2,
+// mcp.idle_timeout_minutes, default 10). An env override is honoured; a bad value
+// falls back to 10 minutes.
+func mcpIdleTimeout() time.Duration {
+	r := config.New().WithEnv(os.Getenv)
+	v, err := r.Get("mcp.idle_timeout_minutes")
+	if err != nil {
+		return 10 * time.Minute
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return 10 * time.Minute
+	}
+	return time.Duration(n) * time.Minute
 }
