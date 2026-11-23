@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/lprhodes/gravity/internal/model"
+	"github.com/lprhodes/gravity/internal/tools"
 )
 
 // Transport construction (§8.1). BuildAPIKeyTransport wires the public Gemini API
@@ -20,7 +21,13 @@ import (
 type apiKeyBody struct {
 	Contents          []model.Content `json:"contents"`
 	SystemInstruction *sysInstruction `json:"systemInstruction,omitempty"`
+	Tools             []apiToolBlock  `json:"tools,omitempty"`
 	GenerationConfig  genConfig       `json:"generationConfig"`
+}
+
+// apiToolBlock wraps the function declarations as the API expects.
+type apiToolBlock struct {
+	FunctionDeclarations []tools.FunctionDeclaration `json:"functionDeclarations"`
 }
 
 type sysInstruction struct {
@@ -49,6 +56,7 @@ func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string) (*m
 			body := apiKeyBody{
 				Contents:         r.Contents,
 				GenerationConfig: genConfig{MaxOutputTokens: r.Config.MaxOutputTokens},
+				Tools:            []apiToolBlock{{FunctionDeclarations: tools.FunctionDeclarations()}},
 			}
 			if strings.TrimSpace(r.System) != "" {
 				body.SystemInstruction = &sysInstruction{Parts: []model.Part{{Text: r.System}}}

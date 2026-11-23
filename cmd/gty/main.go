@@ -28,7 +28,7 @@ const version = "0.0.0-dev"
 
 // defaultModel is the model id used when none is configured (MODEL-11). The
 // backend's own default applies server-side; this names one for the api-key URL.
-const defaultModel = "gemini-4-pro"
+const defaultModel = "gemini-flash-latest"
 
 func main() {
 	// bound GC headroom, the one memory cost inherent to Go (PERF-8)

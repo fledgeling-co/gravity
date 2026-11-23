@@ -92,7 +92,10 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 		if err := model.ValidateSignatures(modelParts); err != nil {
 			return l.end(outcome.Error, err.Error(), finalText), nil
 		}
-		contents = append(contents, model.Content{Role: model.RoleModel, Parts: modelParts})
+		// Only data-bearing parts may be echoed back: Gemini rejects a part with no
+		// text, call or response (an empty or thought-only part the stream may
+		// include). The signature rides on the call part, which is kept.
+		contents = append(contents, model.Content{Role: model.RoleModel, Parts: dataBearingParts(modelParts)})
 
 		calls := functionCalls(modelParts)
 		if len(calls) == 0 {
@@ -265,4 +268,17 @@ func AssembleLoop(root string, transport model.Transport, systemInstruction, mod
 		Model:     modelID,
 		Budget:    budget,
 	}, nil
+}
+
+// dataBearingParts keeps only parts the model API will accept back: a function
+// call, a function response, or non-empty text. An empty or thought-only part is
+// dropped, because Gemini requires every part to carry one data field.
+func dataBearingParts(parts []model.Part) []model.Part {
+	out := parts[:0:0]
+	for _, p := range parts {
+		if p.IsCall() || p.IsResult() || p.Text != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
