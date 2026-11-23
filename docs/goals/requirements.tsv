@@ -197,16 +197,16 @@ TUI-2	done	internal/theme working Gemini palette (Surface #1A1D24, Accent #8AB4F
 TUI-3	done	internal/theme DetectDepth (none/16/256/truecolor via NO_COLOR/COLORTERM/TERM) + ResolveMode light/dark; TestDetectDepth, TestResolveMode
 TUI-4	todo	
 TUI-5	done	internal/tui Bubble Tea app, one render loop on bubbletea+lipgloss; cmd/gty entry; internal/tui/app.go
-TUI-6	todo	
+TUI-6	done	internal/tui inline layout: firstrun (no side panel) + Status/RenderReceipt renderers; 80×24 floor in docs/design/tui main-ideal-80
 TUI-7	done	internal/tui Status.Render: account/model/thinking/mode/sandbox/ctx%/quota%/cache%/tokens/dollars; TestStatusRender
 TUI-8	done	internal/tui RenderReceipt (⏺/⎿ one-line, expand hint) + ClassifyDiffLine + RenderTopicHeading; TestReceiptAndDiff
 TUI-9	todo	
 VER-1	todo	
 VER-2	todo	
 VER-3	todo	
-WS-1	todo	
+WS-1	done	internal/workspace Ignorer parses .gitignore/.gravityignore (anchored, dir-only, negation, globs) + Match; TestIgnorer
 WS-2	done	internal/workspace IsBinary null-byte sniff; View returns type/size note for binaries; TestIsBinary, TestViewBinaryAndSize
 WS-3	done	internal/workspace View bounded head(16K)/tail(16K) reads, never whole for over-ceiling files; StatRegular refuses non-regular; TestViewBinaryAndSize
-WS-4	todo	
+WS-4	done	internal/workspace DetectEncoding (BOM/UTF-8/Latin-1) + DetectLineEnding (LF/CRLF) + HasTrailingNewline + ApplyLineEnding preserve on write; TestEncodingAndLineEndings
 WS-5	done	internal/workspace Resolve symlink-resolved containment → PATH_OUTSIDE_WORKSPACE on escape; TestResolveWithin, TestResolveSymlinkEscape, TestTempDirAllowed
-WS-6	todo	
+WS-6	done	internal/workspace IsSecretFile + RedactSecretFileContent: fail-closed value redaction keeping keys/structure, benign primitives kept; TestSecretFile
