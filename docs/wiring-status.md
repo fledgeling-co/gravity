@@ -39,7 +39,11 @@ Last reviewed: 2026-11-24.
   servers, skill dirs and hook file with the user's own config, and both the
   TUI and `gty -p` apply it. Skills reach the model as an availability list it
   loads on demand with view_file. Marketplace auto-update pulls git
-  marketplaces at run start when it is on.
+  marketplaces at run start when it is on. The TUI `/plugins` panel lists and
+  manages them (update, toggle auto-update) over the same store. Verified
+  end-to-end on the built binary: `gty marketplace add` a local fixture, `gty
+  plugin install deploy@acme`, the plugin's skill then appears in `gty skills
+  list`, `gty plugin uninstall` removes it.
 
 ## Component-only — built and unit-tested, NOT yet reachable/driven
 
@@ -48,7 +52,6 @@ These are genuine gaps, not owner-gated by credentials:
 | Requirement | Component | What is missing |
 |---|---|---|
 | EXT-2/3 | `internal/mcp` Manager (idle-stop, defer threshold) | MCP tools are dialed and callable (above), but the idle-stop lifecycle and the `tool_search` deferral above the threshold are not applied in the loop: every server tool is declared up front. |
-| TUI plugins | — | No TUI view yet for managing plugins, marketplaces and skills; management is CLI-only. |
 | GAPI-1/GAPI-2 | `internal/gemapi` native + media/research clients | The media/research tools are not registered as callable agent tools or TUI slash commands inside the loop. Execution is also billing-gated (AUTH-16), but the in-loop wiring is the missing part. |
 
 ## Owner-gated (built, needs a credential/endpoint to exercise — not a wiring gap)
