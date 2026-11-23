@@ -5,10 +5,9 @@
 package ctx
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
-	"strings"
+
+	"github.com/lprhodes/gravity/internal/untrusted"
 )
 
 // Kind is what an entry in the working view is. Only observations are masked;
@@ -69,39 +68,8 @@ func MaskBatch(obs []Observation) int {
 	return n
 }
 
-// RandomID returns a random hex id for a pasted-content block (CTX-9). It errors
-// rather than returning a predictable id, because a guessable id would let pasted
-// text forge the matching closing tag.
-func RandomID() (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
-}
-
-// controlTags are the framing tags pasted text must not be able to forge or close.
-var controlTags = []string{"pasted_content", "user_request", "system_note", "untrusted_context"}
-
-// neutralize defuses any framing tag inside pasted text by escaping its opening
-// angle bracket, so the text cannot close its own block early or forge a trusted
-// one. General '<' in pasted code is left untouched.
-func neutralize(text string) string {
-	reps := make([]string, 0, len(controlTags)*4)
-	for _, tag := range controlTags {
-		reps = append(reps, "<"+tag, "&lt;"+tag, "</"+tag, "&lt;/"+tag)
-	}
-	return strings.NewReplacer(reps...).Replace(text)
-}
-
-// WrapPasted wraps user-pasted text in a tagged block whose random id appears in
-// both the opening and closing tags (CTX-9). The model is told (via the system
-// prompt) that only the closing tag with the matching id ends the block, and the
-// text's own framing tags are neutralised, so pasted content cannot break out.
+// WrapPasted wraps user-pasted text in a tagged, nonce'd, neutralised block
+// (CTX-9), so pasted content cannot break out or forge a framing tag.
 func WrapPasted(text string) (string, error) {
-	id, err := RandomID()
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("<pasted_content id=%q>\n%s\n</pasted_content id=%q>", id, neutralize(text), id), nil
+	return untrusted.Wrap("pasted_content", text)
 }

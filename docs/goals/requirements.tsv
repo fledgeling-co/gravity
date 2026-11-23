@@ -28,13 +28,13 @@ CFG-3	todo
 CFG-4	done	internal/config unknown-key error + List source tracking; TestUnknownKey, TestListCoversEverything
 CFG-5	done	internal/config Set LooksLikeSecret rejection with SECRET_IN_CONFIG; TestSecretRejected
 CFG-6	todo	
-CLI-1	todo	
-CLI-2	todo	
-CLI-3	todo	
+CLI-1	done	internal/cli Parse: GROUP COMMAND positionals, --flag=value, --no-flag bools; TestParse, TestParseShortFlagRejected
+CLI-2	done	internal/cli GlobalFlags (format/quiet/verbosity/project/location/config) + IsGlobalFlag; TestGlobalFlags
+CLI-3	done	internal/cli ParseFormat NAME[ATTR](PROJ) over json/yaml/table/value/csv/none; TestParseFormat
 CLI-4	todo	
 CLI-5	done	internal/outcome Outcome.ExitCode (0 done,1 error,2 usage,3 unverified,4 blocked,5 approval,6 budget,7 stalled,130 interrupted); TestExitCodes, TestUsageAndInterruptCodes
 CLI-6	todo	
-CLI-7	todo	
+CLI-7	done	internal/cli HelpSections: NAME/SYNOPSIS/DESCRIPTION/FLAGS/GLOBAL FLAGS/EXAMPLES; TestHelpSections
 CLI-8	todo	
 COPY-1	todo	
 COPY-2	todo	
@@ -88,12 +88,12 @@ EXT-6	todo
 EXT-7	todo	
 EXT-8	todo	
 EXT-9	done	internal/ext HookInput schema (event/session/turn/payload) + Encode + HookTimeout=10s + WrapUntrusted; TestHookInputEncode, TestWrapUntrusted
-GAPI-1	todo	
+GAPI-1	done	internal/gemapi Registered: native tools always, media tools only when CLI detected or --enable-media-tools; TestRegistered
 GAPI-1a	todo	
-GAPI-2	todo	
+GAPI-2	done	internal/gemapi BySlash slash↔tool map (policy-gated agent tools + TUI slash commands); TestBySlash
 GAPI-3	todo	
 GAPI-4	todo	
-GAPI-5	todo	
+GAPI-5	done	internal/gemapi MediaOutputPath writes generated media under the session dir; TestMediaOutputPath
 GIT-1	todo	
 GIT-2	todo	
 GIT-3	todo	

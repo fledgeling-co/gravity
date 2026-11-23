@@ -7,6 +7,8 @@ package ext
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/lprhodes/gravity/internal/untrusted"
 )
 
 // HookEvent is a lifecycle event a hook can run on (EXT-5).
@@ -62,8 +64,9 @@ func Decide(exitCode int, stdout string) HookDecision {
 	return HookDecision{Blocked: exitCode != 0, Output: stdout}
 }
 
-// WrapUntrusted wraps a hook's stdout for the model, since it is untrusted (EXT-9,
-// SEC-3).
-func WrapUntrusted(s string) string {
-	return "<untrusted_context>\n" + s + "\n</untrusted_context>"
+// WrapUntrusted wraps a hook's stdout for the model as untrusted data (EXT-9,
+// SEC-3), neutralising any framing tags so the hook output cannot forge or close
+// a trusted block.
+func WrapUntrusted(s string) (string, error) {
+	return untrusted.Wrap("untrusted_context", s)
 }
