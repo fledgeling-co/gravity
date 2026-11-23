@@ -17,6 +17,7 @@ const (
 	ReasonPolicyApprovalRequired  Reason = "POLICY_APPROVAL_REQUIRED"
 	ReasonUnsupportedClient       Reason = "UNSUPPORTED_CLIENT"
 	ReasonSubscriptionAuthExpired Reason = "SUBSCRIPTION_AUTH_EXPIRED"
+	ReasonTOSViolation            Reason = "TOS_VIOLATION"
 	ReasonBudgetExhausted         Reason = "BUDGET_EXHAUSTED"
 	ReasonSchemaTooNew            Reason = "SCHEMA_TOO_NEW"
 	ReasonUnknownConfigKey        Reason = "UNKNOWN_CONFIG_KEY"

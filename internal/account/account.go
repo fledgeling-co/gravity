@@ -28,6 +28,12 @@ type Account struct {
 	Email      string
 	Tier       string
 	KeyringRef string
+	// TOSDisabled latches a TOS_VIOLATION refusal (AUTH-13a): once the backend has
+	// disabled this account for a terms-of-service violation, a run on it ends
+	// before any network call with the reason and fix, so it is not retried into a
+	// worse enforcement. It is cleared only by an explicit re-import (gty auth
+	// login), which signals the owner has appealed or switched the underlying login.
+	TOSDisabled bool
 }
 
 // Ceiling is a spend ceiling (AUTH-14): a dollar cap for a metered account, or a
@@ -78,6 +84,31 @@ func (s *Store) List() []Account { return append([]Account{}, s.accounts...) }
 
 // Active returns the active account.
 func (s *Store) Active() (Account, bool) { return s.get(s.activeID) }
+
+// MarkTOSDisabled latches the TOS_VIOLATION state on an account (AUTH-13a), so a
+// later run on it ends before any network call. It reports whether the account
+// existed.
+func (s *Store) MarkTOSDisabled(id string) bool {
+	for i := range s.accounts {
+		if s.accounts[i].ID == id {
+			s.accounts[i].TOSDisabled = true
+			return true
+		}
+	}
+	return false
+}
+
+// ClearTOSDisabled lifts the latch (on an explicit re-import), reporting whether
+// the account existed.
+func (s *Store) ClearTOSDisabled(id string) bool {
+	for i := range s.accounts {
+		if s.accounts[i].ID == id {
+			s.accounts[i].TOSDisabled = false
+			return true
+		}
+	}
+	return false
+}
 
 // Switch changes the active account (AUTH-12).
 func (s *Store) Switch(id string) error {

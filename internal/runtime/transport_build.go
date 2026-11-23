@@ -73,7 +73,7 @@ func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string, web
 			}
 			return json.Marshal(body)
 		},
-		SetHeaders: func(h http.Header) { h.Set("x-goog-api-key", apiKey) },
+		SetHeaders: func(h http.Header) error { h.Set("x-goog-api-key", apiKey); return nil },
 	}, nil
 }
 
@@ -131,13 +131,22 @@ func BuildSubscriptionTransport(client *http.Client, cfg SubscriptionConfig) *mo
 			})
 			return json.Marshal(env)
 		},
-		SetHeaders: func(h http.Header) {
-			h.Set("User-Agent", cfg.UserAgent)
+		SetHeaders: func(h http.Header) error {
+			// Resolve the bearer first: if the token cannot be produced (a failed
+			// refresh), abort rather than send an unauthenticated request presenting
+			// as agy. The caller maps this to SUBSCRIPTION_AUTH_EXPIRED (AUTH-11).
 			if cfg.Token != nil {
-				if tok, err := cfg.Token(); err == nil && tok != "" {
-					h.Set("Authorization", "Bearer "+tok)
+				tok, err := cfg.Token()
+				if err != nil {
+					return fmt.Errorf("subscription token unavailable (sign in again): %w", err)
 				}
+				if tok == "" {
+					return fmt.Errorf("subscription token is empty (sign in again)")
+				}
+				h.Set("Authorization", "Bearer "+tok)
 			}
+			h.Set("User-Agent", cfg.UserAgent)
+			return nil
 		},
 	}
 }

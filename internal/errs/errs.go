@@ -174,6 +174,11 @@ type aipErrorIn struct {
 // settable by a remote party.
 var upstreamReasonMap = map[string]Reason{
 	"RESOURCE_EXHAUSTED": ReasonModelRateLimited,
+	// The subscription endpoint disabling an account for a terms-of-service
+	// violation (403 PERMISSION_DENIED, reason TOS_VIOLATION, observed live
+	// 2026-11-24). A backend reason, never a local one, so mapping it cannot let a
+	// remote party forge a local condition.
+	"TOS_VIOLATION": ReasonTOSViolation,
 }
 
 // ParseAIP decodes an AIP-193 error body returned by the model backend into an

@@ -131,8 +131,11 @@ type HTTPTransport struct {
 	UnwrapResponse bool
 	// Build renders the request body for r (the envelope, or the bare request).
 	Build func(r Request) ([]byte, error)
-	// SetHeaders sets auth, content-type and User-Agent on the request.
-	SetHeaders func(h http.Header)
+	// SetHeaders sets auth, content-type and User-Agent on the request. Returning an
+	// error aborts the request before it is sent, so a backend that cannot produce a
+	// credential (e.g. a token refresh that failed) never sends an unauthenticated
+	// request presenting as the client.
+	SetHeaders func(h http.Header) error
 }
 
 // Stream sends r and returns the decoded event channel (MODEL-1, LOOP-2).
@@ -147,7 +150,9 @@ func (t *HTTPTransport) Stream(ctx context.Context, r Request) (<-chan StreamEve
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if t.SetHeaders != nil {
-		t.SetHeaders(req.Header)
+		if err := t.SetHeaders(req.Header); err != nil {
+			return nil, err
+		}
 	}
 	client := t.Client
 	if client == nil {

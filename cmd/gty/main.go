@@ -13,6 +13,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/lprhodes/gravity/internal/account"
 	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
@@ -41,6 +42,7 @@ func run(args []string) int {
 	promptText := ""
 	format := "text"
 	permission := "ask" // the safe default (config permission.mode, §12.2)
+	backend := ""       // --backend override: "", "subscription" or "api-key"
 	var rest []string
 
 	for i := 0; i < len(args); i++ {
@@ -67,6 +69,8 @@ func run(args []string) int {
 			format = a[len("--output-format="):]
 		case strings.HasPrefix(a, "--permission="):
 			permission = a[len("--permission="):]
+		case strings.HasPrefix(a, "--backend="):
+			backend = a[len("--backend="):]
 		default:
 			rest = append(rest, a)
 		}
@@ -79,7 +83,7 @@ func run(args []string) int {
 
 	// Headless run (CLI-4): -p drives a task with no TUI.
 	if promptText != "" {
-		return runHeadless(promptText, format, permission)
+		return runHeadless(promptText, format, permission, backend)
 	}
 
 	// Subcommand dispatch (CLI-4): a known group routes to its package.
@@ -146,7 +150,7 @@ func tuiOptions() []tui.Option {
 // runHeadless assembles the loop and runs one prompt, returning the CLI-5 exit
 // code. It uses the api-key backend from GEMINI_API_KEY (the simplest real path);
 // without a key it reports that auth is needed rather than failing opaquely.
-func runHeadless(promptText, format, permission string) int {
+func runHeadless(promptText, format, permission, backend string) int {
 	mode := runtime.PermissionMode(permission)
 	if !runtime.ValidMode(mode) {
 		fmt.Fprintf(os.Stderr, "gty: unknown --permission %q (use auto, accept-edits, ask or plan)\n", permission)
@@ -157,10 +161,9 @@ func runHeadless(promptText, format, permission string) int {
 		fmt.Fprintf(os.Stderr, "gty: unknown --output-format %q (use text, json or stream-json)\n", format)
 		return outcome.ExitUsage
 	}
-	apiKey := resolveAPIKey()
-	if apiKey == "" {
-		fmt.Fprintln(os.Stderr, "gty: headless runs need an api-key account; run gty auth login and select one, or set GEMINI_API_KEY")
-		return outcome.ExitError
+	if backend != "" && backend != "subscription" && backend != "api-key" {
+		fmt.Fprintf(os.Stderr, "gty: unknown --backend %q (use subscription or api-key)\n", backend)
+		return outcome.ExitUsage
 	}
 	modelID := defaultModel
 	if m := os.Getenv("GRAVITY_MODEL_DEFAULT"); m != "" {
@@ -171,14 +174,52 @@ func runHeadless(promptText, format, permission string) int {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitError
 	}
+
+	// Select the backend by the active account's mode (decision 2026-11-24,
+	// option N); --backend overrides. A subscription account disabled for a ToS
+	// violation is blocked here, before any network call (AUTH-13a).
+	store, _ := account.Load(accountsPath())
+	active, hasActive := account.Account{}, false
+	if store != nil {
+		active, hasActive = store.Active()
+	}
+	choice := resolveBackend(active, hasActive, backend)
+	if choice.Blocked != "" {
+		fmt.Fprintln(os.Stderr, "gty:", choice.Blocked)
+		return outcome.ExitError
+	}
+
 	mcpEnv := buildEnvironment(cwd)
 	defer mcpEnv.Close()
 	webSearch := webSearchEnabled() && mode.AllowsExternalTools()
-	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearch, allModelDecls(mcpEnv)...)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "gty:", err)
-		return outcome.ExitError
+
+	var transport model.Transport
+	if choice.Mode == account.Subscription {
+		res := buildSubscriptionTransport(modelID)
+		if res.TOSViolation && hasActive {
+			if store.MarkTOSDisabled(active.ID) {
+				_ = store.Save(accountsPath()) // latch so later runs stop before any network call
+			}
+		}
+		if res.Blocked != "" {
+			fmt.Fprintln(os.Stderr, "gty:", res.Blocked)
+			return outcome.ExitError
+		}
+		transport = res.Transport
+	} else {
+		apiKey := resolveAPIKey()
+		if apiKey == "" {
+			fmt.Fprintln(os.Stderr, "gty: headless runs need an api-key account; run gty auth login and select one, or set GEMINI_API_KEY")
+			return outcome.ExitError
+		}
+		apiTransport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearch, allModelDecls(mcpEnv)...)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gty:", err)
+			return outcome.ExitError
+		}
+		transport = apiTransport
 	}
+
 	l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(true), modelID, loop.Budget{MaxTurns: 50})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)

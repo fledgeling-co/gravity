@@ -28,7 +28,7 @@ func TestHTTPTransportStream(t *testing.T) {
 	tr := &HTTPTransport{
 		URL:        srv.URL,
 		Build:      func(r Request) ([]byte, error) { return []byte(`{}`), nil },
-		SetHeaders: func(h http.Header) { h.Set("Authorization", "Bearer tok") },
+		SetHeaders: func(h http.Header) error { h.Set("Authorization", "Bearer tok"); return nil },
 	}
 	ch, err := tr.Stream(context.Background(), Request{Model: "m", Contents: []Content{{Role: RoleUser, Parts: []Part{{Text: "hi"}}}}})
 	if err != nil {

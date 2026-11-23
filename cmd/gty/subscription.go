@@ -1,0 +1,125 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/lprhodes/gravity/internal/agyauth"
+	"github.com/lprhodes/gravity/internal/keyring"
+	"github.com/lprhodes/gravity/internal/model"
+	"github.com/lprhodes/gravity/internal/runtime"
+)
+
+// Building the present-as-agy subscription transport (AUTH-1..10). This composes
+// the pieces verified live on 2026-11-24: read agy's keyring token, read the agy
+// identity (version + changelist) from the installed binary (AUTH-3), bootstrap
+// the project with loadCodeAssist (AUTH-10), and build the transport. A
+// terms-of-service refusal from the bootstrap latches the account so later runs
+// stop before any network call (AUTH-13a).
+
+// agyBinaryPath finds the installed agy binary (for the version and changelist).
+func agyBinaryPath() string {
+	if p, err := exec.LookPath("agy"); err == nil {
+		return p
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".local", "bin", "agy")
+}
+
+// agyIdentity reads the agy identity to present (AUTH-3): the version from
+// `agy --version`, the changelist scanned from the binary, and the auth_method
+// from the stored token.
+func agyIdentity(tok agyauth.AgyToken) (agyauth.Identity, error) {
+	bin := agyBinaryPath()
+	data, err := os.ReadFile(bin)
+	if err != nil {
+		return agyauth.Identity{}, fmt.Errorf("read agy binary for its identity: %w", err)
+	}
+	cl, ok := agyauth.ScanChangelist(data)
+	if !ok {
+		return agyauth.Identity{}, fmt.Errorf("could not read agy's changelist from %s", bin)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "--version").Output()
+	if err != nil {
+		return agyauth.Identity{}, fmt.Errorf("read agy --version: %w", err)
+	}
+	version := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(out)), "agy"))
+	return agyauth.NewIdentity(strings.TrimSpace(version), cl, tok.AuthMethod), nil
+}
+
+// subscriptionResult is a built subscription transport or a terminal reason.
+type subscriptionResult struct {
+	Transport    *model.HTTPTransport
+	Blocked      string // non-empty: a terminal reason + fix, no transport
+	TOSViolation bool   // the account should be latched
+}
+
+// buildSubscriptionTransport composes the present-as-agy transport for the active
+// account (AUTH-1..10). It makes one network call — the loadCodeAssist bootstrap
+// — and returns a terminal reason (not a transport) on a token or bootstrap
+// failure, so a run never proceeds unauthenticated or against a dead project.
+func buildSubscriptionTransport(modelID string) subscriptionResult {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	kr, err := keyring.OS()
+	if err != nil {
+		return subscriptionResult{Blocked: "no OS keychain available for the agy token: " + err.Error()}
+	}
+	tok, err := agyauth.ReadAgyToken(ctx, kr)
+	if err != nil {
+		return subscriptionResult{Blocked: "no agy subscription token found; sign in with agy, then gty auth login --import-agy (" + err.Error() + ")"}
+	}
+	if tok.Expired() {
+		return subscriptionResult{Blocked: "the agy subscription sign-in has expired; sign in again with agy, then gty auth login --import-agy"}
+	}
+	id, err := agyIdentity(tok)
+	if err != nil {
+		return subscriptionResult{Blocked: err.Error()}
+	}
+	boot := agyauth.Bootstrap{Host: model.CloudCodeDailyHost, Identity: id, AuthToken: tok.AccessToken}
+	binding, err := boot.Binding(ctx)
+	if err != nil {
+		if strings.Contains(err.Error(), "TOS_VIOLATION") || strings.Contains(err.Error(), "Terms of Service") {
+			return subscriptionResult{Blocked: "this subscription account is disabled for a terms-of-service violation; appeal it or use a different account", TOSViolation: true}
+		}
+		return subscriptionResult{Blocked: "subscription bootstrap failed: " + err.Error()}
+	}
+	tr := runtime.BuildSubscriptionTransport(nil, runtime.SubscriptionConfig{
+		Host:         model.CloudCodeDailyHost,
+		UserAgent:    id.UserAgent(),
+		Token:        func() (string, error) { return tok.AccessToken, nil },
+		SessionID:    conversationSessionID(),
+		CascadeID:    newUUID(),
+		TrajectoryID: newUUID(),
+		Project:      binding.Project,
+	})
+	return subscriptionResult{Transport: tr}
+}
+
+// newUUID returns a random version-4-shaped UUID for a cascade/trajectory id.
+func newUUID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// conversationSessionID returns a signed 64-bit decimal session id, the shape agy
+// sends. A headless run is one conversation, so one id for the process is right.
+func conversationSessionID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	v := int64(binary.BigEndian.Uint64(b[:]))
+	return strconv.FormatInt(v, 10)
+}

@@ -21,6 +21,7 @@ import (
 type Environment struct {
 	MCPDispatch map[string]mcpRoute
 	MCPDecls    []tools.FunctionDeclaration
+	MCPDeferred []MCPToolDoc
 	mcpConns    []MCPConn
 	Skills      []ext.Skill
 	SkillsText  string
@@ -56,6 +57,9 @@ func AssembleEnvironment(cctx context.Context, cwd, mcpCfgPath string, store *pl
 		}
 	}
 	env.MCPDispatch, env.MCPDecls, env.mcpConns = LoadMCP(cctx, cfg, baseEnv)
+	// Above the defer threshold the full MCP set is not declared; the model gets
+	// tool_search + mcp_invoke and the tools move to a searchable index (EXT-3).
+	env.MCPDecls, env.MCPDeferred = applyMCPDeferral(env.MCPDecls)
 
 	// Skills: the workspace skill dirs, then each plugin's skill dirs. DiscoverSkills
 	// keeps the first of a duplicated name, so a workspace skill wins over a plugin's.
@@ -85,6 +89,9 @@ func (e *Environment) ApplyTo(l *Loop) {
 	}
 	if len(e.MCPDispatch) > 0 {
 		l.Exec.MCP = e.MCPDispatch
+	}
+	if len(e.MCPDeferred) > 0 {
+		l.Exec.MCPDeferred = e.MCPDeferred
 	}
 	if e.Hooks != nil && e.Hooks.Any() {
 		l.Hooks = e.Hooks

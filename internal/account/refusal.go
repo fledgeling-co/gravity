@@ -17,6 +17,11 @@ const (
 	RefusalAuthExpired       RefusalReason = "SUBSCRIPTION_AUTH_EXPIRED"
 	RefusalRateLimited       RefusalReason = "RATE_LIMITED"
 	RefusalQuotaExhausted    RefusalReason = "QUOTA_EXHAUSTED"
+	// RefusalTOSViolation is the subscription endpoint disabling an account for a
+	// terms-of-service violation (a 403 PERMISSION_DENIED with reason TOS_VIOLATION,
+	// observed live 2026-11-24). It is terminal and never swaps backend; the caller
+	// also latches the account so later runs end before any network call (AUTH-13a).
+	RefusalTOSViolation RefusalReason = "TOS_VIOLATION"
 )
 
 // RefusalDecision is how Gravity handles a refusal (AUTH-11). Terminal is always
@@ -36,6 +41,7 @@ var refusalFixes = map[RefusalReason]string{
 	RefusalAuthExpired:       "your sign-in expired; run gty auth login to sign in again",
 	RefusalRateLimited:       "the backend is rate-limiting; wait for the backoff, lower concurrency.max, or switch account with gty auth switch",
 	RefusalQuotaExhausted:    "this account's quota is exhausted; wait for it to reset, raise the plan, or switch account with gty auth switch",
+	RefusalTOSViolation:      "this account is disabled for a terms-of-service violation; appeal it, or use a different account with gty auth switch — gty will not call the backend on it again until you re-import it",
 }
 
 // Known reports whether r is a refusal Gravity recognises.
@@ -55,5 +61,5 @@ func DecideRefusal(r RefusalReason) RefusalDecision {
 // AllRefusals is every recognised refusal, for tests and docs.
 var AllRefusals = []RefusalReason{
 	RefusalUnsupportedClient, RefusalBootstrapDeclined, RefusalNoProject,
-	RefusalModelNotOffered, RefusalAuthExpired, RefusalRateLimited, RefusalQuotaExhausted,
+	RefusalModelNotOffered, RefusalAuthExpired, RefusalRateLimited, RefusalQuotaExhausted, RefusalTOSViolation,
 }

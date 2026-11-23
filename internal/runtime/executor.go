@@ -7,6 +7,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -54,6 +55,11 @@ type Executor struct {
 	// MCP routes a namespaced server tool name to its MCP client (EXT-1); nil means
 	// no MCP servers are configured.
 	MCP map[string]mcpRoute
+	// MCPDeferred is the searchable index of MCP tools that are NOT declared to the
+	// model because the server set exceeds the defer threshold (EXT-3). It is empty
+	// when every MCP tool is declared directly. tool_search searches it and
+	// mcp_invoke calls into MCP by name; both are declared in the deferred case.
+	MCPDeferred []MCPToolDoc
 }
 
 // outputCap bounds a tool result's text (TOOL-4); CapOutput shapes the overflow.
@@ -86,6 +92,10 @@ func (e *Executor) Execute(ctx context.Context, call model.FunctionCall) ToolRes
 		return e.updatePlan(call.Args)
 	case "update_topic":
 		return e.updateTopic(call.Args)
+	case "tool_search":
+		return e.toolSearch(call.Args)
+	case "mcp_invoke":
+		return e.mcpInvoke(ctx, call.Args)
 	default:
 		if route, ok := e.MCP[call.Name]; ok {
 			out, isErr, err := route.client.Call(ctx, route.remote, call.Args)
@@ -467,6 +477,82 @@ func (e *Executor) updateTopic(args map[string]any) ToolResult {
 		e.OnTopic(title, argString(args, "summary"))
 	}
 	return ToolResult{Output: "topic: " + title}
+}
+
+// toolSearch searches the deferred MCP tool index by intent (EXT-3). It scores
+// each tool by how many of the query's words appear in its name or description,
+// and returns the best matches with their input schemas so the model can call one
+// with mcp_invoke. It is only useful when MCP tools are deferred; with none
+// deferred it says so rather than returning nothing silently.
+func (e *Executor) toolSearch(args map[string]any) ToolResult {
+	query := argString(args, "query")
+	if query == "" {
+		return errResult("tool_search needs a query")
+	}
+	if len(e.MCPDeferred) == 0 {
+		return ToolResult{Output: "no MCP tools are deferred; the tools you need are already in your declared tools"}
+	}
+	terms := strings.Fields(strings.ToLower(query))
+	type scored struct {
+		doc   MCPToolDoc
+		score int
+	}
+	var hits []scored
+	for _, d := range e.MCPDeferred {
+		hay := strings.ToLower(d.Name + " " + d.Description)
+		s := 0
+		for _, t := range terms {
+			if strings.Contains(hay, t) {
+				s++
+			}
+		}
+		if s > 0 {
+			hits = append(hits, scored{d, s})
+		}
+	}
+	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
+	if len(hits) == 0 {
+		return ToolResult{Output: fmt.Sprintf("no MCP tool matched %q; try different words", query)}
+	}
+	const max = 8
+	if len(hits) > max {
+		hits = hits[:max]
+	}
+	type outTool struct {
+		Name        string       `json:"name"`
+		Description string       `json:"description"`
+		Schema      tools.Schema `json:"input_schema"`
+	}
+	var out []outTool
+	for _, h := range hits {
+		out = append(out, outTool{h.doc.Name, h.doc.Description, h.doc.Schema})
+	}
+	b, _ := json.MarshalIndent(out, "", "  ")
+	return ToolResult{Output: "Call one of these with mcp_invoke:\n" + string(b)}
+}
+
+// mcpInvoke calls an MCP tool by its exact name (EXT-3), the second step after
+// tool_search. The dispatch map holds every server tool whether or not it was
+// declared, so a deferred tool is callable here without being in the model's
+// declared set.
+func (e *Executor) mcpInvoke(ctx context.Context, args map[string]any) ToolResult {
+	name := argString(args, "name")
+	if name == "" {
+		return errResult("mcp_invoke needs the tool name")
+	}
+	route, ok := e.MCP[name]
+	if !ok {
+		return errResult("no MCP tool named %q (use tool_search to find the exact name)", name)
+	}
+	var toolArgs map[string]any
+	if a, ok := args["arguments"].(map[string]any); ok {
+		toolArgs = a
+	}
+	out, isErr, err := route.client.Call(ctx, route.remote, toolArgs)
+	if err != nil {
+		return errResult("mcp call %s: %v", name, err)
+	}
+	return ToolResult{Output: out, IsError: isErr}
 }
 
 // CoreToolNames is the set of tools the executor handles (everything in the core
