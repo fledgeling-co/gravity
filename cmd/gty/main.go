@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/lprhodes/gravity/internal/account"
+	"github.com/lprhodes/gravity/internal/errs"
 	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
@@ -113,15 +115,42 @@ func tuiOptions() []tui.Option {
 		tui.WithExtensions(newExtManager(cwd)), // /plugins panel, independent of the loop
 	}
 
-	apiKey := resolveAPIKey()
-	if apiKey == "" {
-		return opts // no runner; the TUI shows the first-run screen (and /plugins still works)
+	// Select the backend by the active account's mode, as headless does (decision
+	// 2026-11-24, option N). A subscription account latched for a ToS violation, or
+	// a missing credential, leaves the TUI on its first-run screen rather than
+	// failing opaquely; a send then reports what auth is needed.
+	store, _ := account.Load(accountsPath())
+	active, hasActive := account.Account{}, false
+	if store != nil {
+		active, hasActive = store.Active()
+	}
+	choice := resolveBackend(active, hasActive, "")
+	if choice.Blocked != "" {
+		return opts
 	}
 	mcpEnv := buildEnvironment(cwd)
 	webSearch := webSearchEnabled() && runtime.ModeAsk.AllowsExternalTools()
-	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearch, allModelDecls(mcpEnv)...)
-	if err != nil {
-		return opts
+
+	var transport model.Transport
+	if choice.Mode == account.Subscription {
+		res := buildSubscriptionTransport(modelID)
+		if res.TOSViolation && hasActive && store.MarkTOSDisabled(active.ID) {
+			_ = store.Save(accountsPath())
+		}
+		if res.Blocked != "" {
+			return opts
+		}
+		transport = res.Transport
+	} else {
+		apiKey := resolveAPIKey()
+		if apiKey == "" {
+			return opts // no runner; the TUI shows the first-run screen (and /plugins still works)
+		}
+		apiTransport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearch, allModelDecls(mcpEnv)...)
+		if err != nil {
+			return opts
+		}
+		transport = apiTransport
 	}
 	runner := func(ctx context.Context, promptText string) <-chan tui.SessionEvent {
 		ch := make(chan tui.SessionEvent, 16)
@@ -131,6 +160,15 @@ func tuiOptions() []tui.Option {
 			return ch
 		}
 		mcpEnv.ApplyTo(l)
+		if choice.Mode == account.Subscription && hasActive {
+			l.Failover = func(err error) (model.Transport, string) {
+				fix, latched := latchTOSViolation(store, active.ID, err)
+				if latched {
+					_ = store.Save(accountsPath())
+				}
+				return nil, fix
+			}
+		}
 		l.OnText = func(s string) { ch <- tui.EvText{Text: s} }
 		l.OnTool = func(name string, ok bool) { ch <- tui.EvTool{Name: name, OK: ok} }
 		go func() {
@@ -226,6 +264,21 @@ func runHeadless(promptText, format, permission, backend string) int {
 		return outcome.ExitError
 	}
 	l.Mode = mode // gate every tool call (§12.2); headless has no approver
+	// A generation-time TOS_VIOLATION (the banned account's bootstrap passes; only
+	// generation 403s) latches the account so later runs stop before any network
+	// call (AUTH-13a). It is terminal and never swaps backend.
+	if choice.Mode == account.Subscription && hasActive {
+		l.Failover = func(err error) (model.Transport, string) {
+			var ae *errs.Error
+			if errors.As(err, &ae) && ae.Reason == errs.ReasonTOSViolation {
+				if store.MarkTOSDisabled(active.ID) {
+					_ = store.Save(accountsPath())
+				}
+				return nil, account.DecideRefusal(account.RefusalTOSViolation).Fix
+			}
+			return nil, ""
+		}
+	}
 	mcpEnv.ApplyTo(l)
 	return runtime.RunHeadless(context.Background(), l, promptText, f, os.Stdout)
 }

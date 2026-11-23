@@ -94,6 +94,17 @@ func buildSubscriptionTransport(modelID string) subscriptionResult {
 		}
 		return subscriptionResult{Blocked: "subscription bootstrap failed: " + err.Error()}
 	}
+	// Resolve the model's enum from fetchAvailableModels, which agy sends as
+	// labels.model_enum; a model the backend does not list is a refusal to make now
+	// rather than a 400 at generation.
+	modelEnum := ""
+	if models, err := boot.Models(ctx, binding.Project); err == nil {
+		if mi, ok := models[modelID]; ok {
+			modelEnum = mi.ModelEnum
+		} else {
+			return subscriptionResult{Blocked: fmt.Sprintf("the subscription backend does not offer model %q; choose one from gty models list", modelID)}
+		}
+	}
 	tr := runtime.BuildSubscriptionTransport(nil, runtime.SubscriptionConfig{
 		Host:         model.CloudCodeDailyHost,
 		UserAgent:    id.UserAgent(),
@@ -102,6 +113,7 @@ func buildSubscriptionTransport(modelID string) subscriptionResult {
 		CascadeID:    newUUID(),
 		TrajectoryID: newUUID(),
 		Project:      binding.Project,
+		ModelEnum:    modelEnum,
 	})
 	return subscriptionResult{Transport: tr}
 }

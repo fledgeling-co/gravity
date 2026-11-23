@@ -1,0 +1,107 @@
+{
+  "lang": "en-AU",
+  "title": "How to wire Gravity's present-as-agy subscription backend given a ToS-banned account",
+  "kicker": "gravity \u00b7 decision \u00b7 24 November 2026",
+  "status": "decided",
+  "decision": {
+    "option": "N",
+    "summary": "Select the backend by the active account's mode (not token presence); --backend overrides for one run. Add TOS_VIOLATION as a named refusal that latches the account so later runs stop before any network call, cleared only by re-import. PRD-complete is two rows: wired + protocol-live-verified + fakes-tested + latch-tested is done; live subscription generation is BLOCKED on a non-banned account (M1 exit, prd.md:665).",
+    "confidence": "high",
+    "tally": "2 of 2 valid lanes (Fable, Wonder); 3 unavailable"
+  },
+  "why": "The decision is settled by the repo's own rules and confirmed by both reachable lanes, which chose N independently. The PRD makes subscription the interactive default only as a documented opt-in selected by the active account (prd.md:199/240), not by agy-token presence (so B is out); TOS_VIOLATION was absent from the refusal set; and leaving it library-only (C) ships a must-level backend unreachable. The panel was partly degraded \u2014 the two agy lanes hit the very ToS ban this concerns, and codex was over its usage limit \u2014 but one in-family (Fable) and one independent Meta lane (Wonder) both answered, so the two-lane agreement carries real cross-family weight. Wonder additionally caught four defects in the first-cut implementation: the latch fired only on a bootstrap error though the banned account's bootstrap returns 200, re-import never cleared the latch, the model_enum was empty, and the TUI was not wired to the selector. Those are being fixed.",
+  "next": [
+    {
+      "action": "Add TOS_VIOLATION refusal + account latch + the active-account backend selection (resolveBackend) + the transport auth fail-closed fix.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Run a live subscription generation to close M1's exit criterion.",
+      "needs_confirmation": true
+    }
+  ],
+  "options": [
+    {
+      "id": "N",
+      "label": "Active-account selection + ToS latch (refined A)",
+      "outcome": "chosen",
+      "votes": [
+        "Fable",
+        "Wonder"
+      ],
+      "reason": "Meets all four constraints; blocks the banned account before any network call and states done honestly in two rows."
+    },
+    {
+      "id": "A",
+      "label": "Subscription selectable, api-key default",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Right wiring, but nothing stops a repeat generation attempt on the banned account and its done-definition contradicts M1."
+    },
+    {
+      "id": "B",
+      "label": "Subscription default on token presence",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Routes every run to the known-banned account first and enables by token presence, not the PRD's explicit opt-in."
+    },
+    {
+      "id": "C",
+      "label": "Library-only, not wired",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Leaves a must-level requirement set unreachable in the binary."
+    }
+  ],
+  "models": [
+    {
+      "name": "Fable",
+      "model": "claude-fable-5-2",
+      "verdict": "chose",
+      "option": "N",
+      "position": "Proposed N: active-account selection, --backend override, a persisted tos_disabled latch, and a two-row done definition with live generation BLOCKED."
+    },
+    {
+      "name": "Astra",
+      "model": "gpt-6.2-astra",
+      "verdict": "failed",
+      "option": "",
+      "position": "Unavailable \u2014 codex usage limit reached (retry after 28 Nov)."
+    },
+    {
+      "name": "Argon",
+      "model": "gemini-4-argon-medium (agy)",
+      "verdict": "failed",
+      "option": "",
+      "position": "Unavailable \u2014 403 TOS_VIOLATION, the same account ban this decision concerns; the neon fallback hit it too."
+    },
+    {
+      "name": "Carbon",
+      "model": "gemini-4-carbon-medium (agy)",
+      "verdict": "failed",
+      "option": "",
+      "position": "Unavailable \u2014 403 TOS_VIOLATION on the same banned account."
+    },
+    {
+      "name": "Wonder",
+      "model": "muse-wonder-full-1.0",
+      "verdict": "chose",
+      "option": "N",
+      "position": "Chose N at high confidence; caught the bootstrap-only latch, the unwired re-import clear, the empty model_enum, and the missing TUI parity, and required a generation-403-then-latched test."
+    }
+  ],
+  "dissent": "",
+  "made": [
+    "Five frontier lanes briefed; three were unavailable (two agy lanes hit the account's ToS ban, codex was over its usage limit). The two that answered \u2014 Claude Fable (in-family) and Meta Wonder (independent) \u2014 both chose N; the Wonder lane was re-run once with the workspace trusted. No round two: the valid lanes agreed."
+  ],
+  "evidence": [
+    "docs/prd.md:199",
+    "docs/prd.md:240",
+    "docs/prd.md:665",
+    "internal/account/refusal.go",
+    "cmd/gty/backend.go",
+    "cmd/gty/subscription.go:90",
+    "internal/runtime/loop.go:118"
+  ],
+  "source": "docs/decisions/2026-11-24-agy-subscription-wiring-panel/"
+}

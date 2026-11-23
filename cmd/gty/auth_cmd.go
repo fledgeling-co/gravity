@@ -110,6 +110,10 @@ func cmdAuthLogin(inv cli.Invocation, store *account.Store, w io.Writer) int {
 		}
 		_ = store.Add(account.Account{ID: imported.Account, Mode: account.Subscription, Email: imported.Account, KeyringRef: keyring.Service})
 		_ = store.Switch(imported.Account)
+		// Re-importing is the owner's signal that they appealed or re-signed-in, so
+		// lift any TOS latch on this account (AUTH-13a). Add() is a no-op on an
+		// existing account, so this is the only thing that clears it.
+		_ = store.ClearTOSDisabled(imported.Account)
 		if err := store.Save(accountsPath()); err != nil {
 			fmt.Fprintln(os.Stderr, "gty:", err)
 			return outcome.ExitError

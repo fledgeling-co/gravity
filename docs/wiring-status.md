@@ -35,9 +35,12 @@ Last reviewed: 2026-11-24.
 - Backend selection (decision 2026-11-24, option N): the active account's mode
   selects subscription vs api-key (resolveBackend), --backend overrides, and a
   subscription account latched for a ToS violation is blocked before any network
-  call (AUTH-13a); wired into runHeadless. The subscription transport is composed
-  from the agy token + identity + loadCodeAssist bootstrap. Live generation stays
-  BLOCKED on a non-banned account (M1 exit).
+  call (AUTH-13a) — the latch fires on a TOS 403 from either the bootstrap or a
+  generation turn (loop Failover), is checked before any network call, and lifts
+  only on re-import; wired into both runHeadless and the TUI. The subscription
+  transport is composed from the agy token + identity + loadCodeAssist bootstrap +
+  the fetchAvailableModels model_enum. Decision: docs/decisions/2026-11-24-agy-subscription-wiring.html.
+  Live generation stays BLOCKED on a non-banned account (M1 exit).
 - Web search (TOOL-3): the api-key request declares the Gemini built-in
   `google_search` and `url_context` tool blocks alongside the function
   declarations, gated by the `tools.web_search` setting (default on). A model

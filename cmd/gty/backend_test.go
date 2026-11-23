@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/lprhodes/gravity/internal/account"
+	"github.com/lprhodes/gravity/internal/errs"
 )
 
 func TestResolveBackend(t *testing.T) {
@@ -33,5 +34,28 @@ func TestResolveBackend(t *testing.T) {
 	// but the override to api-key escapes the block (a different backend)
 	if c := resolveBackend(banned, true, "api-key"); c.Blocked != "" {
 		t.Errorf("switching to api-key should not be blocked by the subscription latch: %+v", c)
+	}
+}
+
+func TestLatchTOSViolation(t *testing.T) {
+	s := account.New()
+	_ = s.Add(account.Account{ID: "sub", Mode: account.Subscription})
+
+	// a TOS_VIOLATION error latches the account and returns the fix
+	tosErr := errs.New(errs.ReasonTOSViolation, "disabled for ToS", nil)
+	fix, latched := latchTOSViolation(s, "sub", tosErr)
+	if !latched || fix == "" {
+		t.Errorf("a TOS error should latch and return a fix: latched=%v fix=%q", latched, fix)
+	}
+	a, _ := s.Active()
+	if !a.TOSDisabled {
+		t.Error("the account should be latched after a TOS error")
+	}
+
+	// a different error does not latch
+	other := errs.New(errs.ReasonModelRateLimited, "slow down", nil)
+	_ = s.ClearTOSDisabled("sub")
+	if _, latched := latchTOSViolation(s, "sub", other); latched {
+		t.Error("a non-TOS error must not latch the account")
 	}
 }

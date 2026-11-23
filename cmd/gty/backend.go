@@ -1,7 +1,10 @@
 package main
 
 import (
+	"errors"
+
 	"github.com/lprhodes/gravity/internal/account"
+	"github.com/lprhodes/gravity/internal/errs"
 )
 
 // Backend selection (decision 2026-11-24, docs/decisions/2026-11-24-agy-subscription-wiring.html,
@@ -39,4 +42,16 @@ func resolveBackend(active account.Account, hasActive bool, override string) bac
 		}
 	}
 	return backendChoice{Mode: mode}
+}
+
+// latchTOSViolation marks the account TOS-disabled when err is a generation-time
+// TOS_VIOLATION refusal (AUTH-13a), so later runs stop before any network call.
+// It returns the terminal fix and whether it latched; the caller persists the
+// store. A non-ToS error returns ("", false) — no failover, the run ends plainly.
+func latchTOSViolation(store *account.Store, id string, err error) (fix string, latched bool) {
+	var ae *errs.Error
+	if errors.As(err, &ae) && ae.Reason == errs.ReasonTOSViolation {
+		return account.DecideRefusal(account.RefusalTOSViolation).Fix, store.MarkTOSDisabled(id)
+	}
+	return "", false
 }
