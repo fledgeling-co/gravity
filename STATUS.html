@@ -456,14 +456,14 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
 <script type="application/json" id="report-data">
 {
  "project": "gravity",
- "updated": "2026-11-24T00:00:00+11:00",
+ "updated": "2026-11-24T18:00:00+11:00",
  "verdict": {
   "token": "done",
-  "number": "directive done",
-  "unit": "MCP + plugins + skills, all gates green",
-  "headline": "Plugins, marketplaces, skills and MCP are wired end-to-end with TUI management; calls to Google now match agy's exact headers and envelope.",
-  "run_label": "extensions + agy fidelity",
-  "head_sha": "41073ac"
+  "number": "buildable gaps closed",
+  "unit": "loop behaviours wired + tested",
+  "headline": "A decision-panel audit found requirements built but never wired into the running loop; every buildable one is now wired and tested. What's left needs your accounts/credentials.",
+  "run_label": "panel-audit wiring",
+  "head_sha": "7935595"
  },
  "gates": [
   {
@@ -554,53 +554,41 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "denominator": 211
   },
   {
-   "axis": "Extension systems wired end-to-end (MCP, plugins, marketplaces, skills, instruction files, TUI panel)",
-   "covered": 6,
-   "denominator": 6
+   "axis": "Behaviours the panel found unwired, now wired into the loop",
+   "covered": 11,
+   "denominator": 11
   }
  ],
  "roadmap": [
   {
-   "round": "Next",
-   "goal": "Build the agy bootstrap + model-list clients from Perch's measured source",
-   "tier": "M",
-   "status": "queued",
-   "waits_on": "nothing (code only, no live call)",
+   "round": "Owner-gated",
+   "goal": "Live subscription generation on a non-banned account",
+   "tier": "S",
+   "status": "blocked",
+   "waits_on": "a non-banned agy account",
    "estimate_min": [
-    7,
-    56
+    3,
+    25
    ],
-   "median_min": 15
+   "median_min": 8
   },
   {
-   "round": "Next",
-   "goal": "Wire the present-as-agy subscription path into the binary",
+   "round": "Owner-gated",
+   "goal": "Eval baselines + media/research tools",
    "tier": "L",
    "status": "blocked",
-   "waits_on": "owner go-ahead for the live run",
+   "waits_on": "api-key account with billing",
    "estimate_min": [
     14,
     68
    ],
    "median_min": 25
-  },
-  {
-   "round": "Later",
-   "goal": "MCP idle-stop + tool_search deferral above the threshold",
-   "tier": "M",
-   "status": "queued",
-   "waits_on": "nothing",
-   "estimate_min": [
-    7,
-    56
-   ],
-   "median_min": 15
   }
  ],
  "estimate_remaining": {
   "serial_min": [
-   28,
-   180
+   17,
+   93
   ],
   "parallel_min": [
    14,
@@ -608,35 +596,35 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
   ],
   "median_min": 25,
   "lanes": 2,
-  "basis": "measured rates (reckon 1,842-agent benchmark); excludes the owner-gated live run",
+  "basis": "measured rates (reckon 1,842-agent benchmark); all owner-gated, so this is agent time once unblocked",
   "tasks_remaining": 3
  },
  "not_done": [
   {
-   "action": "Run the present-as-agy subscription path live",
-   "reason": "The headers and envelope it would send are now faithful and tested, but one live call with the owner's agy login is needed to settle the loadCodeAssist project id, the keyring token format and refresh — and it carries recorded terms-of-service risk.",
-   "what_would_unblock": "The owner's go-ahead to make that live call with their agy login.",
-   "size": "a decision, then minutes"
+   "action": "Run the media/research tools and eval baselines",
+   "reason": "Execution needs an api-key account with billing; the harness path is built.",
+   "what_would_unblock": "A Google api-key account with billing.",
+   "size": "minutes once billing exists"
   },
   {
-   "action": "Run the eval baselines (EVAL-3/4/5)",
-   "reason": "The suites and harness are built; running needs live metered Gemini access.",
-   "what_would_unblock": "The owner's Gemini API/Vertex metered access.",
-   "size": "a day of runs"
+   "action": "Drive the verify/review loop (VER-2/3)",
+   "reason": "It needs an out-of-family model to grade, like the decision-panel lanes; the shipyard verify stage drives it, not the bare binary.",
+   "what_would_unblock": "An out-of-family grader model available on the machine.",
+   "size": "a wiring pass once a grader is chosen"
+  },
+  {
+   "action": "One live subscription generation",
+   "reason": "The only agy account on the machine is ToS-banned for generation; the request shape is faithful and tested.",
+   "what_would_unblock": "A non-banned agy account (appeal or switch).",
+   "size": "a decision, then minutes"
   }
  ],
  "needs_you": [
   {
-   "ask": "Go-ahead to wire + run the present-as-agy subscription path live",
-   "kind": "decision",
-   "waiting_since": "2026-11-24T00:00:00+11:00",
-   "one_line": "The request shape is faithful and tested; running it makes a live Google call with your agy login, which carries the recorded ToS risk. I can build the bootstrap/model-list clients from Perch first (code, no live call)."
-  },
-  {
-   "ask": "Google metered Gemini access (API key with billing, or Vertex)",
+   "ask": "A non-banned agy account, or a Google api-key with billing",
    "kind": "credential",
-   "waiting_since": "2026-11-23T00:00:00+11:00",
-   "one_line": "Unblocks running the eval baselines and the Deep Research / media tools (EVAL-3/4/5, GAPI-3/4)."
+   "waiting_since": "2026-11-24T00:00:00+11:00",
+   "one_line": "Unblocks the one live generation, the media/research tools and the eval baselines — the last things that need an external credential."
   },
   {
    "ask": "Name / trademark review for \"Gravity\" (gty)",
@@ -666,7 +654,8 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
   "branch": "main",
   "worktree_clean": true,
   "pushed": false
- }
+ },
+ "head_sha": "7935595"
 }
 </script>
 
