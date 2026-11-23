@@ -1,0 +1,100 @@
+package edit
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/lprhodes/gravity/internal/workspace"
+)
+
+// EDIT-3: exact unique match.
+func TestApplyEdits(t *testing.T) {
+	out, err := ApplyEdits("abc foo def", []Edit{{Target: "foo", Replacement: "bar"}})
+	if err != nil || out != "abc bar def" {
+		t.Fatalf("single edit = %q,%v", out, err)
+	}
+	// target not found
+	_, err = ApplyEdits("abc", []Edit{{Target: "zzz", Replacement: "y"}})
+	assertReason(t, err, errs.ReasonEditTargetNotUnique)
+	// matched twice without AllowMultiple
+	_, err = ApplyEdits("x x", []Edit{{Target: "x", Replacement: "y"}})
+	assertReason(t, err, errs.ReasonEditTargetNotUnique)
+	// AllowMultiple replaces all
+	out, err = ApplyEdits("x x x", []Edit{{Target: "x", Replacement: "y", AllowMultiple: true}})
+	if err != nil || out != "y y y" {
+		t.Fatalf("AllowMultiple = %q,%v", out, err)
+	}
+}
+
+func newEngine(t *testing.T) (*Engine, string) {
+	t.Helper()
+	ws, err := workspace.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewEngine(ws, nil), ws.Root
+}
+
+// EDIT-1: read before write.
+func TestReadBeforeWrite(t *testing.T) {
+	e, root := newEngine(t)
+	os.WriteFile(filepath.Join(root, "f.txt"), []byte("hello"), 0o600)
+	err := e.Apply("f.txt", []Edit{{Target: "hello", Replacement: "hi"}})
+	assertReason(t, err, errs.ReasonEditReadBeforeWrite)
+}
+
+// EDIT-2: stale read.
+func TestStaleRead(t *testing.T) {
+	e, root := newEngine(t)
+	p := filepath.Join(root, "f.txt")
+	os.WriteFile(p, []byte("hello world"), 0o600)
+	if _, err := e.Read("f.txt"); err != nil {
+		t.Fatal(err)
+	}
+	// someone else changes the file after the read
+	os.WriteFile(p, []byte("hello there"), 0o600)
+	err := e.Apply("f.txt", []Edit{{Target: "hello", Replacement: "hi"}})
+	assertReason(t, err, errs.ReasonEditStaleRead)
+}
+
+// EDIT-4: a read then apply writes atomically and updates the known state.
+func TestApplyAtomic(t *testing.T) {
+	e, root := newEngine(t)
+	p := filepath.Join(root, "f.txt")
+	os.WriteFile(p, []byte("one two three"), 0o600)
+	if _, err := e.Read("f.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply("f.txt", []Edit{{Target: "two", Replacement: "2"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(p)
+	if string(got) != "one 2 three" {
+		t.Errorf("file = %q, want 'one 2 three'", got)
+	}
+	// the write became the new known state, so a second edit needs no re-read
+	if err := e.Apply("f.txt", []Edit{{Target: "three", Replacement: "3"}}); err != nil {
+		t.Errorf("second apply failed: %v", err)
+	}
+	got, _ = os.ReadFile(p)
+	if string(got) != "one 2 3" {
+		t.Errorf("file = %q, want 'one 2 3'", got)
+	}
+}
+
+func assertReason(t *testing.T, err error, want errs.Reason) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected error with reason %s, got nil", want)
+	}
+	var ge *errs.Error
+	if !errors.As(err, &ge) {
+		t.Fatalf("error is not *errs.Error: %v", err)
+	}
+	if ge.Reason != want {
+		t.Errorf("reason = %s, want %s", ge.Reason, want)
+	}
+}

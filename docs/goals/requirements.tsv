@@ -49,11 +49,11 @@ CTX-6	todo
 CTX-7	todo	
 CTX-8	todo	
 CTX-9	todo	
-EDIT-1	todo	
+EDIT-1	done	internal/edit Engine.Apply refuses a file not read this session (EDIT_READ_BEFORE_WRITE); TestReadBeforeWrite
 EDIT-10	todo	
-EDIT-2	todo	
-EDIT-3	todo	
-EDIT-4	todo	
+EDIT-2	done	internal/edit stale-read via content hash → EDIT_STALE_READ; TestStaleRead
+EDIT-3	done	internal/edit ApplyEdits exact unique match, AllowMultiple opt-in → EDIT_TARGET_NOT_UNIQUE with count; TestApplyEdits
+EDIT-4	done	internal/edit atomicWrite temp+fsync+rename, mode preserved; TestApplyAtomic
 EDIT-5	todo	
 EDIT-6	todo	
 EDIT-7	todo	
@@ -205,8 +205,8 @@ VER-1	todo
 VER-2	todo	
 VER-3	todo	
 WS-1	todo	
-WS-2	todo	
-WS-3	todo	
+WS-2	done	internal/workspace IsBinary null-byte sniff; View returns type/size note for binaries; TestIsBinary, TestViewBinaryAndSize
+WS-3	done	internal/workspace View size ceiling (2MB default, config) → head+tail+size+lines; TestViewBinaryAndSize
 WS-4	todo	
-WS-5	todo	
+WS-5	done	internal/workspace Resolve symlink-resolved containment → PATH_OUTSIDE_WORKSPACE on escape; TestResolveWithin, TestResolveSymlinkEscape, TestTempDirAllowed
 WS-6	todo	

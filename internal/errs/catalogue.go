@@ -28,6 +28,8 @@ const (
 	ReasonThoughtSignatureMissing Reason = "THOUGHT_SIGNATURE_MISSING"
 	ReasonToolCallsInterleaved    Reason = "TOOL_CALLS_INTERLEAVED"
 	ReasonInvalidThinkingLevel    Reason = "INVALID_THINKING_LEVEL"
+	ReasonEditReadBeforeWrite     Reason = "EDIT_READ_BEFORE_WRITE"
+	ReasonEditStaleRead           Reason = "EDIT_STALE_READ"
 )
 
 // entry is one catalogue row.
@@ -132,6 +134,16 @@ var catalogue = map[Reason]entry{
 		Code:    CodeInvalidArgument,
 		Meaning: "an unknown thinking level",
 		Fix:     "use low, medium or high (xhigh is reachable only on the subscription path)",
+	},
+	ReasonEditReadBeforeWrite: {
+		Code:    CodeFailedPrecondition,
+		Meaning: "an edit targets a file that was not read this session",
+		Fix:     "read the file before editing it",
+	},
+	ReasonEditStaleRead: {
+		Code:    CodeAborted,
+		Meaning: "the file changed since it was read, so the edit was not applied",
+		Fix:     "re-read the file and reapply the edit against its current contents",
 	},
 }
 
