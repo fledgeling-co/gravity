@@ -31,8 +31,12 @@ func TestDiscoverSkills(t *testing.T) {
 
 func TestSkillDirs(t *testing.T) {
 	dirs := SkillDirs("/repo", "/home/u")
-	if dirs[0] != "/repo/.agents/skills" {
-		t.Errorf("dirs = %v", dirs)
+	// user dir first, so a user skill takes priority over a repo skill
+	if dirs[0] != "/home/u/.config/gravity/skills" {
+		t.Errorf("user skill dir should be first: %v", dirs)
+	}
+	if dirs[1] != "/repo/.agents/skills" {
+		t.Errorf("repo skill dir second: %v", dirs)
 	}
 }
 

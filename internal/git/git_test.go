@@ -4,17 +4,20 @@ import "testing"
 
 func TestReadOnly(t *testing.T) {
 	ro := [][]string{{"status"}, {"diff"}, {"log", "--oneline"}, {"show", "HEAD"}, {"branch"}, {"branch", "-a"},
-		{"remote"}, {"remote", "-v"}, {"config", "--get", "user.name"}, {"tag"}, {"tag", "--list"}}
+		{"remote"}, {"remote", "-v"}, {"config", "--get", "user.name"}, {"tag"}, {"tag", "--list"},
+		{"remote", "show", "-n", "origin"}, {"branch", "--sort=-committerdate"}}
 	for _, a := range ro {
 		if !IsReadOnly(a) {
 			t.Errorf("%v should be read-only", a)
 		}
 	}
-	// allowlist: a positional creates, a dangerous flag writes/execs → not read-only
+	// allowlist: a positional creates, a dangerous flag writes/execs, a network or
+	// mutating flag on a listing command → not read-only
 	for _, a := range [][]string{
 		{"branch", "-D", "feature"}, {"tag", "-d", "v1"}, {"config", "user.name", "x"},
 		{"branch", "newbranch"}, {"tag", "v1"}, {"remote", "add", "x", "url"},
 		{"config", "--unset", "key"}, {"log", "--output=/etc/passwd"}, {"diff", "--ext-diff"},
+		{"branch", "--edit-description"}, {"remote", "show", "origin"},
 	} {
 		if IsReadOnly(a) {
 			t.Errorf("%v should not be read-only", a)

@@ -40,13 +40,17 @@ func IsReadOnly(args []string) bool {
 	}
 	switch sub {
 	case "branch", "tag":
-		// read-only only as a listing: no positional (a positional creates one)
-		return !hasPositional(rest)
+		// read-only only as a listing: known listing flags, no positional
+		return isListingFlags(rest)
 	case "remote":
 		if len(rest) == 0 {
 			return true
 		}
-		if rest[0] == "show" || rest[0] == "get-url" {
+		switch rest[0] {
+		case "show":
+			// `remote show` contacts the remote unless -n
+			return hasAny(rest[1:], "-n")
+		case "get-url":
 			return true
 		}
 		return onlyFlags(rest, "-v", "--verbose")
@@ -56,13 +60,38 @@ func IsReadOnly(args []string) bool {
 	return false
 }
 
-func hasPositional(args []string) bool {
+// listFlags are the branch/tag flags that keep the command a listing.
+var listFlags = map[string]bool{
+	"-a": true, "-r": true, "-l": true, "--list": true, "-v": true, "-vv": true,
+	"--all": true, "--remotes": true, "--show-current": true, "--column": true,
+	"--no-column": true, "-i": true, "--ignore-case": true, "-n": true,
+}
+
+var listPrefixFlags = []string{"--contains", "--no-contains", "--merged", "--no-merged", "--sort", "--format", "--points-at", "--color"}
+
+// isListingFlags reports whether every arg is a known listing flag (no positional
+// and no unknown flag), so a mutation like `git branch --edit-description` or a
+// positional `git branch <new>` is not read-only.
+func isListingFlags(args []string) bool {
 	for _, a := range args {
 		if !strings.HasPrefix(a, "-") {
-			return true
+			return false // a positional creates/renames
+		}
+		if listFlags[a] {
+			continue
+		}
+		ok := false
+		for _, p := range listPrefixFlags {
+			if a == p || strings.HasPrefix(a, p+"=") {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 func onlyFlags(args []string, allowed ...string) bool {

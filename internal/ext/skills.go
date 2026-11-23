@@ -9,12 +9,13 @@ import (
 
 // Skills (EXT-7) and slash commands (EXT-8).
 
-// SkillDirs are where skills are discovered (EXT-7): the repo's .agents/skills
-// and the user's config dir.
+// SkillDirs are where skills are discovered (EXT-7), USER DIR FIRST so a user's
+// own skill takes priority over a repo skill of the same name — a workspace
+// cannot shadow a trusted user skill (DiscoverSkills keeps the first seen).
 func SkillDirs(repoRoot, home string) []string {
 	return []string{
-		filepath.Join(repoRoot, ".agents", "skills"),
 		filepath.Join(home, ".config", "gravity", "skills"),
+		filepath.Join(repoRoot, ".agents", "skills"),
 	}
 }
 
