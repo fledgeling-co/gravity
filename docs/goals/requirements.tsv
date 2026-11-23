@@ -1,7 +1,7 @@
 id	status	evidence
 AGENT-1	todo	
-AGENT-2	todo	
-AGENT-3	todo	
+AGENT-2	done	internal/agents Kind explore/review/worker + ToolSubset per kind; TestToolSubsets, TestCanWrite
+AGENT-3	done	internal/agents MaxDepth=1, MaxConcurrency=3, Limits token/wall; TestCaps
 AGENT-4	todo	
 AGENT-5	todo	
 AUTH-1	todo	
@@ -105,10 +105,10 @@ LOG-4	todo
 LOOP-1	todo	
 LOOP-10	todo	
 LOOP-2	todo	
-LOOP-3	todo	
-LOOP-4	todo	
-LOOP-5	todo	
-LOOP-6	todo	
+LOOP-3	done	internal/loop DeterministicNextSpeaker (tool-result/empty→model, question→user, else ambiguous) + MaxAutoContinuations=2; TestDeterministicNextSpeaker
+LOOP-4	done	internal/loop Budget.Exceeded (turns/tokens/dollars/wall), zero=unlimited; TestBudgetExceeded
+LOOP-5	done	internal/loop IdenticalCalls(5), RepeatedChunk(50,10), IdleLimit=3; TestIdenticalCalls, TestRepeatedChunk
+LOOP-6	done	internal/loop Gate: finish done only if verification ran since last edit; TestCompletionGate
 LOOP-7	todo	
 LOOP-8	todo	
 LOOP-9	todo	
@@ -134,7 +134,7 @@ PERF-6	todo
 PERF-7	todo	
 PERF-8	todo	
 PERF-9	todo	
-PLAN-1	todo	
+PLAN-1	done	internal/plan Plan: id/text/status(pending/in_progress/done/blocked), Add/SetStatus/Get/Count/OpenItems; TestPlanLifecycle, TestPlanCompletion
 PLAN-2	todo	
 PLAN-3	todo	
 PLAN-4	todo	

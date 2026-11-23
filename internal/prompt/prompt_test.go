@@ -70,3 +70,14 @@ func TestSizeBudget(t *testing.T) {
 		t.Errorf("system instruction ~%d tokens, over the %d budget", n, SystemBudgetTokens)
 	}
 }
+
+// SEC-3/CTX-9: the framing section names pasted_content as untrusted.
+func TestMentionsPastedContent(t *testing.T) {
+	a := Assemble(false)
+	if !strings.Contains(a, "pasted_content") {
+		t.Error("message framing does not mention pasted_content")
+	}
+	if !strings.Contains(a, "untrusted_context") {
+		t.Error("message framing does not mention untrusted_context")
+	}
+}
