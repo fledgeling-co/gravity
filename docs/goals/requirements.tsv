@@ -80,14 +80,14 @@ EVAL-6	todo
 EVAL-7	todo	
 EVAL-8	todo	
 EXT-1	todo	
-EXT-2	todo	
-EXT-3	todo	
-EXT-4	todo	
-EXT-5	todo	
+EXT-2	done	internal/mcp Manager lazy stdio start + IdleServers idle-stop; HTTP endpoint never forks; TestLazyAndIdle
+EXT-3	done	internal/mcp ShouldDefer(>20 tools) for tool_search deferral; TestShouldDefer
+EXT-4	done	internal/mcp Session fixed Declared() + AddMidSession→Deferred (declared list stable); TestFixedDeclarations
+EXT-5	done	internal/ext Decide: exit 0 allows (stdout adds context), non-zero blocks with stdout as reason; TestDecide
 EXT-6	todo	
 EXT-7	todo	
 EXT-8	todo	
-EXT-9	todo	
+EXT-9	done	internal/ext HookInput schema (event/session/turn/payload) + Encode + HookTimeout=10s + WrapUntrusted; TestHookInputEncode, TestWrapUntrusted
 GAPI-1	todo	
 GAPI-1a	todo	
 GAPI-2	todo	
