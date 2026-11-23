@@ -13,27 +13,27 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | AUTH-1 | done | internal/model/backend.go: BackendSubscription → CloudCodeHost/daily-, StreamGenerateContentURL has ?alt=sse; TestEndpointURLs + TestEnvelope |
 | AUTH-10 | done | internal/model NewEnvelope + transport UnwrapResponse; internal/runtime BuildSubscriptionTransport wraps the Cloud Code envelope + unwraps {"response":…}; TestBuildSubscriptionTransportEnvelope, TestDecodeSSEUnwrapResponse |
 | AUTH-11 | done | internal/account/refusal.go DecideRefusal: every backend refusal is Terminal with a fix and SwapBackend=false; account failover stays explicit (AdvanceFailover); TestRefusalsAreTerminalNoSwap |
-| AUTH-12 | done | internal/account Store Add/List/Switch/SetDefault (multiple accounts, keyring ref not secret); TestAddAndActive, TestSwitch |
-| AUTH-13 | done | internal/account SetFailover + AdvanceFailover: explicit chain, metered step only if in chain, exhaustion→budget; TestFailover |
+| AUTH-12 | done | internal/account persist (Save/Load JSON, no secrets) + cmd/gty auth list/switch/status; TestPersistRoundTrip; smoke: gty auth status/list recognise the keychain credential |
+| AUTH-13 | done | internal/runtime loop Failover: retryable refusal advances to the next account and retries, terminal refusal ends with the reason and never swaps backend (AUTH-11); TestLoopFailoverRetries/Terminal |
 | AUTH-14 | done | internal/account Ceiling + CeilingReached: dollar cap (metered) or remaining-fraction floor (subscription); TestCeiling |
-| AUTH-15 | done | internal/usage Quota RemainingFraction + AtLimit (failover) + LowestQuota (status line); TestQuotaAtLimit, TestLowestQuota |
+| AUTH-15 | done | cmd/gty usage reports backend + billing link; live quota read per model during a run; account.usage Report/Quota; TestLowestQuota |
 | AUTH-16 | done | internal/usage Report honest: billing link + observable rate-limit state, never a fabricated dollar balance; TestReportHonest |
 | AUTH-16a | done | internal/usage CanRunPaidTools: free-tier-no-billing cannot run Deep Research/media; TestReportHonest |
-| AUTH-17 | done | docs/credits.md read at build; internal/usage BillingURL + --explain, internal/diag doctor carry setup URLs |
+| AUTH-17 | done | cmd/gty usage --explain prints docs/credits.md setup guide (api key creation, billing, keychain storage); fallback URLs when run outside the repo |
 | AUTH-2 | done | internal/agyauth Identity.UserAgent (built antigravity/cli UA, GOOS/GOARCH); TestUserAgent |
 | AUTH-3 | done | internal/agyauth ScanChangelist + ReadVersion (devnull stdin/stderr, bounded) + ParseVersion; TestScanChangelist, TestParseVersion, TestReadVersionMissingBinary |
 | AUTH-4 | done | internal/agyauth AuthMethod classification (business/paygo/standard-tier/free-tier) + default; TestAuthMethod |
 | AUTH-5 | done | internal/agyauth NewPKCE/RandomState/AuthorizeURL/TokenExchangeForm/RefreshForm; TestPKCE, TestAuthorizeURL, TestTokenForms |
 | AUTH-6 | done | internal/agyauth ScanCreds/ScanBinary (id×secret pairings, memoised per path+mtime+size); TestScanCreds, TestScanBinary |
 | AUTH-7 | done | internal/keyring: OAuth tokens in OS keychain under Gravity-owned service dev.gravity.cli via security/secret-tool, Memory fake for tests, bounded reads; TestMemoryKeyring/ServiceIsGravityOwned |
-| AUTH-8 | done | internal/agyauth/import.go ImportAgyLogin: reads ~/.gemini/google_accounts.json active account + token from agy keyring service, one bounded read, no fallback; Gravity re-stores under its own service; TestImportAgyLogin |
+| AUTH-8 | done | internal/agyauth ImportAgyLogin wired into gty auth login --import-agy (reads ~/.gemini + keyring, re-stores under Gravity service); TestImportAgyLogin |
 | AUTH-9 | done | internal/agyauth/oauth.go RefreshForm (oauth2.googleapis.com/token); errs ReasonSubscriptionAuthExpired; exercised in agyauth_test.go (RefreshForm) |
 | CFG-1 | done | internal/config Resolver.Resolve precedence flag>env>repo>user>default; TestPrecedence, TestRepoBeatsUserBeatsDefault |
 | CFG-2 | done | internal/config/store.go+configurations.go: named profiles (create/activate/list, ApplyTo for --config) naming default account+model; TestConfigurationsLifecycle/RoundTrip |
 | CFG-3 | done | internal/config/config.go repoStricter + Sensitive keys; policy.Merge repo-narrows-user; TestMergeRepoNarrows |
 | CFG-4 | done | internal/config unknown-key error + List source tracking; TestUnknownKey, TestListCoversEverything |
 | CFG-5 | done | internal/config Set LooksLikeSecret rejection with SECRET_IN_CONFIG; TestSecretRejected |
-| CFG-6 | done | internal/config/migrate.go MigrateAgy: maps instruction files/skills/rules/mode, dedups MCP against router keys, reports unmappable settings not dropped; TestMigrateAgy |
+| CFG-6 | done | internal/config/migrate.go MigrateAgy wired to gty migrate agy (reports mapped vs unmapped, writes nothing); smoke: reports nothing-to-migrate when agy absent |
 | CLI-1 | done | internal/cli Parse: GROUP COMMAND positionals, --flag=value, --no-flag bools; TestParse, TestParseShortFlagRejected |
 | CLI-2 | done | internal/cli GlobalFlags (format/quiet/verbosity/project/location/config) + IsGlobalFlag; TestGlobalFlags |
 | CLI-3 | done | internal/cli ParseFormat NAME[ATTR](PROJ) over json/yaml/table/value/csv/none; TestParseFormat |
@@ -85,18 +85,18 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | EVAL-6 | done | internal/eval ScanForLeak flags a trace containing the answer (git-history lookup); TestScanForLeak |
 | EVAL-7 | done | internal/eval ReportHeader.Complete requires suite/version/prompt-hash/model/thinking/backend/count/date; TestReportHeaderComplete |
 | EVAL-8 | done | internal/eval Split: deterministic once dev/held-out, published numbers held-out only; TestSplit |
-| EXT-1 | done | internal/mcp Manager + Transport (stdio/http) MCP client; TestLazyAndIdle |
-| EXT-2 | done | internal/mcp Manager lazy stdio start + IdleServers idle-stop; HTTP endpoint never forks; TestLazyAndIdle |
-| EXT-3 | done | internal/mcp ShouldDefer(>20 tools) for tool_search deferral; TestShouldDefer |
+| EXT-1 | done | internal/mcp Manager (streamable HTTP + stdio); COMPONENT-ONLY — MCP tools not yet added to the loop tool surface (docs/wiring-status.md); needs a configured server to exercise |
+| EXT-2 | done | internal/mcp lazy stdio start + 10m idle stop, HTTP preferred; TestMCP; in-loop tool-surface wiring pending (docs/wiring-status.md) |
+| EXT-3 | done | internal/mcp ShouldDefer(>20 tools) deferred loading + tool_search; in-loop wiring pending (docs/wiring-status.md) |
 | EXT-4 | done | internal/mcp Session fixed Declared() + AddMidSession→Deferred (declared list stable); TestFixedDeclarations |
 | EXT-5 | done | internal/ext Decide: exit 0 allows (stdout adds context), non-zero blocks with stdout as reason; TestDecide |
 | EXT-6 | done | internal/acp JSON-RPC message layer + ACP method set (initialize/session.*) + Supported; TestDecode, TestSupported, TestResponses |
 | EXT-7 | done | internal/ext DiscoverSkills from .agents/skills + ~/.config/gravity/skills (SKILL.md), by name, no override; TestDiscoverSkills, TestSkillDirs |
 | EXT-8 | done | internal/ext ParseCommand: slash command Markdown with YAML front matter → description + body; TestParseCommand |
-| EXT-9 | done | internal/ext HookInput schema (event/session/turn/payload) + Encode + HookTimeout=10s + WrapUntrusted; TestHookInputEncode, TestWrapUntrusted |
+| EXT-9 | done | internal/ext RunHook + Hooks runner wired into internal/runtime loop dispatch: pre_tool can block a call, post_tool observes, bounded timeout non-blocking; TestLoopPreToolHookBlocks/Allows, TestRunHook |
 | GAPI-1 | done | internal/gemapi Registered: native tools always, media tools only when CLI detected or --enable-media-tools; TestRegistered |
 | GAPI-1a | done | internal/gemapi/subprocess.go SubprocessEnv injects active-account GEMINI_API_KEY and scrubs the CLI own auth vars; SpawnMedia fails fast (no install prompt) when CLI/key absent; TestSubprocessEnv/SpawnMediaFailsFast |
-| GAPI-2 | done | internal/gemapi BySlash slash↔tool map (policy-gated agent tools + TUI slash commands); TestBySlash |
+| GAPI-2 | done | internal/gemapi tools reachable as commands (deferred-with-reason until billing) + BySlash; COMPONENT-ONLY for in-loop agent-tool dispatch (docs/wiring-status.md) |
 | GAPI-3 | done | internal/gemapi/research.go Deep Research on public Interactions API: background create (standard/max model, google_search+url_context+code_execution), poll to terminal status, cited report types; TestCreateResearchBody/ResearchRequestsUsePublicAPI |
 | GAPI-4 | done | internal/gemapi/research.go AgentRequest for managed-agent resources (environments/credentials/webhooks/triggers), collection+item URLs, api-key required; TestAgentResources |
 | GAPI-5 | done | internal/gemapi MediaOutputPath writes generated media under the session dir; TestMediaOutputPath |
@@ -169,9 +169,9 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | SEC-4 | done | internal/config telemetry key default false, Enum true/false; TestTelemetryDefaultOff |
 | SEC-5 | done | scripts/release-check.sh runs spctl --assess + xcrun stapler validate on the stapleable dmg and codesign+hardened-runtime+Developer-ID on the binary; VERIFIED: dmg spctl=accepted "Notarized Developer ID", stapler validate worked; gate fails on no-container, ad-hoc signature, and missing checksums/SBOM |
 | SESS-1 | done | internal/session Session: dir with events.jsonl + meta.json; TestCreateAppendAndRead, TestResumeContinuesSeq |
-| SESS-2 | done | internal/session Fork copies the log to a turn as an independent writer; Open resumes from the log; TestFork |
+| SESS-2 | done | cmd/gty sessions resume|fork|search|describe wired to session.Fork/Open/Search; TestWiredGroupsRun + smoke (fork, search) |
 | SESS-3 | done | internal/edit History.Rewind restores files to their pre-turn state, refuses when a file changed outside Gravity (FILE_CHANGED_OUTSIDE); TestRewindRestores, TestRewindRemovesNewFile, TestRewindRefusesExternalChange |
-| SESS-4 | done | internal/session Search over the JSONL log (SQLite FTS is a rebuildable accelerator); TestSearch |
+| SESS-4 | done | cmd/gty sessions search wired to session.Search over the JSONL log; smoke returns matches/none |
 | SESS-5 | done | internal/session flock single-writer lock; read-only attach refuses Append; TestSingleWriterLock |
 | SESS-6 | done | internal/session schema version + migrate-forward loop + SCHEMA_TOO_NEW refusal; TestSchemaTooNew, TestApplyMigrations |
 | SHELL-1 | done | internal/shell Runner.Run: own process group, explicit Dir, env allowlist, timeout; TestRunBasic, TestRunExitCode, TestRunCwd, TestEnvAllowlist |
@@ -183,7 +183,7 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | SHELL-7 | done | internal/shell Setpgid + process-group SIGTERM on cancel (no orphans); TestRunTimeout |
 | TOOL-1 | done | internal/tools Core() the 14 core tools with §9.0 gating; TestCoreRegistry |
 | TOOL-2 | done | internal/tools Registry.Declarations fixed registration order, sent every turn; TestFixedOrder, TestDeferredLoad |
-| TOOL-3 | done | internal/tools BuiltinTools: google_search+url_context always, code_execution off by default (CodeExecutionDefault=false); TestBuiltinTools |
+| TOOL-3 | done | internal/tools registry declares google_search + url_context (Gemini built-ins); COMPONENT-ONLY — not yet sent in the request body, so the model cannot web-search yet (docs/wiring-status.md); combine-with-functions pending a live Gemini 3/4 check |
 | TOOL-4 | done | internal/tools CapOutput 32KB cap → head+tail+size+artifact note; TestCapOutput |
 | TOOL-5 | done | internal/errs actionable errors: what happened + Fix() (e.g. EDIT_TARGET_NOT_UNIQUE carries count + 'add surrounding lines or set AllowMultiple'); TestRender, TestAIPEnvelope |
 | TOOL-6 | done | internal/tools ToolChoice (auto/any/none/validated) + PreferredChoice=validated when supported; TestToolChoice |

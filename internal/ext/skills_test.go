@@ -1,6 +1,7 @@
 package ext
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -54,5 +55,25 @@ func TestParseCommand(t *testing.T) {
 	c = ParseCommand("plain", "just a body")
 	if c.Description != "" || c.Body != "just a body" {
 		t.Errorf("plain = %+v", c)
+	}
+}
+
+// EXT-9: the hook runner runs an executable, and a non-zero exit blocks.
+func TestRunHook(t *testing.T) {
+	dir := t.TempDir()
+	deny := filepath.Join(dir, "deny.sh")
+	os.WriteFile(deny, []byte("#!/bin/sh\ncat >/dev/null\necho reason\nexit 1\n"), 0o755)
+	d := RunHook(context.Background(), deny, HookInput{Event: PreTool, Tool: "edit"})
+	if !d.Blocked || d.Output == "" {
+		t.Errorf("non-zero hook should block with its output: %+v", d)
+	}
+	allow := filepath.Join(dir, "allow.sh")
+	os.WriteFile(allow, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	if RunHook(context.Background(), allow, HookInput{Event: PreTool}).Blocked {
+		t.Error("exit 0 should allow")
+	}
+	// a missing hook is non-blocking, never a deadlock
+	if RunHook(context.Background(), "/nonexistent/hook", HookInput{}).Blocked {
+		t.Error("a missing hook must be non-blocking")
 	}
 }

@@ -7,7 +7,10 @@ import (
 	"os/exec"
 	"strings"
 
+	"encoding/json"
+
 	"github.com/lprhodes/gravity/internal/edit"
+	"github.com/lprhodes/gravity/internal/ext"
 	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
@@ -54,6 +57,11 @@ type Loop struct {
 	// terminal reason to end the run without swapping backend; or neither to end
 	// as a plain error. nil means no failover: any model error ends the run.
 	Failover func(err error) (next model.Transport, terminalReason string)
+	// Hooks are the lifecycle hooks run around tool calls and at stop (EXT-9); nil
+	// or empty means none, so hooks are entirely opt-in.
+	Hooks *ext.Hooks
+	// SessionID identifies the run in hook inputs.
+	SessionID string
 
 	gate  loop.Gate
 	spent loop.Spent
@@ -214,12 +222,33 @@ func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) ([]mode
 			}
 		}
 
+		// pre_tool hook (EXT-9): a blocking hook skips the call and tells the model why.
+		if l.Hooks != nil && l.Hooks.Any() {
+			argsJSON, _ := json.Marshal(c.Args)
+			d := l.Hooks.Run(ctx, ext.PreTool, ext.HookInput{
+				Event: ext.PreTool, SessionID: l.SessionID, Turn: l.spent.Turns, Tool: c.Name, Args: argsJSON})
+			if d.Blocked {
+				responses = append(responses, l.responsePart(c, ToolResult{
+					Output: "blocked by a pre_tool hook: " + d.Output, IsError: true}))
+				continue
+			}
+		}
+
 		var res ToolResult
 		if c.Name == "delegate" {
 			res = l.runDelegate(ctx, c.Args)
 		} else {
 			res = l.Exec.Execute(ctx, c)
 			l.noteGate(c)
+		}
+
+		// post_tool hook (EXT-9): observe the result; a block is surfaced to the model.
+		if l.Hooks != nil && l.Hooks.Any() {
+			d := l.Hooks.Run(ctx, ext.PostTool, ext.HookInput{
+				Event: ext.PostTool, SessionID: l.SessionID, Turn: l.spent.Turns, Tool: c.Name})
+			if d.Blocked {
+				res = ToolResult{Output: "flagged by a post_tool hook: " + d.Output, IsError: true}
+			}
 		}
 
 		// Tool output is untrusted: wrap it so it cannot forge framing (PROMPT-1).

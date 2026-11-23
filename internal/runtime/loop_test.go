@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/lprhodes/gravity/internal/edit"
+	"github.com/lprhodes/gravity/internal/ext"
 	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/model/modeltest"
@@ -279,3 +280,40 @@ func TestLoopFailoverTerminal(t *testing.T) {
 }
 
 func errRateLimited() error { return context.DeadlineExceeded } // any non-nil error drives the path
+
+// EXT-9: a pre_tool hook that exits non-zero blocks the tool call.
+func TestLoopPreToolHookBlocks(t *testing.T) {
+	dir := t.TempDir()
+	hook := filepath.Join(dir, "deny.sh")
+	os.WriteFile(hook, []byte("#!/bin/sh\necho \"no edits allowed\"\nexit 1\n"), 0o755)
+
+	l, wsdir := newLoop(t, []modeltest.Turn{
+		modeltest.Call("write_to_file", map[string]any{"path": "x.txt", "content": "data"}),
+		modeltest.Text("done"),
+	})
+	h := ext.NewHooks()
+	h.Register(ext.PreTool, hook)
+	l.Hooks = h
+	l.Run(context.Background(), "write a file")
+	if _, err := os.Stat(filepath.Join(wsdir, "x.txt")); err == nil {
+		t.Error("a blocking pre_tool hook should have stopped the write")
+	}
+}
+
+// EXT-9: with no blocking hook, the call proceeds (hooks are opt-in, allow by default).
+func TestLoopPreToolHookAllows(t *testing.T) {
+	dir := t.TempDir()
+	hook := filepath.Join(dir, "allow.sh")
+	os.WriteFile(hook, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	l, wsdir := newLoop(t, []modeltest.Turn{
+		modeltest.Call("write_to_file", map[string]any{"path": "y.txt", "content": "data"}),
+		modeltest.Text("done"),
+	})
+	h := ext.NewHooks()
+	h.Register(ext.PreTool, hook)
+	l.Hooks = h
+	l.Run(context.Background(), "write a file")
+	if b, _ := os.ReadFile(filepath.Join(wsdir, "y.txt")); string(b) != "data" {
+		t.Errorf("an allowing hook should let the write through: %q", b)
+	}
+}

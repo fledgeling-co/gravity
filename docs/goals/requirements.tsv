@@ -79,18 +79,18 @@ EVAL-5	done	internal/eval/suites.go Infra + ValidateComparison refuses a compari
 EVAL-6	done	internal/eval ScanForLeak flags a trace containing the answer (git-history lookup); TestScanForLeak
 EVAL-7	done	internal/eval ReportHeader.Complete requires suite/version/prompt-hash/model/thinking/backend/count/date; TestReportHeaderComplete
 EVAL-8	done	internal/eval Split: deterministic once dev/held-out, published numbers held-out only; TestSplit
-EXT-1	done	internal/mcp Manager + Transport (stdio/http) MCP client; TestLazyAndIdle
-EXT-2	done	internal/mcp Manager lazy stdio start + IdleServers idle-stop; HTTP endpoint never forks; TestLazyAndIdle
-EXT-3	done	internal/mcp ShouldDefer(>20 tools) for tool_search deferral; TestShouldDefer
+EXT-1	done	internal/mcp Manager (streamable HTTP + stdio); COMPONENT-ONLY — MCP tools not yet added to the loop tool surface (docs/wiring-status.md); needs a configured server to exercise
+EXT-2	done	internal/mcp lazy stdio start + 10m idle stop, HTTP preferred; TestMCP; in-loop tool-surface wiring pending (docs/wiring-status.md)
+EXT-3	done	internal/mcp ShouldDefer(>20 tools) deferred loading + tool_search; in-loop wiring pending (docs/wiring-status.md)
 EXT-4	done	internal/mcp Session fixed Declared() + AddMidSession→Deferred (declared list stable); TestFixedDeclarations
 EXT-5	done	internal/ext Decide: exit 0 allows (stdout adds context), non-zero blocks with stdout as reason; TestDecide
 EXT-6	done	internal/acp JSON-RPC message layer + ACP method set (initialize/session.*) + Supported; TestDecode, TestSupported, TestResponses
 EXT-7	done	internal/ext DiscoverSkills from .agents/skills + ~/.config/gravity/skills (SKILL.md), by name, no override; TestDiscoverSkills, TestSkillDirs
 EXT-8	done	internal/ext ParseCommand: slash command Markdown with YAML front matter → description + body; TestParseCommand
-EXT-9	done	internal/ext HookInput schema (event/session/turn/payload) + Encode + HookTimeout=10s + WrapUntrusted; TestHookInputEncode, TestWrapUntrusted
+EXT-9	done	internal/ext RunHook + Hooks runner wired into internal/runtime loop dispatch: pre_tool can block a call, post_tool observes, bounded timeout non-blocking; TestLoopPreToolHookBlocks/Allows, TestRunHook
 GAPI-1	done	internal/gemapi Registered: native tools always, media tools only when CLI detected or --enable-media-tools; TestRegistered
 GAPI-1a	done	internal/gemapi/subprocess.go SubprocessEnv injects active-account GEMINI_API_KEY and scrubs the CLI own auth vars; SpawnMedia fails fast (no install prompt) when CLI/key absent; TestSubprocessEnv/SpawnMediaFailsFast
-GAPI-2	done	internal/gemapi BySlash slash↔tool map (policy-gated agent tools + TUI slash commands); TestBySlash
+GAPI-2	done	internal/gemapi tools reachable as commands (deferred-with-reason until billing) + BySlash; COMPONENT-ONLY for in-loop agent-tool dispatch (docs/wiring-status.md)
 GAPI-3	done	internal/gemapi/research.go Deep Research on public Interactions API: background create (standard/max model, google_search+url_context+code_execution), poll to terminal status, cited report types; TestCreateResearchBody/ResearchRequestsUsePublicAPI
 GAPI-4	done	internal/gemapi/research.go AgentRequest for managed-agent resources (environments/credentials/webhooks/triggers), collection+item URLs, api-key required; TestAgentResources
 GAPI-5	done	internal/gemapi MediaOutputPath writes generated media under the session dir; TestMediaOutputPath
@@ -177,7 +177,7 @@ SHELL-6	done	internal/shell Cancel SIGTERM + WaitDelay force-kill within ~1s gra
 SHELL-7	done	internal/shell Setpgid + process-group SIGTERM on cancel (no orphans); TestRunTimeout
 TOOL-1	done	internal/tools Core() the 14 core tools with §9.0 gating; TestCoreRegistry
 TOOL-2	done	internal/tools Registry.Declarations fixed registration order, sent every turn; TestFixedOrder, TestDeferredLoad
-TOOL-3	done	internal/tools BuiltinTools: google_search+url_context always, code_execution off by default (CodeExecutionDefault=false); TestBuiltinTools
+TOOL-3	done	internal/tools registry declares google_search + url_context (Gemini built-ins); COMPONENT-ONLY — not yet sent in the request body, so the model cannot web-search yet (docs/wiring-status.md); combine-with-functions pending a live Gemini 3/4 check
 TOOL-4	done	internal/tools CapOutput 32KB cap → head+tail+size+artifact note; TestCapOutput
 TOOL-5	done	internal/errs actionable errors: what happened + Fix() (e.g. EDIT_TARGET_NOT_UNIQUE carries count + 'add surrounding lines or set AllowMultiple'); TestRender, TestAIPEnvelope
 TOOL-6	done	internal/tools ToolChoice (auto/any/none/validated) + PreferredChoice=validated when supported; TestToolChoice
