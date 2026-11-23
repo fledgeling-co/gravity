@@ -163,7 +163,7 @@ func (t *HTTPTransport) Stream(ctx context.Context, r Request) (<-chan StreamEve
 		if e := errs.ParseAIP(data); e != nil {
 			return nil, e
 		}
-		return nil, fmt.Errorf("model backend returned %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+		return nil, fmt.Errorf("model backend returned %d: %q", resp.StatusCode, sanitizeForTerminal(string(data)))
 	}
 	out := make(chan StreamEvent)
 	go func() {
@@ -176,4 +176,28 @@ func (t *HTTPTransport) Stream(ctx context.Context, r Request) (<-chan StreamEve
 		}
 	}()
 	return out, nil
+}
+
+// sanitizeForTerminal strips control characters (C0/C1, including ESC) from
+// backend-supplied text and caps it, so a hostile backend error body cannot
+// inject terminal escape sequences when the error is printed. The caller quotes
+// the result with %q as a second layer.
+func sanitizeForTerminal(s string) string {
+	const cap = 512
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\n' || r == '\t' {
+			b.WriteRune(' ')
+			continue
+		}
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+			continue // C0 and C1 control characters, including ESC (0x1b)
+		}
+		b.WriteRune(r)
+		if b.Len() >= cap {
+			b.WriteString("…")
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
 }

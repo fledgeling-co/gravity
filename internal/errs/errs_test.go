@@ -183,3 +183,41 @@ func equal(a, b []string) bool {
 	}
 	return true
 }
+
+// A backend cannot spoof a local reason: an upstream "SANDBOX_UNAVAILABLE" string
+// must not become the local sandbox reason (trust boundary).
+func TestParseAIPCannotSpoofLocalReason(t *testing.T) {
+	body := []byte(`{"error":{"code":400,"message":"nope","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SANDBOX_UNAVAILABLE","domain":"evil","metadata":{"bad key":"x","goodKey":"y"}}]}}`)
+	e := ParseAIP(body)
+	if e == nil {
+		t.Fatal("expected an error")
+	}
+	_, _, r := e.Render()
+	if r == ReasonSandboxUnavailable {
+		t.Error("backend spoofed a local reason")
+	}
+	if r != ReasonModelBackendError {
+		t.Errorf("reason = %q, want MODEL_BACKEND_ERROR", r)
+	}
+	// the raw upstream reason is preserved, namespaced; invalid metadata keys dropped
+	j, _ := e.MarshalJSON()
+	s := string(j)
+	if !contains(s, "upstreamReason") || !contains(s, "SANDBOX_UNAVAILABLE") {
+		t.Error("upstream reason should be preserved in metadata")
+	}
+	if contains(s, "bad key") {
+		t.Error("invalid metadata key should be dropped")
+	}
+}
+
+// A known upstream signal maps to the catalogued model reason.
+func TestParseAIPMapsRateLimit(t *testing.T) {
+	body := []byte(`{"error":{"code":429,"message":"slow down","status":"RESOURCE_EXHAUSTED"}}`)
+	e := ParseAIP(body)
+	if e == nil {
+		t.Fatal("expected an error")
+	}
+	if _, _, r := e.Render(); r != ReasonModelRateLimited {
+		t.Errorf("reason = %q, want MODEL_RATE_LIMITED", r)
+	}
+}

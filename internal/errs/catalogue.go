@@ -13,6 +13,7 @@ const (
 	ReasonPathOutsideWorkspace    Reason = "PATH_OUTSIDE_WORKSPACE"
 	ReasonEditTargetNotUnique     Reason = "EDIT_TARGET_NOT_UNIQUE"
 	ReasonModelRateLimited        Reason = "MODEL_RATE_LIMITED"
+	ReasonModelBackendError       Reason = "MODEL_BACKEND_ERROR"
 	ReasonPolicyApprovalRequired  Reason = "POLICY_APPROVAL_REQUIRED"
 	ReasonUnsupportedClient       Reason = "UNSUPPORTED_CLIENT"
 	ReasonSubscriptionAuthExpired Reason = "SUBSCRIPTION_AUTH_EXPIRED"
@@ -61,6 +62,11 @@ var catalogue = map[Reason]entry{
 		Code:    CodeResourceExhausted,
 		Meaning: "the model backend returned a rate-limit response",
 		Fix:     "wait for the backoff to retry, lower the concurrency cap, or switch to another account",
+	},
+	ReasonModelBackendError: {
+		Code:    CodeInternal,
+		Meaning: "the model backend returned an error Gravity does not map to a specific reason",
+		Fix:     "check the message and upstreamReason metadata; run gty doctor if it persists",
 	},
 	ReasonPolicyApprovalRequired: {
 		Code:    CodePermissionDenied,

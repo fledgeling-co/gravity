@@ -166,33 +166,62 @@ type aipErrorIn struct {
 	} `json:"error"`
 }
 
+// upstreamReasonMap is the ONLY path by which a backend's own reason string
+// becomes a Gravity reason. It maps known upstream reasons to catalogued
+// model-backend reasons; anything else becomes ReasonModelBackendError. A
+// backend can never spoof a local reason (sandbox, policy, auth, edit) this way,
+// which is the point: those reasons mean a local condition and must not be
+// settable by a remote party.
+var upstreamReasonMap = map[string]Reason{
+	"RESOURCE_EXHAUSTED": ReasonModelRateLimited,
+}
+
 // ParseAIP decodes an AIP-193 error body returned by the model backend into an
-// *Error, pulling the reason/domain/metadata from the first ErrorInfo detail
-// when present (ERR-1, AUTH-11). A body that is not an AIP error returns nil, so
-// the caller can fall back to a status-based message.
+// *Error (ERR-1, AUTH-11). A body that is not an AIP error returns nil, so the
+// caller can fall back to a status-based message.
+//
+// Trust boundary: the body comes from the remote backend, so its reason string
+// is never used directly. The reason is mapped from a small allowlist of known
+// upstream reasons, or ReasonModelBackendError otherwise; the raw upstream reason
+// is preserved under the namespaced metadata key `upstreamReason`, and metadata
+// keys that are not valid lowerCamelCase (ERR-2) are dropped.
 func ParseAIP(data []byte) *Error {
 	var in aipErrorIn
 	if err := json.Unmarshal(data, &in); err != nil || in.Error.Message == "" {
 		return nil
 	}
-	reason := Reason("")
-	meta := map[string]string{}
+
+	var upstream string
+	rawMeta := map[string]string{}
 	for _, d := range in.Error.Details {
 		if d.Reason != "" {
-			reason = d.Reason
-			if d.Metadata != nil {
-				meta = d.Metadata
+			upstream = string(d.Reason)
+			for k, v := range d.Metadata {
+				rawMeta[k] = v
 			}
 			break
 		}
 	}
-	if reason == "" {
-		// fall back to the HTTP status string so the error still carries a reason
-		if in.Error.Status != "" && ValidReason(Reason(in.Error.Status)) {
-			reason = Reason(in.Error.Status)
-		} else {
-			reason = Reason("MODEL_BACKEND_ERROR")
+	if upstream == "" {
+		upstream = in.Error.Status
+	}
+
+	reason := ReasonModelBackendError
+	for _, candidate := range []string{upstream, in.Error.Status} {
+		if mapped, ok := upstreamReasonMap[candidate]; ok {
+			reason = mapped
+			break
 		}
+	}
+
+	meta := map[string]string{}
+	for k, v := range rawMeta {
+		if ValidMetadataKey(k) {
+			meta[k] = v
+		}
+	}
+	if upstream != "" {
+		meta["upstreamReason"] = upstream
 	}
 	return New(reason, in.Error.Message, meta)
 }
