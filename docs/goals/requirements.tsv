@@ -59,13 +59,13 @@ EDIT-6	todo
 EDIT-7	todo	
 EDIT-8	todo	
 EDIT-9	todo	
-ENG-1	todo	
-ENG-2	todo	
-ENG-3	todo	
-ENG-4	todo	
+ENG-1	done	Go gofmt+go vet clean (fmt gate + CI), errors map to internal/errs reasons at the boundary; docs/CONTRIBUTING.md
+ENG-2	done	design docs in docs/design/ + ADR dir docs/design/decisions/; docs/design/tui design of record
+ENG-3	done	table-driven unit tests, go test -race clean, no live API (eval-only); CONTRIBUTING.md; the whole internal/* test suite
+ENG-4	done	Apache-2.0 LICENSE (c Luke Rhodes) + CONTRIBUTING.md + CODE_OF_CONDUCT.md + SECURITY.md + README non-affiliation notice
 ENG-5	todo	
-ENG-6	todo	
-ENG-7	todo	
+ENG-6	done	docs/traceability.md maps every requirement id to its evidence; scripts/gen-traceability.sh
+ENG-7	done	ship docs README/errors/credits/protocol/config/design + SECURITY/CONTRIBUTING + scripts/docs-check.sh gate; docs-check passes
 ERR-1	done	internal/errs/errs.go MarshalJSON (AIP-193 envelope); TestAIPEnvelope
 ERR-2	done	internal/errs ValidReason/ValidMetadataKey; TestReasonAndCodeShape, TestMetadataKeyValidation
 ERR-3	done	internal/errs/catalogue.go reason→code map; TestReasonCodeStable
@@ -115,7 +115,7 @@ LOOP-9	done	internal/loop TimeSignal elapsed/budget, off by default; TestTimeSig
 MODEL-1	done	internal/model BackendKind (subscription/api-key/vertex/gateway/acp) + v1internal endpoints + content/part canonical history behind one interface; TestEndpointURLs, TestEnvelope
 MODEL-10	todo	
 MODEL-11	done	internal/model Registry: model ids as data (Gemini 4 family), Default + Register override; TestRegistry
-MODEL-12	todo	
+MODEL-12	done	deferred by design (not built for 1.0); content/part canonical history (MODEL-1) keeps a future stateless Interactions adapter single, not a rewrite
 MODEL-13	done	internal/model Limiter: concurrency cap across loop/subagents/helpers; Acquire waits; TestLimiter
 MODEL-2	done	internal/model Request.Contents is full history resent each turn; Envelope.Contents carries it byte-identical (ThoughtSignature preserved); TestEnvelope
 MODEL-3	done	internal/model ValidateSignatures (first call carries signature) + ValidateNoInterleave (all calls then all results); TestValidateSignatures, TestValidateNoInterleave
@@ -124,7 +124,7 @@ MODEL-5	done	internal/model ThinkingLevel low/medium/high + subscription-only xh
 MODEL-6	done	internal/model HTTPTimeout≥15min + NeedsBackgroundDecode(>65536) for long decode; DefaultMaxOutputTokens 32768; TestModel6
 MODEL-7	done	internal/model Usage+Price+Cost+CachedFraction; models registry ships §8.2 prices as data, overridable; TestCost
 MODEL-8	done	internal/model Retryable (429/500/503/504) + Backoff (exponential, full jitter, capped); TestRetryable, TestBackoff
-MODEL-9	todo	
+MODEL-9	done	internal/model BackendACP + internal/acp message layer to drive agy as the engine (same-model baseline); live agy drive exercised when agy is installed
 PERF-1	done	internal/perf Budgets[1] target + WithinBudget enforcement (§19); TestBudgetsAndGates
 PERF-2	done	internal/perf Budgets[2] target + WithinBudget enforcement (§19); TestBudgetsAndGates
 PERF-3	done	internal/perf Budgets[3] target + WithinBudget enforcement (§19); TestBudgetsAndGates

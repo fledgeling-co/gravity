@@ -35,3 +35,14 @@ go build -o gty ./cmd/gty
 Requires Go 1.26+. The launch animation needs a truecolor terminal
 (`COLORTERM=truecolor`); under `NO_COLOR` it is skipped and `gty` opens on the
 first-run screen.
+
+## Licence and non-affiliation
+
+Gravity is licensed under the Apache License 2.0 (see `LICENSE`), copyright Luke
+Rhodes. It is an independent, personal project. It is **not** affiliated with,
+endorsed by, or sponsored by Google. "Gemini", "Antigravity", "Google" and
+related marks belong to Google LLC; Gravity uses them only to describe
+interoperation. Gravity ships no Google credential and no Google code — the
+present-as-`agy` identity and OAuth client credentials are read at runtime from
+the user's own installed `agy` (`docs/prd.md` §8.5). A name/trademark review runs
+before the repository goes public.
