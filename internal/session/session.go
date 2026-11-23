@@ -89,7 +89,12 @@ const (
 // Create makes a new session directory and takes the writer lock (SESS-5).
 func Create(root, id string) (*Session, error) {
 	dir := filepath.Join(root, id)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	// Tighten the mode in case the directory already existed with looser perms:
+	// the event log holds prompts and tool output and must stay user-only (SEC-1).
+	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
 	if err := writeMeta(dir, meta{ID: id, Schema: SchemaVersion}); err != nil {
@@ -151,7 +156,7 @@ func Open(root, id string) (*Session, error) {
 }
 
 func (s *Session) acquireLock() (bool, error) {
-	f, err := os.OpenFile(filepath.Join(s.Dir, lockName), os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(filepath.Join(s.Dir, lockName), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return false, err
 	}
@@ -167,7 +172,7 @@ func (s *Session) acquireLock() (bool, error) {
 }
 
 func (s *Session) openLog() error {
-	f, err := os.OpenFile(filepath.Join(s.Dir, logName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(filepath.Join(s.Dir, logName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
@@ -255,7 +260,7 @@ func (s *Session) Close() error {
 
 func writeMeta(dir string, m meta) error {
 	b, _ := json.MarshalIndent(m, "", "  ")
-	return os.WriteFile(filepath.Join(dir, metaName), b, 0o644)
+	return os.WriteFile(filepath.Join(dir, metaName), b, 0o600)
 }
 
 func readMeta(dir string) (meta, error) {

@@ -122,7 +122,34 @@ func TestResumeContinuesSeq(t *testing.T) {
 	}
 }
 
-// SESS-6: the migration loop runs each registered step and refuses a gap.
+// SEC-1: session dir is user-only and its files are not group/world readable.
+func TestFilePermissions(t *testing.T) {
+	root := t.TempDir()
+	s, err := Create(root, "perms")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.Append(Event{Type: EventUserTurn})
+
+	di, err := os.Stat(s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if di.Mode().Perm()&0o077 != 0 {
+		t.Errorf("session dir mode = %o, want no group/other bits", di.Mode().Perm())
+	}
+	for _, name := range []string{logName, metaName, lockName} {
+		fi, err := os.Stat(filepath.Join(s.Dir, name))
+		if err != nil {
+			t.Fatalf("stat %s: %v", name, err)
+		}
+		if fi.Mode().Perm()&0o077 != 0 {
+			t.Errorf("%s mode = %o, want no group/other bits", name, fi.Mode().Perm())
+		}
+	}
+}
+
 func TestApplyMigrations(t *testing.T) {
 	dir := t.TempDir()
 	var ran []int
