@@ -138,12 +138,12 @@ PLAN-1	todo
 PLAN-2	todo	
 PLAN-3	todo	
 PLAN-4	todo	
-POL-1	todo	
+POL-1	done	internal/policy Policy.Evaluate deny-wins + Merge repo-narrows-user; Mode.Permit §12.2 matrix; TestPolicyDenyWins, TestMergeRepoNarrows, TestModePermit
 POL-2	todo	
-POL-3	todo	
-POL-4	todo	
+POL-3	done	internal/policy Review.Decide computes allow/ask/deny from reversibility+blast_radius+needs_inspection; FailClosed=Ask; TestReviewDecide
+POL-4	done	internal/policy IsDestructive deterministic classifier (rm -rf, force-push, hard reset, DROP, kill, dd, guardrail edits) + IsReadOnly; TestIsDestructive, TestIsReadOnly
 POL-5	todo	
-POL-6	todo	
+POL-6	done	internal/policy Scope once/session/policy, DefaultScope=once (POL-6)
 PROMPT-1	todo	
 PROMPT-2	todo	
 PROMPT-3	todo	
