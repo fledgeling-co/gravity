@@ -459,10 +459,10 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
  "updated": "2026-11-23T00:00:00+11:00",
  "verdict": {
   "token": "done",
-  "number": "211 of 211",
-  "unit": "requirements built",
-  "headline": "All requirements built and tested; the macOS release is signed, notarized and stapled.",
-  "run_label": "PRD implementation + signing",
+  "number": "runs end-to-end",
+  "unit": "gty performs a coding task",
+  "headline": "The runtime is built: gty runs a task end-to-end (transport, tools, loop, headless and live TUI), verified against a fake model.",
+  "run_label": "runtime build (panel-decided)",
   "head_sha": "HEAD"
  },
  "gates": [
@@ -521,6 +521,14 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "counts": "1/1",
    "state": "done",
    "kind": "security"
+  },
+  {
+   "name": "Agent runs a task end-to-end (fake model)",
+   "command": "go test ./internal/runtime",
+   "exit_code": 0,
+   "counts": "20/20",
+   "state": "done",
+   "kind": "tests"
   }
  ],
  "coverage": [
@@ -528,20 +536,25 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "axis": "Requirements built with code + tests",
    "covered": 211,
    "denominator": 211
+  },
+  {
+   "axis": "Runtime workstreams built (transport, executor, loop, headless, subcommands, TUI)",
+   "covered": 6,
+   "denominator": 6
   }
  ],
  "not_done": [
   {
-   "action": "Run the eval baselines (EVAL-3/4/5)",
-   "reason": "The suites, long-horizon replay and infra-pinning are built; running needs live metered Gemini access.",
-   "what_would_unblock": "The owner's Gemini API/Vertex metered access.",
-   "size": "a day of runs"
+   "action": "One end-to-end run against live Gemini",
+   "reason": "The transport, loop and TUI run end-to-end against a fake model; confirming the real endpoint needs a Gemini api-key account with billing.",
+   "what_would_unblock": "An api-key account's GEMINI_API_KEY, or a subscription login.",
+   "size": "minutes once a key is available"
   },
   {
-   "action": "Run Deep Research / media tools (GAPI-3/4)",
-   "reason": "The Interactions-API client and agent plumbing are built; live calls need an api-key account with billing.",
-   "what_would_unblock": "A billed api-key account.",
-   "size": "minutes once billing is on"
+   "action": "Run the eval baselines (EVAL-3/4/5)",
+   "reason": "The suites and harness are built; running needs live metered Gemini access.",
+   "what_would_unblock": "The owner's Gemini API/Vertex metered access.",
+   "size": "a day of runs"
   }
  ],
  "needs_you": [
