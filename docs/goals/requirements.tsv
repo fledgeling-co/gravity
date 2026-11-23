@@ -2,7 +2,7 @@ id	status	evidence
 AGENT-1	done	internal/agents Runner.Spawn (goroutine subagents, no process) WIRED into the loop: cmd makeDelegate sets l.Delegate, the delegate tool runs a subagent loop over the same transport with a bounded budget; TestMakeDelegate, TestRunnerSpawn
 AGENT-2	done	internal/agents ToolSubset per kind enforced by the subagent Executor.AllowedTools (a read-only explore/review subagent is refused a write tool); TestExecutorAllowedTools, TestToolSubsets
 AGENT-3	done	internal/agents MaxDepth=1, MaxConcurrency=3, Limits token/wall; TestCaps
-AGENT-4	done	internal/agents/worktree.go Worktree add/Diff/Apply/Remove: worker writes only in its git worktree, parent applies/rejects the diff; TestWorktreeDiffApply
+AGENT-4	done	internal/agents Worktree WIRED: a worker subagent runs in a real git worktree (NewWorktree) and returns a <worker_diff> for the parent to review, never writing the parent tree; cmd makeDelegate, TestDelegateWorkerRequiresWritableParent
 AGENT-5	done	internal/prompt Delegation section: when to delegate (independent/sizeable/read-heavy) and not (few calls / self-check); TestDelegationGuidance
 AUTH-1	done	internal/model/backend.go: BackendSubscription → CloudCodeHost/daily-, StreamGenerateContentURL has ?alt=sse; TestEndpointURLs + TestEnvelope
 AUTH-10	done	internal/model NewEnvelope + transport UnwrapResponse; internal/runtime BuildSubscriptionTransport wraps the Cloud Code envelope + unwraps {"response":…}; TestBuildSubscriptionTransportEnvelope, TestDecodeSSEUnwrapResponse

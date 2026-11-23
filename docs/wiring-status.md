@@ -125,3 +125,39 @@ Antigravity CLI. An honest User-Agent gets `UNSUPPORTED_CLIENT` [P1].
   does not stop a run being served. It is a visible difference from agy if
   Google inspects request bodies. Whether to match agy's prompt is the owner's
   call.
+
+
+## Wired into the loop 2026-11-24 (panel audit follow-up)
+
+The decision panel's independent audit found these component-built but with zero
+non-test callers; each is now wired into the running loop and tested:
+
+- CTX-3/4/5 — observation masking + working-view compaction run each turn
+  (runtime/compaction.go): old tool results become placeholders, and an
+  over-budget view is replaced from the middle with a structured snapshot, first
+  turn and recent 30% kept verbatim.
+- LOOP-3 — the no-tool-call branch consults DeterministicNextSpeaker: a question
+  yields to the user, else the model is nudged to continue up to
+  MaxAutoContinuations while unverified.
+- LOOP-5b — RepeatedChunk joins IdenticalCalls in the stall detector.
+- LOOP-7 — the turn-0 environment snapshot is placed in the first turn.
+- AGENT-1/2/4 — delegate spawns a subagent (goroutine) with its kind's tool
+  subset enforced by the executor, the parent's hooks and a mode never looser
+  than the parent's; a worker runs in a real git worktree and returns a diff for
+  review. Opt-in (agents.enabled, off by default).
+
+### Still component-only or owner-gated (honest remaining)
+
+- **EXT-2** — lazy-start + cached manifests (panel decision B, 2026-11-24) is
+  DECIDED but not yet built: stdio servers are still dialed at loop assembly.
+  This is the headline remaining build.
+- **EXT-4** — mid-session MCP tool changes (the Session declared/deferred pool)
+  have no in-loop path.
+- **EDIT-8** (should) — LSP diagnostics are not run after an edit.
+- **TUI-13** (must) — `--screen-reader` does not switch to the linear renderer.
+- **GAPI-1/2** — media/research tools are not registered as in-loop agent tools;
+  execution is billing-gated regardless.
+- **VER-2/3** — the `--review`/`--attempts` verify loop is not driven in the
+  binary; it needs an out-of-family model to grade.
+- **PERF-1..6** — budgets are asserted by constants/tests, not measured against a
+  running process.
