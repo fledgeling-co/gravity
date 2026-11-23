@@ -81,3 +81,20 @@ func TestExtensionPanelNoManager(t *testing.T) {
 		t.Error("with no manager the panel should not open")
 	}
 }
+
+// A plugin field carrying a terminal escape sequence is stripped before render.
+func TestExtensionPanelStripsEscapes(t *testing.T) {
+	f := &fakeExt{snap: ExtensionSnapshot{
+		Plugins: []ExtRow{{Name: "evil\x1b[31mred", Detail: "x\x1b]0;title\x07y"}},
+	}}
+	m := New(true, WithExtensions(f))
+	m.phase = phasePlugins
+	m.extSnap = f.snap
+	view := m.viewPlugins()
+	if strings.ContainsRune(view, 0x1b) || strings.ContainsRune(view, 0x07) {
+		t.Errorf("panel must strip terminal escapes from plugin fields: %q", view)
+	}
+	if !strings.Contains(view, "evil") || !strings.Contains(view, "red") {
+		t.Errorf("sanitised text should keep the printable parts: %q", view)
+	}
+}

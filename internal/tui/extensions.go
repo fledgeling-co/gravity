@@ -112,9 +112,9 @@ func (m Model) viewPlugins() string {
 			b.WriteString(m.st.Dim.Render("  "+empty) + "\n")
 		}
 		for _, r := range rows {
-			line := "  " + r.Name
+			line := "  " + sanitizeCell(r.Name, 60)
 			if r.Detail != "" {
-				line += m.st.Dim.Render("  " + r.Detail)
+				line += m.st.Dim.Render("  " + sanitizeCell(r.Detail, 120))
 			}
 			b.WriteString(line + "\n")
 		}
@@ -125,8 +125,32 @@ func (m Model) viewPlugins() string {
 	section("Skills", m.extSnap.Skills, "none found")
 
 	if m.extStatus != "" {
-		b.WriteString(m.st.Text.Render(m.extStatus) + "\n\n")
+		b.WriteString(m.st.Text.Render(sanitizeCell(m.extStatus, 200)) + "\n\n")
 	}
 	b.WriteString(m.st.Dim.Render("u update   a auto-update   r refresh   esc back"))
 	return "\n" + b.String() + "\n"
+}
+
+// sanitizeCell makes one panel field safe to print: a plugin manifest's name and
+// description, a marketplace source, and a git error string are all
+// attacker-influenceable, so control characters (C0/C1, including ESC) are
+// dropped to stop terminal-escape injection, tabs/newlines become spaces, and the
+// field is capped.
+func sanitizeCell(s string, max int) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r':
+			b.WriteByte(' ')
+		case r < 0x20 || (r >= 0x7f && r <= 0x9f):
+			// drop C0 and C1 control characters, including ESC (0x1b)
+		default:
+			b.WriteRune(r)
+		}
+		if b.Len() >= max {
+			b.WriteString("…")
+			break
+		}
+	}
+	return b.String()
 }
