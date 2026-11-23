@@ -42,13 +42,13 @@ COPY-3	todo
 COPY-4	todo	
 CTX-1	todo	
 CTX-2	todo	
-CTX-3	todo	
+CTX-3	done	internal/ctx MaskBatch: mask oldest 10 past recent-10+20 threshold; reasoning/actions never masked; TestMaskBatch, TestMaskNeverTouchesReasoningOrActions
 CTX-4	todo	
 CTX-5	todo	
 CTX-6	todo	
 CTX-7	todo	
 CTX-8	todo	
-CTX-9	todo	
+CTX-9	done	internal/ctx WrapPasted: pasted text in <pasted_content id> with random id; TestWrapPasted
 EDIT-1	done	internal/edit Engine.Apply refuses a file not read this session (EDIT_READ_BEFORE_WRITE); TestReadBeforeWrite
 EDIT-10	todo	
 EDIT-2	done	internal/edit stale-read via content hash → EDIT_STALE_READ; TestStaleRead
@@ -144,13 +144,13 @@ POL-3	done	internal/policy Review.Decide computes allow/ask/deny from reversibil
 POL-4	done	internal/policy IsDestructive deterministic classifier (rm -rf, force-push, hard reset, DROP, kill, dd, guardrail edits) + IsReadOnly; TestIsDestructive, TestIsReadOnly
 POL-5	todo	
 POL-6	done	internal/policy Scope once/session/policy, DefaultScope=once (POL-6)
-PROMPT-1	todo	
-PROMPT-2	todo	
-PROMPT-3	todo	
-PROMPT-4	todo	
-PROMPT-5	todo	
-PROMPT-6	todo	
-PROMPT-7	todo	
+PROMPT-1	done	internal/prompt Sections: 10 ordered sections per §6 table; TestSectionsOrder
+PROMPT-2	done	internal/prompt EstimateTokens(Assemble) under SystemBudgetTokens=3000; TestSizeBudget
+PROMPT-3	done	internal/prompt Assemble byte-identical across turns; per-session facts excluded; TestStableAndMode
+PROMPT-4	done	internal/prompt Lint forbids reasoning-in-reply ('think step by step'); TestLintCleanPrompt, TestLintCatches
+PROMPT-5	done	internal/prompt Lint forbids Google-authorship claims; TestLintCleanPrompt, TestLintCatches
+PROMPT-6	done	internal/prompt Hash sha256 recorded per run; versioned section bodies; TestStableAndMode
+PROMPT-7	done	internal/tools update_topic registered (always-gated progress-update tool); §6 section 3 names its cadence
 SBX-1	todo	
 SBX-2	done	internal/sandbox WriteDenied: .git/hooks, .git/config, .gravity/, policy.yaml always denied for write; TestWriteDenied
 SBX-3	done	internal/sandbox ReadDenied: ~/.ssh, ~/.aws, ~/.config/gcloud, keychains, shell history always denied for read; TestReadDenied
