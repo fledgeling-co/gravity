@@ -20,3 +20,5 @@ Reasons are `UPPER_SNAKE_CASE`, at most 63 characters, matching
 | `SUBSCRIPTION_AUTH_EXPIRED` | `UNAUTHENTICATED` | the subscription sign-in has expired and could not be refreshed | run `gty auth login` to sign in again, or switch to a metered key with `gty auth switch` |
 | `BUDGET_EXHAUSTED` | `RESOURCE_EXHAUSTED` | the run reached its configured token or dollar budget | raise the budget in config, or start a new run |
 | `SCHEMA_TOO_NEW` | `FAILED_PRECONDITION` | a stored artifact was written by a newer schema than this build understands | upgrade `gty` to a build that supports the artifact's schema version |
+| `UNKNOWN_CONFIG_KEY` | `INVALID_ARGUMENT` | a config key is not in the schema | check the key name; `gty config list` shows every known key |
+| `SECRET_IN_CONFIG` | `INVALID_ARGUMENT` | a config value looks like a secret, which must not be stored in config | store it with `gty auth` instead of `gty config set`; config references a keyring entry, not the value |

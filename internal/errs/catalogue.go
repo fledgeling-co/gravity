@@ -18,6 +18,8 @@ const (
 	ReasonSubscriptionAuthExpired Reason = "SUBSCRIPTION_AUTH_EXPIRED"
 	ReasonBudgetExhausted       Reason = "BUDGET_EXHAUSTED"
 	ReasonSchemaTooNew          Reason = "SCHEMA_TOO_NEW"
+	ReasonUnknownConfigKey      Reason = "UNKNOWN_CONFIG_KEY"
+	ReasonSecretInConfig        Reason = "SECRET_IN_CONFIG"
 )
 
 // entry is one catalogue row.
@@ -72,6 +74,16 @@ var catalogue = map[Reason]entry{
 		Code:    CodeFailedPrecondition,
 		Meaning: "a stored artifact was written by a newer schema than this build understands",
 		Fix:     "upgrade gty to a build that supports the artifact's schema version",
+	},
+	ReasonUnknownConfigKey: {
+		Code:    CodeInvalidArgument,
+		Meaning: "a config key is not in the schema",
+		Fix:     "check the key name; gty config list shows every known key",
+	},
+	ReasonSecretInConfig: {
+		Code:    CodeInvalidArgument,
+		Meaning: "a config value looks like a secret, which must not be stored in config",
+		Fix:     "store it with gty auth instead of gty config set; config references a keyring entry, not the value",
 	},
 }
 

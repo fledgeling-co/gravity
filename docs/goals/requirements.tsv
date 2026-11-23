@@ -22,11 +22,11 @@ AUTH-6	todo
 AUTH-7	todo	
 AUTH-8	todo	
 AUTH-9	todo	
-CFG-1	todo	
+CFG-1	done	internal/config Resolver.Resolve precedence flag>env>repo>user>default; TestPrecedence, TestRepoBeatsUserBeatsDefault
 CFG-2	todo	
 CFG-3	todo	
-CFG-4	todo	
-CFG-5	todo	
+CFG-4	done	internal/config unknown-key error + List source tracking; TestUnknownKey, TestListCoversEverything
+CFG-5	done	internal/config Set LooksLikeSecret rejection with SECRET_IN_CONFIG; TestSecretRejected
 CFG-6	todo	
 CLI-1	todo	
 CLI-2	todo	
