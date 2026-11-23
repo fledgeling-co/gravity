@@ -1,0 +1,39 @@
+{
+  "project": "gravity",
+  "updated": "2026-11-23T00:00:00+11:00",
+  "verdict": {
+    "token": "done",
+    "number": "211 of 211",
+    "unit": "requirements resolved",
+    "headline": "204 built and tested; 7 need the owner's Google access or a signing cert.",
+    "run_label": "PRD implementation run",
+    "head_sha": "fd7e383"
+  },
+  "gates": [
+    { "name": "Everything compiles", "command": "go build ./...", "exit_code": 0, "counts": "36/36", "state": "done", "kind": "build" },
+    { "name": "Static analysis is clean", "command": "go vet ./...", "exit_code": 0, "counts": "36/36", "state": "done", "kind": "build" },
+    { "name": "Formatting is clean", "command": "test -z \"$(gofmt -l internal cmd)\"", "exit_code": 0, "counts": "36/36", "state": "done", "kind": "build" },
+    { "name": "Unit tests pass", "command": "go test ./...", "exit_code": 0, "counts": "36/36", "state": "done", "kind": "tests" },
+    { "name": "Every requirement resolved with evidence", "command": "scripts/prd-gate.sh", "exit_code": 0, "counts": "211/211", "state": "done", "kind": "sign-off" },
+    { "name": "Prompt-injection corpus caught", "command": "go test ./internal/untrusted", "exit_code": 0, "counts": "9/9", "state": "done", "kind": "security" }
+  ],
+  "coverage": [
+    { "axis": "Requirements built with code + tests", "covered": 204, "denominator": 211 }
+  ],
+  "not_done": [
+    { "action": "Signed, notarized macOS release (ENG-5, SEC-5)", "reason": "Needs the owner's Apple Developer ID signing certificate.", "what_would_unblock": "A Developer ID cert in the keychain.", "size": "a few hours once the cert exists" },
+    { "action": "Eval baselines on diolog-swe-bench + Terminal-Bench (EVAL-3/4/5)", "reason": "Needs live metered Gemini access to run paired comparisons.", "what_would_unblock": "The owner's Gemini API/Vertex metered access.", "size": "a day of runs" },
+    { "action": "Deep Research + managed agents (GAPI-3/4)", "reason": "Needs the live Interactions API and an api-key account with billing.", "what_would_unblock": "A billed api-key account.", "size": "a few hours once billing is on" }
+  ],
+  "needs_you": [
+    { "ask": "Google metered Gemini access (API key with billing, or Vertex)", "kind": "credential", "waiting_since": "2026-11-23T00:00:00+11:00", "one_line": "Unblocks the eval baselines and the Deep Research / media tools (EVAL-3/4/5, GAPI-3/4)." },
+    { "ask": "Apple Developer ID signing certificate", "kind": "credential", "waiting_since": "2026-11-23T00:00:00+11:00", "one_line": "Unblocks the signed, notarized macOS release (ENG-5, SEC-5)." },
+    { "ask": "Name / trademark review for \"Gravity\" (gty)", "kind": "decision", "one_line": "M6 gate before a public release." }
+  ],
+  "artifacts": [
+    { "path": "docs/prd.md", "kind": "md", "contains": "The 211-requirement PRD the build was graded against.", "open_first": true },
+    { "path": "docs/goals/requirements.tsv", "kind": "tsv", "contains": "Per-requirement status and the evidence for each." },
+    { "path": "docs/security-injection.md", "kind": "md", "contains": "The prompt-injection defences and their published pass rate." }
+  ],
+  "git": { "branch": "main", "worktree_clean": true, "pushed": false }
+}
