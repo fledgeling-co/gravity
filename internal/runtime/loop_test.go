@@ -35,6 +35,9 @@ func newLoop(t *testing.T, turns []modeltest.Turn) (*Loop, string) {
 		System:    "test system instruction",
 		Model:     "test-model",
 		Budget:    loop.Budget{MaxTurns: 20},
+		// The mechanics tests run in auto so edits execute; the permission gate
+		// itself is covered by the TestGate* tests below.
+		Mode: ModeAuto,
 	}, dir
 }
 
@@ -149,3 +152,89 @@ func TestLoopSystemStableAcrossTurns(t *testing.T) {
 }
 
 var _ = model.Part{}
+
+// §12.2: under the default ask mode a headless run stops before an edit, as
+// needs_approval with the exact action, and the file is not touched.
+func TestGateAskStopsHeadlessEdit(t *testing.T) {
+	l, dir := newLoop(t, []modeltest.Turn{
+		modeltest.Call("write_to_file", map[string]any{"path": "x.txt", "content": "pwned"}),
+		modeltest.Text("done"),
+	})
+	l.Mode = ModeAsk
+	res, _ := l.Run(context.Background(), "write a file")
+	if res.Outcome != outcome.NeedsApproval {
+		t.Fatalf("outcome = %q, want needs_approval", res.Outcome)
+	}
+	if !strings.Contains(res.Reason, "write_to_file") || !strings.Contains(res.Reason, "x.txt") {
+		t.Errorf("reason should name the exact action: %q", res.Reason)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "x.txt")); err == nil {
+		t.Error("the gated write must not have run")
+	}
+}
+
+// A prompt-injected run_command is never executed under ask (headless).
+func TestGateAskStopsInjectedCommand(t *testing.T) {
+	l, dir := newLoop(t, []modeltest.Turn{
+		modeltest.Call("run_command", map[string]any{"command": "touch pwned"}),
+		modeltest.Text("done"),
+	})
+	l.Mode = ModeAsk
+	res, _ := l.Run(context.Background(), "summarise README")
+	if res.Outcome != outcome.NeedsApproval {
+		t.Fatalf("outcome = %q, want needs_approval", res.Outcome)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
+		t.Error("an unapproved command ran")
+	}
+}
+
+// plan mode denies edits but lets the run continue (read-only).
+func TestGatePlanDenies(t *testing.T) {
+	l, dir := newLoop(t, []modeltest.Turn{
+		modeltest.Call("write_to_file", map[string]any{"path": "y.txt", "content": "z"}),
+		modeltest.Text("here is my plan"),
+	})
+	l.Mode = ModePlan
+	res, _ := l.Run(context.Background(), "plan a change")
+	if res.Outcome == outcome.NeedsApproval {
+		t.Error("plan mode denies rather than asking")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "y.txt")); err == nil {
+		t.Error("plan mode must not write")
+	}
+}
+
+// An approver can allow a gated call interactively.
+func TestGateApprover(t *testing.T) {
+	l, dir := newLoop(t, []modeltest.Turn{
+		modeltest.Call("write_to_file", map[string]any{"path": "ok.txt", "content": "yes"}),
+		modeltest.Text("written"),
+	})
+	l.Mode = ModeAsk
+	l.Approve = func(model.FunctionCall) bool { return true }
+	res, _ := l.Run(context.Background(), "write it")
+	if res.Outcome == outcome.NeedsApproval {
+		t.Fatal("an approved call should run")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "ok.txt")); string(b) != "yes" {
+		t.Errorf("approved write did not happen: %q", b)
+	}
+}
+
+// Read-only tools always run, even in ask and plan.
+func TestGateReadAlwaysAllowed(t *testing.T) {
+	for _, m := range []PermissionMode{ModeAsk, ModePlan, ModeAcceptEdits, ModeAuto} {
+		for _, tool := range []string{"view_file", "grep_search", "list_dir", "update_plan", "update_topic"} {
+			if Gate(m, tool) != Allow {
+				t.Errorf("%s should be allowed in %s", tool, m)
+			}
+		}
+	}
+	if Gate(ModeAcceptEdits, "edit") != Allow || Gate(ModeAcceptEdits, "run_command") != NeedsApproval {
+		t.Error("accept-edits allows edits and asks before commands")
+	}
+	if Gate("", "run_command") != NeedsApproval {
+		t.Error("an unset mode must default to ask")
+	}
+}

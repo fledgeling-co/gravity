@@ -40,6 +40,7 @@ func run(args []string) int {
 	noSplash := false
 	promptText := ""
 	format := "text"
+	permission := "ask" // the safe default (config permission.mode, §12.2)
 	var rest []string
 
 	for i := 0; i < len(args); i++ {
@@ -64,6 +65,8 @@ func run(args []string) int {
 			promptText = a[len("--prompt="):]
 		case strings.HasPrefix(a, "--output-format="):
 			format = a[len("--output-format="):]
+		case strings.HasPrefix(a, "--permission="):
+			permission = a[len("--permission="):]
 		default:
 			rest = append(rest, a)
 		}
@@ -76,7 +79,7 @@ func run(args []string) int {
 
 	// Headless run (CLI-4): -p drives a task with no TUI.
 	if promptText != "" {
-		return runHeadless(promptText, format)
+		return runHeadless(promptText, format, permission)
 	}
 
 	// Subcommand dispatch (CLI-4): a known group routes to its package.
@@ -137,7 +140,12 @@ func tuiOptions() []tui.Option {
 // runHeadless assembles the loop and runs one prompt, returning the CLI-5 exit
 // code. It uses the api-key backend from GEMINI_API_KEY (the simplest real path);
 // without a key it reports that auth is needed rather than failing opaquely.
-func runHeadless(promptText, format string) int {
+func runHeadless(promptText, format, permission string) int {
+	mode := runtime.PermissionMode(permission)
+	if !runtime.ValidMode(mode) {
+		fmt.Fprintf(os.Stderr, "gty: unknown --permission %q (use auto, accept-edits, ask or plan)\n", permission)
+		return outcome.ExitUsage
+	}
 	f := runtime.OutputFormat(format)
 	if !runtime.ValidFormat(f) {
 		fmt.Fprintf(os.Stderr, "gty: unknown --output-format %q (use text, json or stream-json)\n", format)
@@ -167,6 +175,7 @@ func runHeadless(promptText, format string) int {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitError
 	}
+	l.Mode = mode // gate every tool call (§12.2); headless has no approver
 	return runtime.RunHeadless(context.Background(), l, promptText, f, os.Stdout)
 }
 
@@ -204,6 +213,8 @@ usage:
   gty                         start the terminal UI
   gty -p "<prompt>"           run one task headless
       --output-format=text|json|stream-json
+      --permission=ask|accept-edits|auto|plan   (default ask: edits and
+                                  commands stop the run for approval)
   gty --no-splash             start without the launch animation
   gty splash [--frame N]      play or print the launch animation (demo)
   gty version                 print the version

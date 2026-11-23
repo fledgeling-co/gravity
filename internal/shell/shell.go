@@ -35,6 +35,9 @@ type Options struct {
 	Dir     string        // working directory
 	Env     []string      // extra KEY=VALUE pairs, added after the allowlist
 	Timeout time.Duration // 0 → DefaultTimeout
+	// Wrap, when set, rewrites the argv before it runs — the sandbox wrapper
+	// (SBX-1) prefixes sandbox-exec or bwrap. nil runs the command unwrapped.
+	Wrap func(argv []string) []string
 }
 
 // Result is the outcome of a foreground run.
@@ -76,7 +79,11 @@ func (r *Runner) Run(ctx context.Context, command string, opts Options) Result {
 	cctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(cctx, "sh", "-c", command)
+	argv := []string{"sh", "-c", command}
+	if opts.Wrap != nil {
+		argv = opts.Wrap(argv)
+	}
+	cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
 	cmd.Dir = opts.Dir
 	cmd.Env = r.filterEnv(opts.Env)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

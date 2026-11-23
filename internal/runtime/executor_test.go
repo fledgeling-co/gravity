@@ -139,3 +139,16 @@ func TestCoreToolNamesExcludesDelegate(t *testing.T) {
 		t.Errorf("expected the core tool set, got %d", len(names))
 	}
 }
+
+// §9.3: run_command's cwd cannot escape the workspace.
+func TestRunCommandCwdEscape(t *testing.T) {
+	e, _ := newExec(t)
+	r := e.Execute(context.Background(), call("run_command", map[string]any{"command": "pwd", "cwd": "../../.."}))
+	if !r.IsError || !strings.Contains(r.Output, "outside the workspace") {
+		t.Errorf("a cwd outside the workspace should be refused: %+v", r)
+	}
+	r = e.Execute(context.Background(), call("run_command", map[string]any{"command": "pwd"}))
+	if r.IsError || !strings.Contains(r.Output, e.WS.Root) && !strings.Contains(r.Output, filepath.Base(e.WS.Root)) {
+		t.Errorf("default cwd should be the workspace root: %+v", r)
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/lprhodes/gravity/internal/edit"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/plan"
+	"github.com/lprhodes/gravity/internal/sandbox"
 	"github.com/lprhodes/gravity/internal/shell"
 	"github.com/lprhodes/gravity/internal/tools"
 	"github.com/lprhodes/gravity/internal/workspace"
@@ -45,6 +46,11 @@ type Executor struct {
 	Ignore *workspace.Ignorer
 	// OnTopic receives update_topic calls (PROMPT-7); nil ignores them.
 	OnTopic func(title, summary string)
+	// Sandbox is the OS sandbox every command runs under (SBX-1); the zero value
+	// (StateNone) runs unwrapped, which only an explicit --no-sandbox should pick.
+	Sandbox sandbox.State
+	// Home is the user's home, for the sandbox's credential read-deny rules (SBX-3).
+	Home string
 }
 
 // outputCap bounds a tool result's text (TOOL-4); CapOutput shapes the overflow.
@@ -358,7 +364,27 @@ func (e *Executor) runCommand(ctx context.Context, args map[string]any) ToolResu
 	if command == "" {
 		return errResult("run_command needs a command")
 	}
-	opts := shell.Options{Dir: argString(args, "cwd")}
+	// cwd must stay inside the workspace (§9.3): resolve it like any path, and
+	// default to the workspace root rather than the process's own cwd.
+	dir := e.WS.Root
+	if c := argString(args, "cwd"); c != "" {
+		resolved, err := e.WS.Resolve(c)
+		if err != nil {
+			return errResult("cwd %q is outside the workspace: %v", c, err)
+		}
+		dir = resolved
+	}
+	opts := shell.Options{Dir: dir}
+	if e.Sandbox == sandbox.StateBwrap || e.Sandbox == sandbox.StatePartial {
+		state, root, home := e.Sandbox, e.WS.Root, e.Home
+		opts.Wrap = func(argv []string) []string {
+			wrapped, _, err := sandbox.WrapCommand(state, root, home, sandbox.NetworkPolicy{}, argv)
+			if err != nil {
+				return argv
+			}
+			return wrapped
+		}
+	}
 	if argBool(args, "background") {
 		ready := shell.ReadySpec{}
 		if port := argInt(args, "ready_port"); port > 0 {

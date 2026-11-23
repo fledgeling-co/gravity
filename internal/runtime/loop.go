@@ -3,6 +3,8 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/lprhodes/gravity/internal/edit"
@@ -10,6 +12,7 @@ import (
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/plan"
+	"github.com/lprhodes/gravity/internal/sandbox"
 	"github.com/lprhodes/gravity/internal/session"
 	"github.com/lprhodes/gravity/internal/shell"
 	"github.com/lprhodes/gravity/internal/untrusted"
@@ -39,6 +42,12 @@ type Loop struct {
 	// OnTool receives each tool call's name and whether it succeeded, for the TUI
 	// receipt line; nil discards it.
 	OnTool func(name string, ok bool)
+	// Mode is the permission mode every tool call is gated against (§12.2). Unset
+	// is treated as ask, the safe default.
+	Mode PermissionMode
+	// Approve is asked before a call that needs approval (interactive). nil means no
+	// one can approve (headless): such a call ends the run as needs_approval.
+	Approve func(call model.FunctionCall) bool
 
 	gate  loop.Gate
 	spent loop.Spent
@@ -117,7 +126,12 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 		}
 
 		// Dispatch: read-only calls may run together, writes in order (LOOP-2).
-		responses := l.dispatch(ctx, calls)
+		responses, needs := l.dispatch(ctx, calls)
+		if needs != "" {
+			// A call needed approval and none was available (headless): stop with the
+			// exact action rather than executing it (§7.2, §12.2).
+			return l.end(outcome.NeedsApproval, needs, finalText), nil
+		}
 		contents = append(contents, model.Content{Role: model.RoleUser, Parts: responses})
 
 		if l.Budget.MaxTokens > 0 && l.spent.Tokens >= l.Budget.MaxTokens {
@@ -164,10 +178,23 @@ func (l *Loop) callModel(ctx context.Context, req model.Request) (parts []model.
 // in the order the calls were emitted (LOOP-2: results return together, in
 // order). Read-only calls could run concurrently; this runs them in order, which
 // is a correct subset of the contract, and records each observation.
-func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) []model.Part {
+func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) ([]model.Part, string) {
 	var responses []model.Part
 	for _, c := range calls {
 		l.record(session.EventToolCall, map[string]any{"name": c.Name, "args": c.Args})
+
+		// Permission gate (§12.2): never execute a call the mode does not allow.
+		switch Gate(l.Mode, c.Name) {
+		case Deny:
+			res := ToolResult{Output: c.Name + " is not allowed in " + string(l.effectiveMode()) + " mode", IsError: true}
+			responses = append(responses, l.responsePart(c, res))
+			continue
+		case NeedsApproval:
+			if l.Approve == nil || !l.Approve(c) {
+				return nil, "approval required for " + c.Name + " " + summarizeArgs(c.Args) +
+					" (permission mode " + string(l.effectiveMode()) + ")"
+			}
+		}
 
 		var res ToolResult
 		if c.Name == "delegate" {
@@ -191,7 +218,41 @@ func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) []model
 			Response: map[string]any{"output": wrapped, "is_error": res.IsError},
 		}})
 	}
-	return responses
+	return responses, ""
+}
+
+// responsePart builds a functionResponse part for a result, wrapping the output
+// as untrusted (PROMPT-1). Used for a denied call, which is answered but not run.
+func (l *Loop) responsePart(c model.FunctionCall, res ToolResult) model.Part {
+	wrapped, err := untrusted.Wrap("untrusted_context", res.Output)
+	if err != nil {
+		wrapped = res.Output
+	}
+	return model.Part{FunctionResponse: &model.FunctionResponse{
+		Name:     c.Name,
+		Response: map[string]any{"output": wrapped, "is_error": res.IsError},
+	}}
+}
+
+func (l *Loop) effectiveMode() PermissionMode {
+	if ValidMode(l.Mode) {
+		return l.Mode
+	}
+	return ModeAsk
+}
+
+// summarizeArgs renders a call's key argument for the needs-approval reason, so
+// a headless caller sees the exact action that was stopped.
+func summarizeArgs(args map[string]any) string {
+	for _, k := range []string{"command", "path"} {
+		if v, ok := args[k].(string); ok && v != "" {
+			if len(v) > 200 {
+				v = v[:200] + "…"
+			}
+			return "(" + k + ": " + v + ")"
+		}
+	}
+	return ""
 }
 
 // noteGate updates the completion gate (LOOP-6): an edit makes the run need a
@@ -253,13 +314,16 @@ func AssembleLoop(root string, transport model.Transport, systemInstruction, mod
 		return nil, err
 	}
 	run := shell.New()
+	home, _ := os.UserHomeDir()
 	exec := &Executor{
-		WS:     ws,
-		Edit:   edit.NewEngine(ws, edit.NewTracker()),
-		Shell:  run,
-		Jobs:   shell.NewJobManager(run),
-		Plan:   &plan.Plan{},
-		Ignore: workspace.NewIgnorer(".git/", "node_modules/", ".gravity/"),
+		WS:      ws,
+		Edit:    edit.NewEngine(ws, edit.NewTracker()),
+		Shell:   run,
+		Jobs:    shell.NewJobManager(run),
+		Plan:    &plan.Plan{},
+		Ignore:  workspace.NewIgnorer(".git/", "node_modules/", ".gravity/"),
+		Sandbox: DetectSandbox(),
+		Home:    home,
 	}
 	return &Loop{
 		Transport: transport,
@@ -281,4 +345,18 @@ func dataBearingParts(parts []model.Part) []model.Part {
 		}
 	}
 	return out
+}
+
+// DetectSandbox picks the OS sandbox commands run under (SBX-1, SBX-5): the full
+// sandbox when bubblewrap (Linux) or sandbox-exec (macOS) is present. With
+// neither it returns StateNone, and the permission gate still decides whether a
+// command runs at all.
+func DetectSandbox() sandbox.State {
+	for _, tool := range []string{"bwrap", "sandbox-exec"} {
+		if _, err := exec.LookPath(tool); err == nil {
+			out, _ := sandbox.Decide(sandbox.Availability{Full: true}, sandbox.Flags{})
+			return out.State
+		}
+	}
+	return sandbox.StateNone
 }

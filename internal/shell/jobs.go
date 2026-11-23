@@ -93,7 +93,11 @@ func (jm *JobManager) Start(command string, opts Options, ready ReadySpec) (stri
 		j.readyRe = re
 	}
 
-	cmd := exec.Command("sh", "-c", command)
+	argv := []string{"sh", "-c", command}
+	if opts.Wrap != nil {
+		argv = opts.Wrap(argv) // sandbox the background command too (SBX-1)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = opts.Dir
 	cmd.Env = jm.envr.filterEnv(opts.Env)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
