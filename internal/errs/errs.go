@@ -154,3 +154,45 @@ func Reasons() []Reason {
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
 }
+
+// aipErrorIn is the incoming error shape: Gemini carries status as a string
+// (e.g. RESOURCE_EXHAUSTED) rather than Code, so Code is accepted loosely.
+type aipErrorIn struct {
+	Error struct {
+		Code    int         `json:"code"`
+		Message string      `json:"message"`
+		Status  string      `json:"status"`
+		Details []aipDetail `json:"details"`
+	} `json:"error"`
+}
+
+// ParseAIP decodes an AIP-193 error body returned by the model backend into an
+// *Error, pulling the reason/domain/metadata from the first ErrorInfo detail
+// when present (ERR-1, AUTH-11). A body that is not an AIP error returns nil, so
+// the caller can fall back to a status-based message.
+func ParseAIP(data []byte) *Error {
+	var in aipErrorIn
+	if err := json.Unmarshal(data, &in); err != nil || in.Error.Message == "" {
+		return nil
+	}
+	reason := Reason("")
+	meta := map[string]string{}
+	for _, d := range in.Error.Details {
+		if d.Reason != "" {
+			reason = d.Reason
+			if d.Metadata != nil {
+				meta = d.Metadata
+			}
+			break
+		}
+	}
+	if reason == "" {
+		// fall back to the HTTP status string so the error still carries a reason
+		if in.Error.Status != "" && ValidReason(Reason(in.Error.Status)) {
+			reason = Reason(in.Error.Status)
+		} else {
+			reason = Reason("MODEL_BACKEND_ERROR")
+		}
+	}
+	return New(reason, in.Error.Message, meta)
+}
