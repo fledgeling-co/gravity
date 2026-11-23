@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // Skills (EXT-7) and slash commands (EXT-8).
@@ -126,24 +127,27 @@ func FormatSkills(skills []Skill) string {
 }
 
 // neutraliseSkillField makes one attacker-influenceable field safe to place in
-// the trusted instruction block: newlines and tabs become spaces (so a field
-// cannot span lines or inject its own list items), angle brackets are dropped (so
-// it cannot forge a <user_request>/<system_note> framing tag), runs of spaces are
-// collapsed, and the result is capped.
+// the trusted instruction block, using an allowlist rather than a blocklist: only
+// printable runes are kept (so Unicode line/paragraph separators U+2028/U+2029,
+// control and format characters in Cc/Cf/Zl/Zp cannot inject a line break or
+// hidden directive), every run of whitespace collapses to a single space (so the
+// field stays one line and cannot inject its own list items), ASCII angle brackets
+// are dropped (so it cannot forge a <user_request>/<system_note> framing tag), and
+// the result is capped.
 func neutraliseSkillField(s string, max int) string {
 	var b strings.Builder
 	lastSpace := false
 	for _, r := range s {
 		switch {
-		case r == '\n' || r == '\t' || r == '\r' || r == ' ':
+		case unicode.IsSpace(r):
 			if !lastSpace {
 				b.WriteByte(' ')
 				lastSpace = true
 			}
 		case r == '<' || r == '>':
 			// drop framing-tag delimiters
-		case r < 0x20:
-			// drop other control characters
+		case !unicode.IsPrint(r):
+			// drop anything not printable (control, format, separator categories)
 		default:
 			b.WriteRune(r)
 			lastSpace = false
