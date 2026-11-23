@@ -8,6 +8,7 @@ func TestRegistryCoversPRD(t *testing.T) {
 		"", "sessions", "models", "auth", "config", "mcp", "tools", "policy",
 		"migrate", "acp", "eval", "usage", "research", "image", "tts", "music",
 		"video", "analyze", "transcribe", "files", "agent", "info", "doctor",
+		"plugin", "marketplace", "skills",
 	}
 	for _, g := range wantGroups {
 		c, ok := LookupCommand(g)

@@ -30,23 +30,29 @@ func mcpConfigPath() string {
 // globalMCPConfigPath is where `gty mcp add/remove` writes (the global config).
 func globalMCPConfigPath() string { return filepath.Join(config.ConfigDir(), "mcp.json") }
 
-// loadMCPForLoop dials the configured MCP servers and returns the dispatch map,
-// the model tool declarations, and a close func. It is best-effort: a server that
-// will not dial is skipped (EXT-1).
-func loadMCPForLoop() (map[string]runtime.MCPRoute, []runtime.MCPDecl, func()) {
-	cfg, err := mcp.LoadConfig(mcpConfigPath())
-	if err != nil || cfg == nil || len(cfg.Servers) == 0 {
-		return nil, nil, func() {}
+// buildEnvironment composes the MCP servers, skills and hooks a run should see
+// from the MCP config and every installed plugin (§15.2). When marketplace
+// auto-update is on, git-backed marketplaces are pulled first so a run uses the
+// current plugin versions. The caller closes the returned environment.
+func buildEnvironment(cwd string) *runtime.Environment {
+	store, _ := openPluginStore()
+	if store != nil && store.AutoUpdate {
+		uctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		_, _ = store.Update(uctx) // best-effort; a failed pull leaves the cached clone in place
+		cancel()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	dispatch, decls, conns := runtime.LoadMCPExported(ctx, cfg, os.Environ())
-	cancel()
-	closer := func() {
-		for _, c := range conns {
-			c.Client.Close()
-		}
+	defer cancel()
+	return runtime.AssembleEnvironment(ctx, cwd, mcpConfigPath(), store, os.Environ())
+}
+
+// allModelDecls is every extra function declaration sent to the model beyond the
+// core tool set: the MCP tools the environment dialed.
+func allModelDecls(env *runtime.Environment) []runtime.MCPDecl {
+	if env == nil {
+		return nil
 	}
-	return dispatch, decls, closer
+	return env.MCPDecls
 }
 
 // cmdMCPManage handles `gty mcp list|status|add|remove` (§15.1).

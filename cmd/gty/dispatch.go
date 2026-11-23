@@ -65,6 +65,12 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 		return true, cmdACP(w)
 	case "eval":
 		return true, cmdEval(inv, w)
+	case "plugin":
+		return true, cmdPlugin(inv, w)
+	case "marketplace":
+		return true, cmdMarketplace(inv, w)
+	case "skills":
+		return true, cmdSkills(inv, w)
 	default:
 		// A known group that is not wired in this build must say WHY (a live
 		// credential or endpoint it needs), never a bare "not available". The
@@ -84,6 +90,7 @@ var implementedGroups = map[string]bool{
 	"": true, "info": true, "doctor": true, "tools": true, "config": true,
 	"policy": true, "sessions": true, "auth": true, "usage": true, "models": true,
 	"mcp": true, "migrate": true, "acp": true, "eval": true,
+	"plugin": true, "marketplace": true, "skills": true,
 }
 
 // deferredGroups are CLI-4 groups whose only path needs a live credential or

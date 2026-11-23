@@ -110,8 +110,8 @@ func tuiOptions() []tui.Option {
 	if apiKey == "" {
 		return opts // no runner; the TUI shows the first-run screen
 	}
-	mcpDispatch, mcpDecls, _ := loadMCPForLoop()
-	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, mcpDecls...)
+	mcpEnv := buildEnvironment(cwd)
+	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, allModelDecls(mcpEnv)...)
 	if err != nil {
 		return opts
 	}
@@ -122,7 +122,7 @@ func tuiOptions() []tui.Option {
 			go func() { ch <- tui.EvErr{Err: err}; close(ch) }()
 			return ch
 		}
-		l.Exec.MCP = mcpDispatch
+		mcpEnv.ApplyTo(l)
 		l.OnText = func(s string) { ch <- tui.EvText{Text: s} }
 		l.OnTool = func(name string, ok bool) { ch <- tui.EvTool{Name: name, OK: ok} }
 		go func() {
@@ -167,9 +167,9 @@ func runHeadless(promptText, format, permission string) int {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitError
 	}
-	mcpDispatch, mcpDecls, mcpClose := loadMCPForLoop()
-	defer mcpClose()
-	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, mcpDecls...)
+	mcpEnv := buildEnvironment(cwd)
+	defer mcpEnv.Close()
+	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, allModelDecls(mcpEnv)...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitError
@@ -180,7 +180,7 @@ func runHeadless(promptText, format, permission string) int {
 		return outcome.ExitError
 	}
 	l.Mode = mode // gate every tool call (§12.2); headless has no approver
-	l.Exec.MCP = mcpDispatch
+	mcpEnv.ApplyTo(l)
 	return runtime.RunHeadless(context.Background(), l, promptText, f, os.Stdout)
 }
 

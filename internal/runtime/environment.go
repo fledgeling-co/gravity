@@ -1,0 +1,105 @@
+package runtime
+
+import (
+	"context"
+	"os"
+	"strings"
+
+	"github.com/lprhodes/gravity/internal/ext"
+	"github.com/lprhodes/gravity/internal/mcp"
+	"github.com/lprhodes/gravity/internal/plugins"
+	"github.com/lprhodes/gravity/internal/tools"
+)
+
+// Environment is everything a run draws from the user's configuration, the
+// workspace and installed plugins (§15.2): MCP servers (from the config file and
+// every installed plugin's .mcp.json), skills (the workspace skill dirs plus each
+// plugin's skill dirs), and lifecycle hooks (each plugin's hook file). It is the
+// one place the three extension systems are composed, so the TUI and the headless
+// path wire the same surface. AssembleEnvironment builds it; ApplyTo attaches it
+// to a Loop.
+type Environment struct {
+	MCPDispatch map[string]mcpRoute
+	MCPDecls    []tools.FunctionDeclaration
+	mcpConns    []MCPConn
+	Skills      []ext.Skill
+	SkillsText  string
+	Hooks       *ext.Hooks
+}
+
+// AssembleEnvironment composes the MCP servers, skills and hooks a run should see
+// from the MCP config at mcpCfgPath and every plugin installed in store (§15.2). A
+// nil store contributes no plugins; a server, skill dir or hook file that is
+// missing or will not dial is skipped, so one broken plugin does not sink a run.
+func AssembleEnvironment(cctx context.Context, cwd, mcpCfgPath string, store *plugins.Store, baseEnv []string) *Environment {
+	env := &Environment{Hooks: ext.NewHooks()}
+	home, _ := os.UserHomeDir()
+
+	var contribs []plugins.Contribution
+	if store != nil {
+		contribs = store.Contributions()
+	}
+
+	// MCP: the config file's servers, plus every plugin's .mcp.json servers.
+	cfg, err := mcp.LoadConfig(mcpCfgPath)
+	if err != nil || cfg == nil {
+		cfg = &mcp.Config{}
+	}
+	for _, c := range contribs {
+		if c.MCPFile == "" {
+			continue
+		}
+		if pc, err := mcp.LoadConfig(c.MCPFile); err == nil {
+			for _, s := range pc.Servers {
+				_ = cfg.AddServer(s) // AddServer replaces on name collision
+			}
+		}
+	}
+	env.MCPDispatch, env.MCPDecls, env.mcpConns = LoadMCP(cctx, cfg, baseEnv)
+
+	// Skills: the workspace skill dirs, then each plugin's skill dirs. DiscoverSkills
+	// keeps the first of a duplicated name, so a workspace skill wins over a plugin's.
+	skillDirs := ext.SkillDirs(cwd, home)
+	for _, c := range contribs {
+		skillDirs = append(skillDirs, c.SkillDirs...)
+	}
+	env.Skills = ext.DiscoverSkills(skillDirs)
+	env.SkillsText = ext.FormatSkills(env.Skills)
+
+	// Hooks: each plugin's hook file, registered into one set.
+	for _, c := range contribs {
+		if c.HooksFile != "" {
+			_ = ext.LoadHooksInto(env.Hooks, c.HooksFile)
+		}
+	}
+	return env
+}
+
+// ApplyTo wires the environment onto a loop: the MCP dispatch map onto the
+// executor, the hooks onto the loop, and the skills section appended to the loop's
+// first-turn instructions (after any GEMINI.md/CLAUDE.md/AGENTS.md content).
+func (e *Environment) ApplyTo(l *Loop) {
+	if l == nil {
+		return
+	}
+	if len(e.MCPDispatch) > 0 {
+		l.Exec.MCP = e.MCPDispatch
+	}
+	if e.Hooks != nil && e.Hooks.Any() {
+		l.Hooks = e.Hooks
+	}
+	if e.SkillsText != "" {
+		if strings.TrimSpace(l.Instructions) == "" {
+			l.Instructions = e.SkillsText
+		} else {
+			l.Instructions = l.Instructions + "\n\n" + e.SkillsText
+		}
+	}
+}
+
+// Close releases every MCP connection the environment opened.
+func (e *Environment) Close() {
+	for _, c := range e.mcpConns {
+		c.Client.Close()
+	}
+}
