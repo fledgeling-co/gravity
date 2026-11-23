@@ -1,0 +1,130 @@
+{
+  "lang": "en-AU",
+  "title": "Does \"the Gravity PRD is 100% implemented\" require building the runtime, and how far this pass?",
+  "kicker": "gravity · decision · 24 November 2026",
+  "status": "decided_split",
+  "decision": {
+    "option": "N",
+    "summary": "Build the runtime: headless core first, gated on an end-to-end fake-model run, then wire the live-loop TUI and test it with teatest. \"100%\" is claimed only after both. The tested-component library is not the finished product.",
+    "confidence": "high",
+    "tally": "3 of 4 valid lanes (one lane usage-limited)"
+  },
+  "why": "The PRD defines Gravity as \"a terminal UI and a headless runtime in one Go binary\" and §3 excludes shipping as a library, so a component library cannot be 100% implemented (docs/prd.md:5, :41, :56). Every lane that answered rejected stopping at components. The runtime is buildable and verifiable without live Gemini: ENG-3 mandates integration tests against a recorded-response fake model and golden TUI tests via teatest (docs/prd.md:639), and the codebase already uses that fake-server pattern (internal/edit/lsp_test.go). So only one genuine live-Gemini run and the M6 trademark review stay owner-gated; the live-loop TUI does not.",
+  "next": [
+    {
+      "action": "Build the headless core: an injectable HTTP+SSE model transport (real client + fake), a tool executor for all 14 core tools, a loop driver, gty -p with the three output formats and CLI-5 exit codes, and dispatch for the 23 CLI groups; gate it on an end-to-end fake-model run that edits a temp workspace and exits with the right code.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Wire the Bubble Tea TUI to the same event stream (streaming text, receipts, status line, inline approvals, slash commands, Esc interrupt) and test it with a scripted fake model (teatest); fix the hardcoded ~/dev/acme-api placeholder (firstrun.go:25) and the keystroke handling (app.go:76-85).",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Re-grade any ledger row whose evidence is a bare constant, registry or renderer to component-only until an end-to-end test cites it.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Run one live-Gemini end-to-end task to confirm the transport against the real endpoint — owner-gated on Google metered access.",
+      "needs_confirmation": true
+    }
+  ],
+  "options": [
+    {
+      "id": "N",
+      "label": "Headless core first, then live-loop TUI, in one pass (fable's synthesis)",
+      "outcome": "chosen",
+      "votes": [
+        "Argon",
+        "Carbon",
+        "Fable"
+      ],
+      "reason": "Builds the full runnable product this pass with the PRD's headless-before-TUI sequencing; both halves are fake-testable, so nothing waits on live access except the final run."
+    },
+    {
+      "id": "A",
+      "label": "Headless core only; defer the live-loop TUI to a later pass",
+      "outcome": "dismissed",
+      "votes": [
+        "Wonder"
+      ],
+      "reason": "Matches the M1 milestone boundary, but ENG-3 makes the TUI fake-testable now, so deferring it repeats the component-level 211/211 gap one layer up."
+    },
+    {
+      "id": "B",
+      "label": "Headless core and live-loop TUI, built together",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Same end state as N, which the panel chose; N adds the PRD's headless-before-TUI sequencing. Argon and Carbon's B votes are counted for N's build-the-full-runtime scope."
+    },
+    {
+      "id": "C",
+      "label": "Stop at components; call the library done",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Contradicts the PRD's product definition; unanimously rejected."
+    },
+    {
+      "id": "D",
+      "label": "Thin vertical slice (one turn, not full breadth)",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Leaves most tools, subcommands and output formats as registry entries, so the ledger stays wrong."
+    }
+  ],
+  "models": [
+    {
+      "name": "Fable",
+      "model": "claude-fable-5-2",
+      "verdict": "chose",
+      "option": "N",
+      "position": "A component library is not the specified product; build headless then TUI, both against fakes, and re-grade constant-backed ledger rows."
+    },
+    {
+      "name": "Argon",
+      "model": "gemini-4-argon-medium",
+      "verdict": "chose",
+      "option": "B",
+      "position": "The TUI is not owner-gated; teatest and a recorded-response fake model drive it deterministically, so build the full runtime now."
+    },
+    {
+      "name": "Carbon",
+      "model": "gemini-4-carbon-medium",
+      "verdict": "chose",
+      "option": "B",
+      "position": "Stopping at A leaves gty dropping every keystroke but q and rendering a hardcoded placeholder; the goal file forbids blocked status for buildable code."
+    },
+    {
+      "name": "Wonder",
+      "model": "muse-wonder-full-1.0",
+      "verdict": "differed",
+      "option": "A",
+      "position": "The headless runtime is M1 and the TUI is M4, so headless-only matches this pass's acceptance; the TUI is a legitimately separate later milestone."
+    },
+    {
+      "name": "Astra",
+      "model": "gpt-6.2-astra",
+      "verdict": "failed",
+      "option": "",
+      "position": "Lane hit a ChatGPT usage limit (recovers 28 Nov) and cast no vote."
+    }
+  ],
+  "dissent": [
+    "Wonder (A): the PRD puts the TUI at milestone M4, after the M1 headless runtime, so building the TUI this pass does more than the M1 acceptance requires. Adopted in part — N uses the headless-first sequencing but completes the TUI in the same run because ENG-3 makes it fake-verifiable now."
+  ],
+  "evidence": [
+    "docs/prd.md:5 — Gravity is \"a terminal UI and a headless runtime in one Go binary\"",
+    "docs/prd.md:56 — §3 excludes shipping as a library or SDK",
+    "docs/prd.md:639 — ENG-3 requires integration tests against a recorded-response fake model and golden TUI tests via teatest",
+    "docs/prd.md:658 — headless printer, TUI and ACP are three renderers of one event stream; headless before TUI",
+    "internal/loop/loop.go:3 — \"the streaming model call and tool dispatch live in the runtime; this package is the pure logic it consults\"",
+    "internal/model/backend.go:33 — builds the streamGenerateContent URL and envelope but sends nothing",
+    "internal/tools/tools.go:30 — Tool carries a name and gating, no execution handler",
+    "cmd/gty/main.go:2 — the loop, backend and subcommands \"arrive in later milestones\"",
+    "internal/tui/firstrun/firstrun.go:25 — hardcoded \"~/dev/acme-api\" placeholder",
+    "internal/edit/lsp_test.go:13 — the fake-server test pattern the runtime follows"
+  ],
+  "made": [
+    "Four model families answered independently (one further lane was usage-limited and cast no vote). The scope split was settled on evidence — ENG-3's fake-model and teatest mandate — which outranks the count, so no second round was run."
+  ],
+  "source": "docs/decisions/2026-11-24-gravity-runtime-panel/"
+}
