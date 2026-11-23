@@ -9,26 +9,31 @@ import (
 
 // Running a hook (EXT-9). A hook is an executable Gravity runs with the HookInput
 // JSON on stdin and a bounded timeout; its exit code and stdout become a
-// HookDecision. A hook that overruns is killed and treated as a non-blocking
-// error, never a deadlock. Stdout is the caller's to wrap untrusted (SEC-3).
+// HookDecision.
+//
+// Fail mode: by default a hook that times out or cannot start is non-blocking —
+// the EXT-9 rule that a broken or slow hook never wedges or deadlocks a run, and
+// the right default for the common advisory hook. A hook registered as REQUIRED
+// (a security gate) instead fails CLOSED: a timeout or start failure blocks the
+// action, so a gate a user relies on cannot be silently removed by deleting its
+// file. Either way the primary authorisation gate is the permission mode (§12.2),
+// which fails closed independently of hooks.
 
-// RunHook runs one hook executable for input and returns its decision. A missing
-// executable or a timeout is non-blocking (allow), so a broken hook never wedges
-// a run; only a clean non-zero exit blocks the action.
-func RunHook(ctx context.Context, command string, input HookInput) HookDecision {
+// RunHook runs one hook executable for input. failClosed decides what a timeout
+// or start failure means: true blocks the action, false allows it (EXT-9 default).
+// A clean non-zero exit always blocks; a clean zero exit always allows.
+func RunHook(ctx context.Context, command string, input HookInput, failClosed bool) HookDecision {
 	payload, err := input.Encode()
 	if err != nil {
-		return HookDecision{}
+		return failDecision(failClosed, "hook input could not be encoded")
 	}
 	cctx, cancel := context.WithTimeout(ctx, HookTimeout)
 	defer cancel()
 	// A hook is an executable (EXT-9): run it directly, not via a shell, so a
-	// missing hook fails to start (non-blocking) rather than returning the shell's
-	// 127 (which would read as a deliberate block). Fields after the first are
-	// passed as arguments.
+	// missing hook fails to start rather than returning the shell's 127.
 	fields := strings.Fields(command)
 	if len(fields) == 0 {
-		return HookDecision{}
+		return failDecision(failClosed, "empty hook command")
 	}
 	cmd := exec.CommandContext(cctx, fields[0], fields[1:]...)
 	cmd.Stdin = bytes.NewReader(payload)
@@ -37,43 +42,62 @@ func RunHook(ctx context.Context, command string, input HookInput) HookDecision 
 	cmd.Stderr = &out
 	err = cmd.Run()
 	if cctx.Err() == context.DeadlineExceeded {
-		return HookDecision{Blocked: false, Output: "hook timed out after " + HookTimeout.String()}
+		return failDecision(failClosed, "hook timed out after "+HookTimeout.String())
 	}
-	exit := 0
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
-			exit = ee.ExitCode()
-		} else {
-			// could not start the hook at all — non-blocking
-			return HookDecision{Blocked: false, Output: "hook not run: " + err.Error()}
+			return Decide(ee.ExitCode(), out.String()) // a clean non-zero exit blocks
 		}
+		return failDecision(failClosed, "hook not run: "+err.Error())
 	}
-	return Decide(exit, out.String())
+	return Decide(0, out.String())
 }
 
-// Hooks maps each lifecycle event to the commands registered for it (EXT-9). An
-// event with no commands is a no-op, so hooks are entirely opt-in.
+// failDecision is the result of a hook that could not run cleanly: blocked when
+// the hook is required (fail closed), allowed otherwise (EXT-9 default).
+func failDecision(failClosed bool, why string) HookDecision {
+	return HookDecision{Blocked: failClosed, Output: why}
+}
+
+// hookEntry is one registered hook and its fail mode.
+type hookEntry struct {
+	command    string
+	failClosed bool
+}
+
+// Hooks maps each lifecycle event to the hooks registered for it (EXT-9). An
+// event with no hooks is a no-op, so hooks are entirely opt-in.
 type Hooks struct {
-	byEvent map[HookEvent][]string
+	byEvent map[HookEvent][]hookEntry
 }
 
 // NewHooks builds an empty hook set.
-func NewHooks() *Hooks { return &Hooks{byEvent: map[HookEvent][]string{}} }
+func NewHooks() *Hooks { return &Hooks{byEvent: map[HookEvent][]hookEntry{}} }
 
-// Register adds a command for an event.
+// Register adds an advisory hook (fail-open: a broken hook does not block).
 func (h *Hooks) Register(e HookEvent, command string) {
+	h.add(e, hookEntry{command: command, failClosed: false})
+}
+
+// RegisterRequired adds a required hook (fail-closed: a timeout or start failure
+// blocks the action). Use it for a security gate whose absence must not pass.
+func (h *Hooks) RegisterRequired(e HookEvent, command string) {
+	h.add(e, hookEntry{command: command, failClosed: true})
+}
+
+func (h *Hooks) add(e HookEvent, entry hookEntry) {
 	if h.byEvent == nil {
-		h.byEvent = map[HookEvent][]string{}
+		h.byEvent = map[HookEvent][]hookEntry{}
 	}
-	h.byEvent[e] = append(h.byEvent[e], command)
+	h.byEvent[e] = append(h.byEvent[e], entry)
 }
 
 // Run executes every hook for an event in order and returns the first blocking
 // decision, or the combined allow output. No hooks → allow (EXT-9).
 func (h *Hooks) Run(ctx context.Context, e HookEvent, input HookInput) HookDecision {
 	var combined bytes.Buffer
-	for _, cmd := range h.byEvent[e] {
-		d := RunHook(ctx, cmd, input)
+	for _, entry := range h.byEvent[e] {
+		d := RunHook(ctx, entry.command, input, entry.failClosed)
 		if d.Blocked {
 			return d
 		}
@@ -84,10 +108,10 @@ func (h *Hooks) Run(ctx context.Context, e HookEvent, input HookInput) HookDecis
 	return HookDecision{Blocked: false, Output: combined.String()}
 }
 
-// Any reports whether any hook is registered (so the loop can skip the work when none are).
+// Any reports whether any hook is registered.
 func (h *Hooks) Any() bool {
-	for _, cmds := range h.byEvent {
-		if len(cmds) > 0 {
+	for _, entries := range h.byEvent {
+		if len(entries) > 0 {
 			return true
 		}
 	}

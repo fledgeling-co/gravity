@@ -63,17 +63,24 @@ func TestRunHook(t *testing.T) {
 	dir := t.TempDir()
 	deny := filepath.Join(dir, "deny.sh")
 	os.WriteFile(deny, []byte("#!/bin/sh\ncat >/dev/null\necho reason\nexit 1\n"), 0o755)
-	d := RunHook(context.Background(), deny, HookInput{Event: PreTool, Tool: "edit"})
+	d := RunHook(context.Background(), deny, HookInput{Event: PreTool, Tool: "edit"}, false)
 	if !d.Blocked || d.Output == "" {
 		t.Errorf("non-zero hook should block with its output: %+v", d)
 	}
 	allow := filepath.Join(dir, "allow.sh")
 	os.WriteFile(allow, []byte("#!/bin/sh\nexit 0\n"), 0o755)
-	if RunHook(context.Background(), allow, HookInput{Event: PreTool}).Blocked {
+	if RunHook(context.Background(), allow, HookInput{Event: PreTool}, false).Blocked {
 		t.Error("exit 0 should allow")
 	}
 	// a missing hook is non-blocking, never a deadlock
-	if RunHook(context.Background(), "/nonexistent/hook", HookInput{}).Blocked {
+	if RunHook(context.Background(), "/nonexistent/hook", HookInput{}, false).Blocked {
 		t.Error("a missing hook must be non-blocking")
+	}
+}
+
+// EXT-9: a REQUIRED hook fails closed — a missing or timed-out hook blocks.
+func TestRunHookFailClosed(t *testing.T) {
+	if !RunHook(context.Background(), "/nonexistent/hook", HookInput{Event: PreTool}, true).Blocked {
+		t.Error("a required (fail-closed) hook that cannot start must block")
 	}
 }
