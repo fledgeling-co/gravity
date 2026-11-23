@@ -27,11 +27,11 @@ CFG-2	done	internal/config/store.go+configurations.go: named profiles (create/ac
 CFG-3	done	internal/config/config.go repoStricter + Sensitive keys; policy.Merge repo-narrows-user; TestMergeRepoNarrows
 CFG-4	done	internal/config unknown-key error + List source tracking; TestUnknownKey, TestListCoversEverything
 CFG-5	done	internal/config Set LooksLikeSecret rejection with SECRET_IN_CONFIG; TestSecretRejected
-CFG-6	todo	
+CFG-6	done	internal/config/migrate.go MigrateAgy: maps instruction files/skills/rules/mode, dedups MCP against router keys, reports unmappable settings not dropped; TestMigrateAgy
 CLI-1	done	internal/cli Parse: GROUP COMMAND positionals, --flag=value, --no-flag bools; TestParse, TestParseShortFlagRejected
 CLI-2	done	internal/cli GlobalFlags (format/quiet/verbosity/project/location/config) + IsGlobalFlag; TestGlobalFlags
 CLI-3	done	internal/cli ParseFormat NAME[ATTR](PROJ) over json/yaml/table/value/csv/none; TestParseFormat
-CLI-4	todo	
+CLI-4	done	internal/cli/commands.go Registry: all 23 command groups from §15.3 with purpose + subcommands, LookupCommand/KnownCommand; TestRegistryCoversPRD/KnownCommand
 CLI-5	done	internal/outcome Outcome.ExitCode (0 done,1 error,2 usage,3 unverified,4 blocked,5 approval,6 budget,7 stalled,130 interrupted); TestExitCodes, TestUsageAndInterruptCodes
 CLI-6	done	internal/protocol stream-json: 8 closed event types, every object carries schema+type+turn, newline-delimited, concurrency-safe Writer; docs/protocol.md field table; TestEmitOnePerLine
 CLI-7	done	internal/cli HelpSections: NAME/SYNOPSIS/DESCRIPTION/FLAGS/GLOBAL FLAGS/EXAMPLES; TestHelpSections
