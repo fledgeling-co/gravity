@@ -40,7 +40,7 @@ type genConfig struct {
 
 // BuildAPIKeyTransport builds the transport for an api-key account (AUTH-16). The
 // model id is fixed into the URL per the public API's path shape.
-func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string) (*model.HTTPTransport, error) {
+func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string, extraDecls ...tools.FunctionDeclaration) (*model.HTTPTransport, error) {
 	if strings.TrimSpace(apiKey) == "" {
 		return nil, fmt.Errorf("the api-key backend needs an API key; run gty auth login and select an api-key account, or set GEMINI_API_KEY")
 	}
@@ -56,7 +56,7 @@ func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string) (*m
 			body := apiKeyBody{
 				Contents:         r.Contents,
 				GenerationConfig: genConfig{MaxOutputTokens: r.Config.MaxOutputTokens},
-				Tools:            []apiToolBlock{{FunctionDeclarations: tools.FunctionDeclarations()}},
+				Tools:            []apiToolBlock{{FunctionDeclarations: append(tools.FunctionDeclarations(), extraDecls...)}},
 			}
 			if strings.TrimSpace(r.System) != "" {
 				body.SystemInstruction = &sysInstruction{Parts: []model.Part{{Text: r.System}}}

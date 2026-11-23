@@ -26,20 +26,6 @@ func cmdModels(inv cli.Invocation, w io.Writer) int {
 	return outcome.ExitDone
 }
 
-// cmdMCP lists configured MCP servers (§15.1). Without a repo .gravity/mcp config
-// there are none; this reports that rather than pretending.
-func cmdMCP(inv cli.Invocation, w io.Writer) int {
-	switch inv.Command {
-	case "list", "status", "":
-		fmt.Fprintln(w, "no MCP servers configured for this workspace")
-		fmt.Fprintln(w, "add one in .gravity/ (stdio servers start on first use and stop when idle, EXT-2)")
-		return outcome.ExitDone
-	default:
-		fmt.Fprintf(os.Stderr, "gty mcp: %q needs a configured server\n", inv.Command)
-		return outcome.ExitError
-	}
-}
-
 // cmdMigrate maps agy settings into Gravity's schema (CFG-6). It reports what it
 // would carry over and what it could not map, without writing, so the import is
 // reviewable first.

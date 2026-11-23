@@ -51,6 +51,9 @@ type Executor struct {
 	Sandbox sandbox.State
 	// Home is the user's home, for the sandbox's credential read-deny rules (SBX-3).
 	Home string
+	// MCP routes a namespaced server tool name to its MCP client (EXT-1); nil means
+	// no MCP servers are configured.
+	MCP map[string]mcpRoute
 }
 
 // outputCap bounds a tool result's text (TOOL-4); CapOutput shapes the overflow.
@@ -84,6 +87,13 @@ func (e *Executor) Execute(ctx context.Context, call model.FunctionCall) ToolRes
 	case "update_topic":
 		return e.updateTopic(call.Args)
 	default:
+		if route, ok := e.MCP[call.Name]; ok {
+			out, isErr, err := route.client.Call(ctx, route.remote, call.Args)
+			if err != nil {
+				return errResult("mcp call %s: %v", call.Name, err)
+			}
+			return ToolResult{Output: out, IsError: isErr}
+		}
 		return errResult("unknown tool %q", call.Name)
 	}
 }

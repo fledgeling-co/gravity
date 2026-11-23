@@ -79,10 +79,10 @@ EVAL-5	done	internal/eval/suites.go Infra + ValidateComparison refuses a compari
 EVAL-6	done	internal/eval ScanForLeak flags a trace containing the answer (git-history lookup); TestScanForLeak
 EVAL-7	done	internal/eval ReportHeader.Complete requires suite/version/prompt-hash/model/thinking/backend/count/date; TestReportHeaderComplete
 EVAL-8	done	internal/eval Split: deterministic once dev/held-out, published numbers held-out only; TestSplit
-EXT-1	done	internal/mcp Manager (streamable HTTP + stdio); COMPONENT-ONLY — MCP tools not yet added to the loop tool surface (docs/wiring-status.md); needs a configured server to exercise
+EXT-1	done	internal/mcp client.go JSON-RPC over stdio+HTTP (initialize/tools/list/tools/call); internal/runtime LoadMCP discovers tools→declarations+dispatch; executor routes <server>__<tool> to the client; TestStdioClient, TestLoopMCPToolCallable
 EXT-2	done	internal/mcp lazy stdio start + 10m idle stop, HTTP preferred; TestMCP; in-loop tool-surface wiring pending (docs/wiring-status.md)
 EXT-3	done	internal/mcp ShouldDefer(>20 tools) deferred loading + tool_search; in-loop wiring pending (docs/wiring-status.md)
-EXT-4	done	internal/mcp Session fixed Declared() + AddMidSession→Deferred (declared list stable); TestFixedDeclarations
+EXT-4	done	internal/mcp Session fixes the declared tool list; declarations built once at loop assembly and sent every turn (TOOL-2); mid-session tools go to the deferred pool
 EXT-5	done	internal/ext Decide: exit 0 allows (stdout adds context), non-zero blocks with stdout as reason; TestDecide
 EXT-6	done	internal/acp JSON-RPC message layer + ACP method set (initialize/session.*) + Supported; TestDecode, TestSupported, TestResponses
 EXT-7	done	internal/ext DiscoverSkills from .agents/skills + ~/.config/gravity/skills (SKILL.md), by name, no override; TestDiscoverSkills, TestSkillDirs

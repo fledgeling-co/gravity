@@ -58,7 +58,7 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 	case "models":
 		return true, cmdModels(inv, w)
 	case "mcp":
-		return true, cmdMCP(inv, w)
+		return true, cmdMCPManage(inv, w)
 	case "migrate":
 		return true, cmdMigrate(inv, w)
 	case "acp":

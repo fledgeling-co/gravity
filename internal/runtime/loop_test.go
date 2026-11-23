@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/lprhodes/gravity/internal/edit"
 	"github.com/lprhodes/gravity/internal/ext"
 	"github.com/lprhodes/gravity/internal/loop"
+	"github.com/lprhodes/gravity/internal/mcp"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/model/modeltest"
 	"github.com/lprhodes/gravity/internal/outcome"
@@ -335,5 +337,35 @@ func TestLoopInstructionsInFirstTurn(t *testing.T) {
 	}
 	if !strings.Contains(joined, "always run tests") || !strings.Contains(joined, "do a thing") {
 		t.Errorf("first turn should carry instructions + the prompt: %q", joined)
+	}
+}
+
+// EXT-1 end-to-end: a configured MCP server's tool is discovered, declared and
+// callable by the model through the loop.
+func TestLoopMCPToolCallable(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "fakemcp")
+	if out, err := exec.Command("go", "build", "-o", bin, "../mcp/testdata/fakemcp").CombinedOutput(); err != nil {
+		t.Fatalf("build fakemcp: %v\n%s", err, out)
+	}
+	cfg := &mcp.Config{Servers: []mcp.ServerConfig{{Name: "fake", Transport: mcp.Stdio, Command: bin}}}
+	dispatch, decls, conns := LoadMCP(context.Background(), cfg, nil)
+	defer func() {
+		for _, c := range conns {
+			c.Client.Close()
+		}
+	}()
+	if len(decls) != 1 || decls[0].Name != "fake__echo" {
+		t.Fatalf("expected one declared MCP tool fake__echo, got %+v", decls)
+	}
+
+	l, _ := newLoop(t, []modeltest.Turn{
+		modeltest.Call("fake__echo", map[string]any{"text": "hello mcp"}),
+		modeltest.Text("the server echoed it"),
+	})
+	l.Mode = ModeAuto
+	l.Exec.MCP = dispatch
+	res, _ := l.Run(context.Background(), "use the echo tool")
+	if res.Outcome != outcome.Done {
+		t.Fatalf("outcome %q (%s)", res.Outcome, res.Reason)
 	}
 }
