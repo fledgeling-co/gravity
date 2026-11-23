@@ -45,10 +45,14 @@ sboms:
     documents:
       - "{{ .ArtifactName }}.sbom.spdx.json"
 
-# macOS signing + notarization (SEC-5). These hooks run only when the Developer
-# ID identity and notarization profile are present in the environment; on a
-# release without them the build still produces artifacts but the release check
-# (SEC-5) refuses to publish, rather than shipping an unsigned binary silently.
+# macOS signing + notarization (ENG-5, SEC-5). GoReleaser signs each macOS
+# binary with the Developer ID Application identity and a hardened runtime. The
+# stapleable, offline-verifiable artifact is a .dmg, because a notarization
+# ticket cannot be stapled to a bare Mach-O (stapler error 73): the release
+# workflow builds, notarizes and staples that .dmg with scripts/make-macos-dmg.sh
+# and verifies it with scripts/release-check.sh. Both steps run only when the
+# Developer ID identity is present; a release without it fails the check rather
+# than shipping an unsigned binary silently.
 signs:
   - id: macos-codesign
     ids: [gty-macos]
@@ -60,18 +64,6 @@ signs:
       - "--force"
       - "${artifact}"
     artifacts: binary
-
-notarize:
-  macos:
-    - ids: [gty-macos]
-      sign:
-        certificate: "{{ .Env.MACOS_SIGN_P12 }}"
-        password: "{{ .Env.MACOS_SIGN_PASSWORD }}"
-      notarize:
-        issuer_id: "{{ .Env.MACOS_NOTARY_ISSUER_ID }}"
-        key_id: "{{ .Env.MACOS_NOTARY_KEY_ID }}"
-        key: "{{ .Env.MACOS_NOTARY_KEY }}"
-        wait: true
 
 brews:
   - name: gravity

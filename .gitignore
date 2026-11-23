@@ -15,3 +15,5 @@
 # better-goal
 .claude/goals/
 .claude/settings.local.json.bak.*
+/gty-notarize.zip
+/*.dmg

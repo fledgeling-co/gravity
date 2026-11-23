@@ -63,7 +63,7 @@ ENG-1	done	Go gofmt+go vet clean (fmt gate + CI), errors map to internal/errs re
 ENG-2	done	design docs in docs/design/ + ADR dir docs/design/decisions/; docs/design/tui design of record
 ENG-3	done	table-driven unit tests, go test -race clean, no live API (eval-only); CONTRIBUTING.md; the whole internal/* test suite
 ENG-4	done	Apache-2.0 LICENSE (c Luke Rhodes) + CONTRIBUTING.md + CODE_OF_CONDUCT.md + SECURITY.md + README non-affiliation notice
-ENG-5	done	.goreleaser.yaml (linux+universal macOS builds, sign+notarize hooks, Homebrew tap, checksums, syft SBOM) + .github/workflows/release.yml tag-triggered on a macOS runner; signing cert supplied as a CI secret at release time
+ENG-5	done	.goreleaser.yaml (linux+universal macOS builds, Developer ID codesign hook, Homebrew tap, checksums, syft SBOM) + .github/workflows/release.yml; scripts/make-macos-dmg.sh builds the signed+notarized+stapled dmg — VERIFIED end-to-end 2026-11-23: gty signed with Developer ID Application (cert 9JP9YCCBRW), dmg notarized Accepted via asc luke-rhodes, stapled, stapler validate worked
 ENG-6	done	docs/traceability.md maps every requirement id to its evidence; scripts/gen-traceability.sh
 ENG-7	done	ship docs README/errors/credits/protocol/config/design + SECURITY/CONTRIBUTING + scripts/docs-check.sh gate; docs-check passes
 ERR-1	done	internal/errs/errs.go MarshalJSON (AIP-193 envelope); TestAIPEnvelope
@@ -161,7 +161,7 @@ SEC-1	done	internal/config Configuration.Marshal refuses a secret-shaped value (
 SEC-2	done	internal/redact Redactor (default secret patterns + policy literals); TestDefaultPatternsRedact, TestLiteralRedaction
 SEC-3	done	internal/untrusted/injection.go injection corpus (file/web/mcp planted instructions), framing neutralisation + HiddenByteCount provenance, EvaluateCorpus 100%; docs/security-injection.md published rate asserted in CI; TestInjectionCorpus/PublishedPassRateMatches
 SEC-4	done	internal/config telemetry key default false, Enum true/false; TestTelemetryDefaultOff
-SEC-5	done	scripts/release-check.sh runs spctl --assess + xcrun stapler validate (not only codesign) on every macOS binary and fails the release on a reject; wired as the release workflow final step; gate demonstrably fails on an unsigned/absent binary
+SEC-5	done	scripts/release-check.sh runs spctl --assess + xcrun stapler validate on the stapleable dmg and codesign+hardened-runtime+Developer-ID on the binary; VERIFIED: dmg spctl=accepted "Notarized Developer ID", stapler validate worked; gate fails on no-container, ad-hoc signature, and missing checksums/SBOM
 SESS-1	done	internal/session Session: dir with events.jsonl + meta.json; TestCreateAppendAndRead, TestResumeContinuesSeq
 SESS-2	done	internal/session Fork copies the log to a turn as an independent writer; Open resumes from the log; TestFork
 SESS-3	done	internal/edit History.Rewind restores files to their pre-turn state, refuses when a file changed outside Gravity (FILE_CHANGED_OUTSIDE); TestRewindRestores, TestRewindRemovesNewFile, TestRewindRefusesExternalChange
