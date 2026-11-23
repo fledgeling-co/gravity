@@ -79,6 +79,11 @@ func run(args []string) int {
 		return runHeadless(promptText, format)
 	}
 
+	// Subcommand dispatch (CLI-4): a known group routes to its package.
+	if handled, code := dispatchSubcommand(rest, os.Stdout); handled {
+		return code
+	}
+
 	p := tea.NewProgram(tui.New(noSplash), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
