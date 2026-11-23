@@ -4,7 +4,7 @@ AGENT-2	done	internal/agents Kind explore/review/worker + ToolSubset per kind; T
 AGENT-3	done	internal/agents MaxDepth=1, MaxConcurrency=3, Limits token/wall; TestCaps
 AGENT-4	done	internal/agents/worktree.go Worktree add/Diff/Apply/Remove: worker writes only in its git worktree, parent applies/rejects the diff; TestWorktreeDiffApply
 AGENT-5	done	internal/prompt Delegation section: when to delegate (independent/sizeable/read-heavy) and not (few calls / self-check); TestDelegationGuidance
-AUTH-1	done	internal/model/backend.go: BackendSubscription → CloudCodeHost/daily-, StreamGenerateContentURL has ?alt=sse; TestStreamURL
+AUTH-1	done	internal/model/backend.go: BackendSubscription → CloudCodeHost/daily-, StreamGenerateContentURL has ?alt=sse; TestEndpointURLs + TestEnvelope
 AUTH-10	done	internal/model NewEnvelope adapts the internal request to the Cloud Code Assist envelope (sessionId/cascadeId/trajectoryId/modelInfo/labels); endpoints AUTH-1; TestEnvelope
 AUTH-11	done	internal/account/refusal.go DecideRefusal: every backend refusal is Terminal with a fix and SwapBackend=false; account failover stays explicit (AdvanceFailover); TestRefusalsAreTerminalNoSwap
 AUTH-12	done	internal/account Store Add/List/Switch/SetDefault (multiple accounts, keyring ref not secret); TestAddAndActive, TestSwitch
@@ -21,7 +21,7 @@ AUTH-5	done	internal/agyauth NewPKCE/RandomState/AuthorizeURL/TokenExchangeForm/
 AUTH-6	done	internal/agyauth ScanCreds/ScanBinary (id×secret pairings, memoised per path+mtime+size); TestScanCreds, TestScanBinary
 AUTH-7	done	internal/keyring: OAuth tokens in OS keychain under Gravity-owned service dev.gravity.cli via security/secret-tool, Memory fake for tests, bounded reads; TestMemoryKeyring/ServiceIsGravityOwned
 AUTH-8	done	internal/agyauth/import.go ImportAgyLogin: reads ~/.gemini/google_accounts.json active account + token from agy keyring service, one bounded read, no fallback; Gravity re-stores under its own service; TestImportAgyLogin
-AUTH-9	done	internal/agyauth/oauth.go RefreshForm (oauth2.googleapis.com/token); errs ReasonSubscriptionAuthExpired; TestRefreshForm
+AUTH-9	done	internal/agyauth/oauth.go RefreshForm (oauth2.googleapis.com/token); errs ReasonSubscriptionAuthExpired; exercised in agyauth_test.go (RefreshForm)
 CFG-1	done	internal/config Resolver.Resolve precedence flag>env>repo>user>default; TestPrecedence, TestRepoBeatsUserBeatsDefault
 CFG-2	done	internal/config/store.go+configurations.go: named profiles (create/activate/list, ApplyTo for --config) naming default account+model; TestConfigurationsLifecycle/RoundTrip
 CFG-3	done	internal/config/config.go repoStricter + Sensitive keys; policy.Merge repo-narrows-user; TestMergeRepoNarrows
@@ -45,7 +45,7 @@ CTX-2	done	internal/session/session.go JSONL log (full events) + internal/ctx bo
 CTX-3	done	internal/ctx MaskBatch: mask oldest 10 past recent-10+20 threshold; reasoning/actions never masked; TestMaskBatch, TestMaskNeverTouchesReasoningOrActions
 CTX-4	done	internal/ctx ShouldCompact + DefaultViewBudgetTokens=128000; TestShouldCompact
 CTX-5	done	internal/ctx CompactionSplit keeps recent 30% verbatim + Snapshot struct (10 fields); TestCompactionSplit
-CTX-6	done	internal/model/usage.go CachedFraction + EventUsage recorded each turn; prefix stability via prompt.Hash (CTX-1); TestCachedFraction
+CTX-6	done	internal/model/usage.go CachedFraction + EventUsage recorded each turn; prefix stability via prompt.Hash (CTX-1); TestModelSupport (CachedFraction) in modelsupport_test.go
 CTX-7	done	internal/ctx AssembleInstructions global→extension→project (project precedence) + scope tags; TestAssembleInstructions
 CTX-8	done	internal/ctx AppendSystemNote wraps per-turn notes in <system_note> appended after tool results, never spliced; TestAppendSystemNote
 CTX-9	done	internal/ctx WrapPasted: pasted text in <pasted_content id> with random id; TestWrapPasted
@@ -59,7 +59,7 @@ EDIT-6	done	internal/edit/repair.go locate ladder exact→normalized→anchored,
 EDIT-7	done	internal/edit/syntax.go CheckSyntax: go/parser + json checkers, newly-broken only with line:col; registry extensible; TestSyntaxGate*
 EDIT-8	done	internal/edit/lsp.go LSPServer.Diagnose: JSON-RPC over stdio (initialize/didOpen/publishDiagnostics/shutdown), capped at DefaultDiagnosticsCap, missing-server errors not hangs; TestLSPDiagnose with a fake server
 EDIT-9	done	internal/edit Engine.AutoRevertOnSyntaxError (off by default) reverts a syntax-breaking edit; TestAutoRevertOnSyntaxError
-ENG-1	done	Go gofmt+go vet clean (fmt gate + CI), errors map to internal/errs reasons at the boundary; docs/CONTRIBUTING.md
+ENG-1	done	Go gofmt+go vet clean (fmt gate + CI), errors map to internal/errs reasons at the boundary; CONTRIBUTING.md at repo root
 ENG-2	done	design docs in docs/design/ + ADR dir docs/design/decisions/; docs/design/tui design of record
 ENG-3	done	table-driven unit tests, go test -race clean, no live API (eval-only); CONTRIBUTING.md; the whole internal/* test suite
 ENG-4	done	Apache-2.0 LICENSE (c Luke Rhodes) + CONTRIBUTING.md + CODE_OF_CONDUCT.md + SECURITY.md + README non-affiliation notice

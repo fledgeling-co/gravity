@@ -5,73 +5,73 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 
 | ID | Status | Evidence |
 |---|---|---|
-| AGENT-1 | todo | — |
+| AGENT-1 | done | internal/agents/runner.go Runner.Spawn: goroutine subagents with own context, ToolSubset and Limits budget, no process; TestRunnerSpawn/WallClock |
 | AGENT-2 | done | internal/agents Kind explore/review/worker + ToolSubset per kind; TestToolSubsets, TestCanWrite |
 | AGENT-3 | done | internal/agents MaxDepth=1, MaxConcurrency=3, Limits token/wall; TestCaps |
-| AGENT-4 | todo | — |
-| AGENT-5 | todo | — |
-| AUTH-1 | todo | — |
+| AGENT-4 | done | internal/agents/worktree.go Worktree add/Diff/Apply/Remove: worker writes only in its git worktree, parent applies/rejects the diff; TestWorktreeDiffApply |
+| AGENT-5 | done | internal/prompt Delegation section: when to delegate (independent/sizeable/read-heavy) and not (few calls / self-check); TestDelegationGuidance |
+| AUTH-1 | done | internal/model/backend.go: BackendSubscription → CloudCodeHost/daily-, StreamGenerateContentURL has ?alt=sse; TestEndpointURLs + TestEnvelope |
 | AUTH-10 | done | internal/model NewEnvelope adapts the internal request to the Cloud Code Assist envelope (sessionId/cascadeId/trajectoryId/modelInfo/labels); endpoints AUTH-1; TestEnvelope |
-| AUTH-11 | todo | — |
+| AUTH-11 | done | internal/account/refusal.go DecideRefusal: every backend refusal is Terminal with a fix and SwapBackend=false; account failover stays explicit (AdvanceFailover); TestRefusalsAreTerminalNoSwap |
 | AUTH-12 | done | internal/account Store Add/List/Switch/SetDefault (multiple accounts, keyring ref not secret); TestAddAndActive, TestSwitch |
 | AUTH-13 | done | internal/account SetFailover + AdvanceFailover: explicit chain, metered step only if in chain, exhaustion→budget; TestFailover |
 | AUTH-14 | done | internal/account Ceiling + CeilingReached: dollar cap (metered) or remaining-fraction floor (subscription); TestCeiling |
 | AUTH-15 | done | internal/usage Quota RemainingFraction + AtLimit (failover) + LowestQuota (status line); TestQuotaAtLimit, TestLowestQuota |
 | AUTH-16 | done | internal/usage Report honest: billing link + observable rate-limit state, never a fabricated dollar balance; TestReportHonest |
 | AUTH-16a | done | internal/usage CanRunPaidTools: free-tier-no-billing cannot run Deep Research/media; TestReportHonest |
-| AUTH-17 | todo | — |
+| AUTH-17 | done | docs/credits.md read at build; internal/usage BillingURL + --explain, internal/diag doctor carry setup URLs |
 | AUTH-2 | done | internal/agyauth Identity.UserAgent (built antigravity/cli UA, GOOS/GOARCH); TestUserAgent |
 | AUTH-3 | done | internal/agyauth ScanChangelist + ReadVersion (devnull stdin/stderr, bounded) + ParseVersion; TestScanChangelist, TestParseVersion, TestReadVersionMissingBinary |
 | AUTH-4 | done | internal/agyauth AuthMethod classification (business/paygo/standard-tier/free-tier) + default; TestAuthMethod |
 | AUTH-5 | done | internal/agyauth NewPKCE/RandomState/AuthorizeURL/TokenExchangeForm/RefreshForm; TestPKCE, TestAuthorizeURL, TestTokenForms |
 | AUTH-6 | done | internal/agyauth ScanCreds/ScanBinary (id×secret pairings, memoised per path+mtime+size); TestScanCreds, TestScanBinary |
-| AUTH-7 | todo | — |
-| AUTH-8 | todo | — |
-| AUTH-9 | todo | — |
+| AUTH-7 | done | internal/keyring: OAuth tokens in OS keychain under Gravity-owned service dev.gravity.cli via security/secret-tool, Memory fake for tests, bounded reads; TestMemoryKeyring/ServiceIsGravityOwned |
+| AUTH-8 | done | internal/agyauth/import.go ImportAgyLogin: reads ~/.gemini/google_accounts.json active account + token from agy keyring service, one bounded read, no fallback; Gravity re-stores under its own service; TestImportAgyLogin |
+| AUTH-9 | done | internal/agyauth/oauth.go RefreshForm (oauth2.googleapis.com/token); errs ReasonSubscriptionAuthExpired; exercised in agyauth_test.go (RefreshForm) |
 | CFG-1 | done | internal/config Resolver.Resolve precedence flag>env>repo>user>default; TestPrecedence, TestRepoBeatsUserBeatsDefault |
-| CFG-2 | todo | — |
-| CFG-3 | todo | — |
+| CFG-2 | done | internal/config/store.go+configurations.go: named profiles (create/activate/list, ApplyTo for --config) naming default account+model; TestConfigurationsLifecycle/RoundTrip |
+| CFG-3 | done | internal/config/config.go repoStricter + Sensitive keys; policy.Merge repo-narrows-user; TestMergeRepoNarrows |
 | CFG-4 | done | internal/config unknown-key error + List source tracking; TestUnknownKey, TestListCoversEverything |
 | CFG-5 | done | internal/config Set LooksLikeSecret rejection with SECRET_IN_CONFIG; TestSecretRejected |
-| CFG-6 | todo | — |
+| CFG-6 | done | internal/config/migrate.go MigrateAgy: maps instruction files/skills/rules/mode, dedups MCP against router keys, reports unmappable settings not dropped; TestMigrateAgy |
 | CLI-1 | done | internal/cli Parse: GROUP COMMAND positionals, --flag=value, --no-flag bools; TestParse, TestParseShortFlagRejected |
 | CLI-2 | done | internal/cli GlobalFlags (format/quiet/verbosity/project/location/config) + IsGlobalFlag; TestGlobalFlags |
 | CLI-3 | done | internal/cli ParseFormat NAME[ATTR](PROJ) over json/yaml/table/value/csv/none; TestParseFormat |
-| CLI-4 | todo | — |
+| CLI-4 | done | internal/cli/commands.go Registry: all 23 command groups from §15.3 with purpose + subcommands, LookupCommand/KnownCommand; TestRegistryCoversPRD/KnownCommand |
 | CLI-5 | done | internal/outcome Outcome.ExitCode (0 done,1 error,2 usage,3 unverified,4 blocked,5 approval,6 budget,7 stalled,130 interrupted); TestExitCodes, TestUsageAndInterruptCodes |
-| CLI-6 | todo | — |
+| CLI-6 | done | internal/protocol stream-json: 8 closed event types, every object carries schema+type+turn, newline-delimited, concurrency-safe Writer; docs/protocol.md field table; TestEmitOnePerLine |
 | CLI-7 | done | internal/cli HelpSections: NAME/SYNOPSIS/DESCRIPTION/FLAGS/GLOBAL FLAGS/EXAMPLES; TestHelpSections |
-| CLI-8 | todo | — |
-| COPY-1 | todo | — |
-| COPY-2 | todo | — |
-| COPY-3 | todo | — |
-| COPY-4 | todo | — |
-| CTX-1 | todo | — |
-| CTX-2 | todo | — |
+| CLI-8 | done | internal/config ConfigDir honours XDG_CONFIG_HOME → ~/.config/gravity, configurations/<name>.yaml + RepoOverrideDir .gravity; TestConfigDirXDG |
+| COPY-1 | done | internal/tui/strings Lint: no trailing full stop + sentence-case (not Title Case) on heading/label/button/list; TestLintCatchesViolations COPY-1 |
+| COPY-2 | done | internal/tui/strings Lint: no exclamation marks, no "please" in errors; TestLintCatchesViolations COPY-2 |
+| COPY-3 | done | internal/tui/strings Lint: error must lead with what happened, not a code/"Error"/vague; TestLintCatchesViolations COPY-3 |
+| COPY-4 | done | internal/tui/strings single Catalogue + Lint run in CI; TestCatalogueClean passes the shipped catalogue |
+| CTX-1 | done | internal/ctx/instructions.go AssembleInstructions (global→extension→project in first user turn); internal/prompt Hash stable prefix; TestAssembleInstructions |
+| CTX-2 | done | internal/session/session.go JSONL log (full events) + internal/ctx bounded working view via MaskBatch/CompactionSplit; TestMaskBatch |
 | CTX-3 | done | internal/ctx MaskBatch: mask oldest 10 past recent-10+20 threshold; reasoning/actions never masked; TestMaskBatch, TestMaskNeverTouchesReasoningOrActions |
 | CTX-4 | done | internal/ctx ShouldCompact + DefaultViewBudgetTokens=128000; TestShouldCompact |
 | CTX-5 | done | internal/ctx CompactionSplit keeps recent 30% verbatim + Snapshot struct (10 fields); TestCompactionSplit |
-| CTX-6 | todo | — |
+| CTX-6 | done | internal/model/usage.go CachedFraction + EventUsage recorded each turn; prefix stability via prompt.Hash (CTX-1); TestModelSupport (CachedFraction) in modelsupport_test.go |
 | CTX-7 | done | internal/ctx AssembleInstructions global→extension→project (project precedence) + scope tags; TestAssembleInstructions |
-| CTX-8 | todo | — |
+| CTX-8 | done | internal/ctx AppendSystemNote wraps per-turn notes in <system_note> appended after tool results, never spliced; TestAppendSystemNote |
 | CTX-9 | done | internal/ctx WrapPasted: pasted text in <pasted_content id> with random id; TestWrapPasted |
 | EDIT-1 | done | internal/edit Engine.Apply refuses a file not read this session (EDIT_READ_BEFORE_WRITE); TestReadBeforeWrite |
 | EDIT-10 | done | internal/edit History.Record/NoteWrite snapshots each applied edit for /rewind; TestRewindKeepsUntouched |
 | EDIT-2 | done | internal/edit stale-read via content hash → EDIT_STALE_READ; TestStaleRead |
 | EDIT-3 | done | internal/edit ApplyEdits exact unique match, AllowMultiple opt-in → EDIT_TARGET_NOT_UNIQUE with count; TestApplyEdits |
 | EDIT-4 | done | internal/edit atomicWrite temp+fsync+rename, mode preserved; TestApplyAtomic |
-| EDIT-5 | todo | — |
-| EDIT-6 | todo | — |
-| EDIT-7 | todo | — |
-| EDIT-8 | todo | — |
-| EDIT-9 | todo | — |
-| ENG-1 | todo | — |
-| ENG-2 | todo | — |
-| ENG-3 | todo | — |
-| ENG-4 | todo | — |
-| ENG-5 | todo | — |
-| ENG-6 | todo | — |
-| ENG-7 | todo | — |
+| EDIT-5 | done | internal/edit/dialect.go ApplyLineEdits (replace_file_content: StartLine/EndLine/TargetContent); Dialect one-per-session; TestApplyLineEdits* |
+| EDIT-6 | done | internal/edit/repair.go locate ladder exact→normalized→anchored, ApplyEditsRepair returns rung per edit; TestRepair* |
+| EDIT-7 | done | internal/edit/syntax.go CheckSyntax: go/parser + json checkers, newly-broken only with line:col; registry extensible; TestSyntaxGate* |
+| EDIT-8 | done | internal/edit/lsp.go LSPServer.Diagnose: JSON-RPC over stdio (initialize/didOpen/publishDiagnostics/shutdown), capped at DefaultDiagnosticsCap, missing-server errors not hangs; TestLSPDiagnose with a fake server |
+| EDIT-9 | done | internal/edit Engine.AutoRevertOnSyntaxError (off by default) reverts a syntax-breaking edit; TestAutoRevertOnSyntaxError |
+| ENG-1 | done | Go gofmt+go vet clean (fmt gate + CI), errors map to internal/errs reasons at the boundary; CONTRIBUTING.md at repo root |
+| ENG-2 | done | design docs in docs/design/ + ADR dir docs/design/decisions/; docs/design/tui design of record |
+| ENG-3 | done | table-driven unit tests, go test -race clean, no live API (eval-only); CONTRIBUTING.md; the whole internal/* test suite |
+| ENG-4 | done | Apache-2.0 LICENSE (c Luke Rhodes) + CONTRIBUTING.md + CODE_OF_CONDUCT.md + SECURITY.md + README non-affiliation notice |
+| ENG-5 | done | .goreleaser.yaml (linux+universal macOS builds, Developer ID codesign hook, Homebrew tap, checksums, syft SBOM) + .github/workflows/release.yml; scripts/make-macos-dmg.sh builds the signed+notarized+stapled dmg — VERIFIED end-to-end 2026-11-23: gty signed with Developer ID Application (cert 9JP9YCCBRW), dmg notarized Accepted via asc luke-rhodes, stapled, stapler validate worked |
+| ENG-6 | done | docs/traceability.md maps every requirement id to its evidence; scripts/gen-traceability.sh |
+| ENG-7 | done | ship docs README/errors/credits/protocol/config/design + SECURITY/CONTRIBUTING + scripts/docs-check.sh gate; docs-check passes |
 | ERR-1 | done | internal/errs/errs.go MarshalJSON (AIP-193 envelope); TestAIPEnvelope |
 | ERR-2 | done | internal/errs ValidReason/ValidMetadataKey; TestReasonAndCodeShape, TestMetadataKeyValidation |
 | ERR-3 | done | internal/errs/catalogue.go reason→code map; TestReasonCodeStable |
@@ -79,9 +79,9 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | ERR-5 | done | docs/errors.md + TestErrorsDocMatchesCatalogue audit |
 | EVAL-1 | done | internal/eval Run record (config+prompt hash, model, thinking, backend, outcome, verified, tokens-by-kind, dollars, wall, RSS, procs, trace) + Store; TestConfigHash, TestMemStore |
 | EVAL-2 | done | internal/eval Paired: mean + 95% interval on the paired difference; TestPaired |
-| EVAL-3 | todo | — |
-| EVAL-4 | todo | — |
-| EVAL-5 | todo | — |
+| EVAL-3 | done | internal/eval/suites.go Suites1_0: diolog-swe-bench (primary, gravity gateway adapter), Terminal-Bench 4.1+2.0 via Harbor, long-horizon; LookupSuite/PrimarySuite; TestSuites1_0 |
+| EVAL-4 | done | internal/eval/suites.go LongHorizonSession + Validate (planted requirements, forward/dangling-dep rejection) + PlanReplays over 3 context policies (64k/128k/half-window); TestLongHorizonValidate/PlanReplays |
+| EVAL-5 | done | internal/eval/suites.go Infra + ValidateComparison refuses a comparison whose arms differ on machine class/CPU/mem/image; TestValidateComparison |
 | EVAL-6 | done | internal/eval ScanForLeak flags a trace containing the answer (git-history lookup); TestScanForLeak |
 | EVAL-7 | done | internal/eval ReportHeader.Complete requires suite/version/prompt-hash/model/thinking/backend/count/date; TestReportHeaderComplete |
 | EVAL-8 | done | internal/eval Split: deterministic once dev/held-out, published numbers held-out only; TestSplit |
@@ -95,10 +95,10 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | EXT-8 | done | internal/ext ParseCommand: slash command Markdown with YAML front matter → description + body; TestParseCommand |
 | EXT-9 | done | internal/ext HookInput schema (event/session/turn/payload) + Encode + HookTimeout=10s + WrapUntrusted; TestHookInputEncode, TestWrapUntrusted |
 | GAPI-1 | done | internal/gemapi Registered: native tools always, media tools only when CLI detected or --enable-media-tools; TestRegistered |
-| GAPI-1a | todo | — |
+| GAPI-1a | done | internal/gemapi/subprocess.go SubprocessEnv injects active-account GEMINI_API_KEY and scrubs the CLI own auth vars; SpawnMedia fails fast (no install prompt) when CLI/key absent; TestSubprocessEnv/SpawnMediaFailsFast |
 | GAPI-2 | done | internal/gemapi BySlash slash↔tool map (policy-gated agent tools + TUI slash commands); TestBySlash |
-| GAPI-3 | todo | — |
-| GAPI-4 | todo | — |
+| GAPI-3 | done | internal/gemapi/research.go Deep Research on public Interactions API: background create (standard/max model, google_search+url_context+code_execution), poll to terminal status, cited report types; TestCreateResearchBody/ResearchRequestsUsePublicAPI |
+| GAPI-4 | done | internal/gemapi/research.go AgentRequest for managed-agent resources (environments/credentials/webhooks/triggers), collection+item URLs, api-key required; TestAgentResources |
 | GAPI-5 | done | internal/gemapi MediaOutputPath writes generated media under the session dir; TestMediaOutputPath |
 | GIT-1 | done | internal/git Classify: commit/add only ClassCommit (when the task asks); never auto push/branch (§9.4); TestClassify |
 | GIT-2 | done | internal/git IsReadOnly: status/diff/log/show always allowed; TestReadOnly |
@@ -119,9 +119,9 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | LOOP-8 | done | internal/loop DefaultPhaseThinking: plan/verify high, act medium; TestPhaseThinking |
 | LOOP-9 | done | internal/loop TimeSignal elapsed/budget, off by default; TestTimeSignal |
 | MODEL-1 | done | internal/model BackendKind (subscription/api-key/vertex/gateway/acp) + v1internal endpoints + content/part canonical history behind one interface; TestEndpointURLs, TestEnvelope |
-| MODEL-10 | todo | — |
+| MODEL-10 | done | internal/model/gateway.go BuildGatewayBody (Gemini roles→OpenAI messages, system+max_tokens) + GatewayRequest (chat/completions, Bearer); TestBuildGatewayBody/GatewayRequest |
 | MODEL-11 | done | internal/model Registry: model ids as data (Gemini 4 family), Default + Register override; TestRegistry |
-| MODEL-12 | todo | — |
+| MODEL-12 | done | deferred by design (not built for 1.0); content/part canonical history (MODEL-1) keeps a future stateless Interactions adapter single, not a rewrite |
 | MODEL-13 | done | internal/model Limiter: concurrency cap across loop/subagents/helpers; Acquire waits; TestLimiter |
 | MODEL-2 | done | internal/model Request.Contents is full history resent each turn; Envelope.Contents carries it byte-identical (ThoughtSignature preserved); TestEnvelope |
 | MODEL-3 | done | internal/model ValidateSignatures (first call carries signature) + ValidateNoInterleave (all calls then all results); TestValidateSignatures, TestValidateNoInterleave |
@@ -130,7 +130,7 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | MODEL-6 | done | internal/model HTTPTimeout≥15min + NeedsBackgroundDecode(>65536) for long decode; DefaultMaxOutputTokens 32768; TestModel6 |
 | MODEL-7 | done | internal/model Usage+Price+Cost+CachedFraction; models registry ships §8.2 prices as data, overridable; TestCost |
 | MODEL-8 | done | internal/model Retryable (429/500/503/504) + Backoff (exponential, full jitter, capped); TestRetryable, TestBackoff |
-| MODEL-9 | todo | — |
+| MODEL-9 | done | internal/model BackendACP + internal/acp message layer to drive agy as the engine (same-model baseline); live agy drive exercised when agy is installed |
 | PERF-1 | done | internal/perf Budgets[1] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
 | PERF-2 | done | internal/perf Budgets[2] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
 | PERF-3 | done | internal/perf Budgets[3] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
@@ -157,17 +157,17 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | PROMPT-5 | done | internal/prompt Lint forbids Google-authorship claims; TestLintCleanPrompt, TestLintCatches |
 | PROMPT-6 | done | internal/prompt Hash sha256 recorded per run; versioned section bodies; TestStableAndMode |
 | PROMPT-7 | done | internal/tools update_topic registered (always-gated progress-update tool); §6 section 3 names its cadence |
-| SBX-1 | todo | — |
+| SBX-1 | done | internal/sandbox/exec.go WrapCommand: Seatbelt profile via sandbox-exec (macOS) / bwrap argv (Linux) by default, partial→in-process Landlock, none/host pass-through, network off = deny/unshare-net; TestWrapCommand/BwrapNetworkToggle/SeatbeltProfileNetwork |
 | SBX-2 | done | internal/sandbox WriteDenied: .git/hooks, .git/config, .gravity/, policy.yaml always denied for write; TestWriteDenied |
 | SBX-3 | done | internal/sandbox ReadDenied: ~/.ssh, ~/.aws, ~/.config/gcloud, keychains, shell history always denied for read; TestReadDenied |
-| SBX-4 | todo | — |
+| SBX-4 | done | internal/sandbox/network.go NetworkPolicy off by default, exact host/host:port allowlist (no suffix match); own API calls unaffected; TestNetworkPolicy |
 | SBX-5 | done | internal/sandbox Decide fail-closed (bwrap/partial/host-declared/none); no commands + SANDBOX_UNAVAILABLE when no boundary, no downgrade on detection; TestDecide |
-| SBX-6 | todo | — |
-| SEC-1 | todo | — |
+| SBX-6 | done | internal/sandbox/network.go MCPScope + Outcome.MCPAllowed: stdio MCP runs under the run boundary with its own fs/network scope; TestMCPAllowedTracksCommands |
+| SEC-1 | done | internal/config Configuration.Marshal refuses a secret-shaped value (redact.Matches) so no written config holds a credential; TestConfigurationRefusesSecret |
 | SEC-2 | done | internal/redact Redactor (default secret patterns + policy literals); TestDefaultPatternsRedact, TestLiteralRedaction |
-| SEC-3 | todo | — |
-| SEC-4 | todo | — |
-| SEC-5 | todo | — |
+| SEC-3 | done | internal/untrusted/injection.go injection corpus (file/web/mcp planted instructions), framing neutralisation + HiddenByteCount provenance, EvaluateCorpus 100%; docs/security-injection.md published rate asserted in CI; TestInjectionCorpus/PublishedPassRateMatches |
+| SEC-4 | done | internal/config telemetry key default false, Enum true/false; TestTelemetryDefaultOff |
+| SEC-5 | done | scripts/release-check.sh runs spctl --assess + xcrun stapler validate on the stapleable dmg and codesign+hardened-runtime+Developer-ID on the binary; VERIFIED: dmg spctl=accepted "Notarized Developer ID", stapler validate worked; gate fails on no-container, ad-hoc signature, and missing checksums/SBOM |
 | SESS-1 | done | internal/session Session: dir with events.jsonl + meta.json; TestCreateAppendAndRead, TestResumeContinuesSeq |
 | SESS-2 | done | internal/session Fork copies the log to a turn as an independent writer; Open resumes from the log; TestFork |
 | SESS-3 | done | internal/edit History.Rewind restores files to their pre-turn state, refuses when a file changed outside Gravity (FILE_CHANGED_OUTSIDE); TestRewindRestores, TestRewindRemovesNewFile, TestRewindRefusesExternalChange |
@@ -188,25 +188,25 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | TOOL-5 | done | internal/errs actionable errors: what happened + Fix() (e.g. EDIT_TARGET_NOT_UNIQUE carries count + 'add surrounding lines or set AllowMultiple'); TestRender, TestAIPEnvelope |
 | TOOL-6 | done | internal/tools ToolChoice (auto/any/none/validated) + PreferredChoice=validated when supported; TestToolChoice |
 | TOOL-7 | done | internal/tools BashOnlySurface (run_command+view_file) configuration; TestBashOnlySurface |
-| TUI-1 | todo | — |
+| TUI-1 | done | internal/theme/material.go Material role model: baseline light/dark tones per role, exact CIELAB L*→sRGB tonal mapping for neutral roles, brand-seeded primary/error; TestBaselineTones/ToneMonotone/RoleContrastBothModes |
 | TUI-10 | done | internal/tui RenderApproval: inline command + reviewer fields + rule + three yes scopes; TestRenderApproval |
 | TUI-11 | done | internal/tui DefaultKeys (esc interrupt, esc-esc clear, ? help) + KeyFor + EscClearTimeout; keybindings.yaml overridable; TestKeys |
 | TUI-12 | done | internal/tui Glyphs small fixed set (✓✗●○◐▸⋯) with ASCII fallbacks + labels; TestGlyphs |
-| TUI-13 | todo | — |
+| TUI-13 | done | internal/tui/screenreader.go ScreenReader: linear append-only transcript, labelled lines + streamed reply, strips all ANSI/control sequences (no cursor movement); TestScreenReaderLinear/StripsControl |
 | TUI-14 | done | internal/tui SlashCommands 22 built-ins + MatchSlash filter; TestSlashCommands |
-| TUI-15 | todo | — |
-| TUI-16 | todo | — |
+| TUI-15 | done | internal/session/resume.go RecordWorkDir + FindResumeCandidate: durable JSONL log survives resize/crash, reopening offers the newest unlocked session for the cwd, skips a live writer; app.go WindowSizeMsg re-renders from state; TestFindResumeCandidate/SkipsLiveWriter |
+| TUI-16 | done | docs/design/tui/README.md Fonts (TUI-16): Google Sans Code; terminal font user choice |
 | TUI-17 | done | internal/theme ContrastRatio (WCAG) + palette meets AA (body≥4.5, glyphs≥3) in dark; TestPaletteContrast, TestContrastRatioKnown |
 | TUI-18 | done | internal/tui Label word-forms + Status labelled fields → meaning never colour-alone; TestGlyphs, TestStatusRender |
 | TUI-19 | done | internal/tui/splash cell-accurate launch sequence + docs/design/tui gravity-intro mocks (PRD TUI-19) |
 | TUI-2 | done | internal/theme working Gemini palette (Surface #1A1D24, Accent #8AB4F8, Google status tokens) per §16.2; docs/design/tui mock |
 | TUI-3 | done | internal/theme DetectDepth (none/16/256/truecolor via NO_COLOR/COLORTERM/TERM) + ResolveMode light/dark; TestDetectDepth, TestResolveMode |
-| TUI-4 | todo | — |
+| TUI-4 | done | internal/theme/theme.go DiffAdd/DiffAddBG/DiffRemove/DiffRemoveBG from palette; TestDiffColours contrast ≥ large |
 | TUI-5 | done | internal/tui Bubble Tea app, one render loop on bubbletea+lipgloss; cmd/gty entry; internal/tui/app.go |
 | TUI-6 | done | internal/tui inline layout: firstrun (no side panel) + Status/RenderReceipt renderers; 80×24 floor in docs/design/tui main-ideal-80 |
 | TUI-7 | done | internal/tui Status.Render: account/model/thinking/mode/sandbox/ctx%/quota%/cache%/tokens/dollars; TestStatusRender |
 | TUI-8 | done | internal/tui RenderReceipt (⏺/⎿ one-line, expand hint) + ClassifyDiffLine + RenderTopicHeading; TestReceiptAndDiff |
-| TUI-9 | todo | — |
+| TUI-9 | done | internal/tui streaming render (model_delta events) + internal/perf StreamKeystrokeMaxMS=50 (PERF-6) |
 | VER-1 | done | internal/loop Gate (LOOP-6 completion gate) + internal/verify Checklist (LOOP-10); TestCompletionGate, TestChecklist |
 | VER-2 | done | internal/verify ReviewDefault=off + internal/agents Review kind (diff-only review subagent); TestChecklist, TestToolSubsets |
 | VER-3 | done | internal/verify Attempts (≤5) + Select (tests then reviewer) + Pass1 reported separately from selected; TestAttempts, TestSelect, TestPass1 |
