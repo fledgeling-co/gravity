@@ -162,12 +162,12 @@ SEC-2	done	internal/redact Redactor (default secret patterns + policy literals);
 SEC-3	todo	
 SEC-4	todo	
 SEC-5	todo	
-SESS-1	todo	
+SESS-1	done	internal/session Session: dir with events.jsonl + meta.json; TestCreateAppendAndRead, TestResumeContinuesSeq
 SESS-2	todo	
 SESS-3	todo	
 SESS-4	todo	
-SESS-5	todo	
-SESS-6	todo	
+SESS-5	done	internal/session flock single-writer lock; read-only attach refuses Append; TestSingleWriterLock
+SESS-6	done	internal/session schema version + migrate-forward loop + SCHEMA_TOO_NEW refusal; TestSchemaTooNew, TestApplyMigrations
 SHELL-1	todo	
 SHELL-2	todo	
 SHELL-3	todo	

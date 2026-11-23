@@ -21,6 +21,9 @@ const (
 	ReasonUnknownConfigKey      Reason = "UNKNOWN_CONFIG_KEY"
 	ReasonSecretInConfig        Reason = "SECRET_IN_CONFIG"
 	ReasonInvalidConfigValue    Reason = "INVALID_CONFIG_VALUE"
+	ReasonSessionLocked         Reason = "SESSION_LOCKED"
+	ReasonSessionReadOnly       Reason = "SESSION_READ_ONLY"
+	ReasonSchemaMigrationMissing Reason = "SCHEMA_MIGRATION_MISSING"
 )
 
 // entry is one catalogue row.
@@ -90,6 +93,21 @@ var catalogue = map[Reason]entry{
 		Code:    CodeInvalidArgument,
 		Meaning: "a config value is not allowed for its key",
 		Fix:     "use one of the key's allowed values; gty config describe <key> lists them",
+	},
+	ReasonSessionLocked: {
+		Code:    CodeAborted,
+		Meaning: "another process already holds the writer lock on this session",
+		Fix:     "close the other gty on this session, or open it read-only or fork it",
+	},
+	ReasonSessionReadOnly: {
+		Code:    CodeFailedPrecondition,
+		Meaning: "this session is attached read-only, so it cannot be written",
+		Fix:     "open the session as the sole writer, or fork it to make changes",
+	},
+	ReasonSchemaMigrationMissing: {
+		Code:    CodeFailedPrecondition,
+		Meaning: "no migration is registered to upgrade a stored schema to the current one",
+		Fix:     "upgrade to a gty build that includes the migration, or start a new session",
 	},
 }
 

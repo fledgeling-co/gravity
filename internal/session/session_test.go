@@ -1,0 +1,145 @@
+package session
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/lprhodes/gravity/internal/errs"
+)
+
+func TestCreateAppendAndRead(t *testing.T) {
+	root := t.TempDir()
+	s, err := Create(root, "sess-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Append(Event{Type: EventUserTurn, Turn: 1, Data: map[string]any{"text": "hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(Event{Type: EventOutcome, Turn: 1, Data: map[string]any{"outcome": "done"}}); err != nil {
+		t.Fatal(err)
+	}
+	evs, err := s.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// session_start + 2 appended
+	if len(evs) != 3 {
+		t.Fatalf("got %d events, want 3", len(evs))
+	}
+	if evs[0].Type != EventSessionStart {
+		t.Errorf("first event = %s, want session_start", evs[0].Type)
+	}
+	for i, e := range evs {
+		if e.Seq != i+1 {
+			t.Errorf("event %d seq = %d, want %d", i, e.Seq, i+1)
+		}
+		if e.Time.IsZero() {
+			t.Errorf("event %d has no timestamp", i)
+		}
+	}
+}
+
+// SESS-6: a newer schema is refused, not misread.
+func TestSchemaTooNew(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "future")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(meta{ID: "future", Schema: SchemaVersion + 5})
+	os.WriteFile(filepath.Join(dir, metaName), b, 0o644)
+
+	_, err := Open(root, "future")
+	var ge *errs.Error
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonSchemaTooNew {
+		t.Fatalf("Open of a newer schema: err = %v, want SCHEMA_TOO_NEW", err)
+	}
+}
+
+// SESS-5: one writer; a second attach is read-only and cannot append.
+func TestSingleWriterLock(t *testing.T) {
+	root := t.TempDir()
+	s1, err := Create(root, "locked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close()
+
+	s2, err := Open(root, "locked")
+	if err != nil {
+		t.Fatalf("second open should attach read-only, got error: %v", err)
+	}
+	defer s2.Close()
+	if !s2.ReadOnly {
+		t.Fatal("second attach is not read-only")
+	}
+	err = s2.Append(Event{Type: EventUserTurn})
+	var ge *errs.Error
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonSessionReadOnly {
+		t.Fatalf("append on read-only: err = %v, want SESSION_READ_ONLY", err)
+	}
+
+	// once the writer closes, a fresh open can write
+	s1.Close()
+	s3, err := Open(root, "locked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s3.Close()
+	if s3.ReadOnly {
+		t.Fatal("after the writer closed, the session is still read-only")
+	}
+	if err := s3.Append(Event{Type: EventUserTurn, Turn: 2}); err != nil {
+		t.Fatalf("writer could not append: %v", err)
+	}
+}
+
+// SESS-2: resume continues the sequence counter from the log.
+func TestResumeContinuesSeq(t *testing.T) {
+	root := t.TempDir()
+	s, _ := Create(root, "resume")
+	s.Append(Event{Type: EventUserTurn, Turn: 1})
+	s.Append(Event{Type: EventModelDelta, Turn: 1})
+	s.Close()
+
+	s2, err := Open(root, "resume")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if err := s2.Append(Event{Type: EventOutcome, Turn: 1}); err != nil {
+		t.Fatal(err)
+	}
+	evs, _ := s2.Events()
+	last := evs[len(evs)-1]
+	if last.Seq != len(evs) {
+		t.Errorf("resumed seq = %d, want %d (contiguous)", last.Seq, len(evs))
+	}
+}
+
+// SESS-6: the migration loop runs each registered step and refuses a gap.
+func TestApplyMigrations(t *testing.T) {
+	dir := t.TempDir()
+	var ran []int
+	migs := map[int]migration{
+		1: func(string) error { ran = append(ran, 1); return nil },
+		2: func(string) error { ran = append(ran, 2); return nil },
+	}
+	if err := applyMigrations(dir, 1, 3, migs); err != nil {
+		t.Fatalf("applyMigrations 1->3: %v", err)
+	}
+	if len(ran) != 2 || ran[0] != 1 || ran[1] != 2 {
+		t.Errorf("migrations ran = %v, want [1 2]", ran)
+	}
+	// a missing step is refused
+	err := applyMigrations(dir, 1, 4, migs) // no migration for 3
+	var ge *errs.Error
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonSchemaMigrationMissing {
+		t.Fatalf("missing migration: err = %v, want SCHEMA_MIGRATION_MISSING", err)
+	}
+}
