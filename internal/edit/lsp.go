@@ -26,6 +26,12 @@ type LSPServer struct {
 	Command    string
 	Args       []string
 	LanguageID string // the LSP languageId, e.g. "go"
+	// Dir is the working directory the server runs in (the workspace root); "" uses
+	// the process's cwd.
+	Dir string
+	// Wrap, when set, rewrites the argv before the server runs — the sandbox
+	// wrapper, so a language server is confined like any other subprocess (SBX-1).
+	Wrap func(argv []string) []string
 }
 
 // LSPDiagnostic is one diagnostic, flattened from the protocol.
@@ -47,7 +53,12 @@ func (s LSPServer) Diagnose(ctx context.Context, uri, text string, timeout time.
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(cctx, s.Command, s.Args...)
+	argv := append([]string{s.Command}, s.Args...)
+	if s.Wrap != nil {
+		argv = s.Wrap(argv)
+	}
+	cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
+	cmd.Dir = s.Dir
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

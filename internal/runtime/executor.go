@@ -91,12 +91,30 @@ func (e *Executor) diagnose(path string) string {
 	if srv == nil {
 		return ""
 	}
-	abs := filepath.Join(e.WS.Root, path)
+	// Resolve through the workspace so a path cannot escape it (same validation as
+	// the write), and run the language server under the same sandbox policy as
+	// run_command (SBX-1) so a configured server is not an unsandboxed subprocess.
+	abs, err := e.WS.Resolve(path)
+	if err != nil {
+		return ""
+	}
 	data, err := os.ReadFile(abs)
 	if err != nil {
 		return ""
 	}
-	ds, err := srv.Diagnose(context.Background(), "file://"+abs, string(data), 10*time.Second)
+	run := *srv
+	run.Dir = e.WS.Root
+	if e.Sandbox == sandbox.StateBwrap || e.Sandbox == sandbox.StatePartial {
+		state, root, home := e.Sandbox, e.WS.Root, e.Home
+		run.Wrap = func(argv []string) []string {
+			wrapped, _, werr := sandbox.WrapCommand(state, root, home, sandbox.NetworkPolicy{}, argv)
+			if werr != nil {
+				return argv
+			}
+			return wrapped
+		}
+	}
+	ds, err := run.Diagnose(context.Background(), "file://"+abs, string(data), 10*time.Second)
 	if err != nil || len(ds) == 0 {
 		return ""
 	}
