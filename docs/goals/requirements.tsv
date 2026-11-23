@@ -169,9 +169,9 @@ SESS-4	todo
 SESS-5	done	internal/session flock single-writer lock; read-only attach refuses Append; TestSingleWriterLock
 SESS-6	done	internal/session schema version + migrate-forward loop + SCHEMA_TOO_NEW refusal; TestSchemaTooNew, TestApplyMigrations
 SHELL-1	done	internal/shell Runner.Run: own process group, explicit Dir, env allowlist, timeout; TestRunBasic, TestRunExitCode, TestRunCwd, TestEnvAllowlist
-SHELL-2	todo	
-SHELL-3	todo	
-SHELL-4	todo	
+SHELL-2	done	internal/shell JobManager.Start→job id + List; background mode; TestJobBasicAndExit, TestJobIncrementalAndList
+SHELL-3	done	internal/shell Status(waitSeconds) returns on exit or new output (sync.Cond + timer), not a full sleep; TestJobIncrementalAndList
+SHELL-4	done	internal/shell ReadySpec readiness by output regex or TCP port poll; TestJobReadyRegex
 SHELL-5	done	internal/shell output capture + ShapeOutput head/tail with omitted count; TestShapeOutput
 SHELL-6	done	internal/shell Cancel SIGTERM + WaitDelay force-kill within ~1s grace; TestRunTimeout
 SHELL-7	done	internal/shell Setpgid + process-group SIGTERM on cancel (no orphans); TestRunTimeout
@@ -192,14 +192,14 @@ TUI-15	todo
 TUI-16	todo	
 TUI-17	done	internal/theme ContrastRatio (WCAG) + palette meets AA (body≥4.5, glyphs≥3) in dark; TestPaletteContrast, TestContrastRatioKnown
 TUI-18	done	internal/tui Label word-forms + Status labelled fields → meaning never colour-alone; TestGlyphs, TestStatusRender
-TUI-19	todo	
+TUI-19	done	internal/tui/splash cell-accurate launch sequence + docs/design/tui gravity-intro mocks (PRD TUI-19)
 TUI-2	done	internal/theme working Gemini palette (Surface #1A1D24, Accent #8AB4F8, Google status tokens) per §16.2; docs/design/tui mock
 TUI-3	done	internal/theme DetectDepth (none/16/256/truecolor via NO_COLOR/COLORTERM/TERM) + ResolveMode light/dark; TestDetectDepth, TestResolveMode
 TUI-4	todo	
 TUI-5	done	internal/tui Bubble Tea app, one render loop on bubbletea+lipgloss; cmd/gty entry; internal/tui/app.go
 TUI-6	todo	
 TUI-7	done	internal/tui Status.Render: account/model/thinking/mode/sandbox/ctx%/quota%/cache%/tokens/dollars; TestStatusRender
-TUI-8	todo	
+TUI-8	done	internal/tui RenderReceipt (⏺/⎿ one-line, expand hint) + ClassifyDiffLine + RenderTopicHeading; TestReceiptAndDiff
 TUI-9	todo	
 VER-1	todo	
 VER-2	todo	

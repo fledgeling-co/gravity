@@ -37,6 +37,29 @@ func TestSlashCommands(t *testing.T) {
 	}
 }
 
+// TUI-8: tool-call receipt, diff classification, topic heading.
+func TestReceiptAndDiff(t *testing.T) {
+	call, res := RenderReceipt("Update", "routes/auth.ts", "+18 −0", true)
+	if !strings.HasPrefix(call, "⏺ Update(") || !strings.Contains(res, "⎿") {
+		t.Errorf("receipt wrong: %q / %q", call, res)
+	}
+	if !strings.Contains(res, "ctrl+o") {
+		t.Error("expandable receipt should carry the expand hint")
+	}
+	if ClassifyDiffLine("  16  + added") != DiffAdd {
+		t.Error("added line not classified")
+	}
+	if ClassifyDiffLine("  18  − removed") != DiffRemove {
+		t.Error("removed line not classified")
+	}
+	if ClassifyDiffLine("  15    context") != DiffContext {
+		t.Error("context line not classified")
+	}
+	if !strings.Contains(RenderTopicHeading("Verifying"), "Verifying") {
+		t.Error("topic heading missing title")
+	}
+}
+
 // TUI-7: the status line carries all its fields, labelled (TUI-18).
 func TestStatusRender(t *testing.T) {
 	s := Status{Account: "luke·NH3", Model: "argon", Thinking: "high", Mode: "accept-edits",
