@@ -4,8 +4,8 @@
 package main
 
 import (
+	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -15,7 +15,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/lprhodes/gravity/internal/account"
-	"github.com/lprhodes/gravity/internal/errs"
 	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
@@ -43,8 +42,9 @@ func run(args []string) int {
 	noSplash := false
 	promptText := ""
 	format := "text"
-	permission := "ask" // the safe default (config permission.mode, §12.2)
-	backend := ""       // --backend override: "", "subscription" or "api-key"
+	permission := "ask"   // the safe default (config permission.mode, §12.2)
+	backend := ""         // --backend override: "", "subscription" or "api-key"
+	screenReader := false // --screen-reader: linear accessible session (TUI-13)
 	var rest []string
 
 	for i := 0; i < len(args); i++ {
@@ -73,6 +73,8 @@ func run(args []string) int {
 			permission = a[len("--permission="):]
 		case strings.HasPrefix(a, "--backend="):
 			backend = a[len("--backend="):]
+		case a == "--screen-reader":
+			screenReader = true
 		default:
 			rest = append(rest, a)
 		}
@@ -86,6 +88,9 @@ func run(args []string) int {
 	// Headless run (CLI-4): -p drives a task with no TUI.
 	if promptText != "" {
 		return runHeadless(promptText, format, permission, backend)
+	}
+	if screenReader {
+		return runScreenReader(permission, backend)
 	}
 
 	// Subcommand dispatch (CLI-4): a known group routes to its package.
@@ -226,85 +231,15 @@ func runHeadless(promptText, format, permission, backend string) int {
 		return outcome.ExitError
 	}
 
-	// Select the backend by the active account's mode (decision 2026-11-24,
-	// option N); --backend overrides. A subscription account disabled for a ToS
-	// violation is blocked here, before any network call (AUTH-13a).
-	store, _ := account.Load(accountsPath())
-	active, hasActive := account.Account{}, false
-	if store != nil {
-		active, hasActive = store.Active()
+	l, mcpEnv, code := prepareLoop(cwd, modelID, mode, backend)
+	if code != 0 {
+		return code
 	}
-	choice := resolveBackend(active, hasActive, backend)
-	if choice.Blocked != "" {
-		fmt.Fprintln(os.Stderr, "gty:", choice.Blocked)
-		return outcome.ExitError
-	}
-
-	mcpEnv := buildEnvironment(cwd)
 	defer mcpEnv.Close()
-	webSearch := webSearchEnabled() && mode.AllowsExternalTools()
-
-	var transport model.Transport
-	if choice.Mode == account.Subscription {
-		res := buildSubscriptionTransport(modelID)
-		if res.TOSViolation && hasActive {
-			if store.MarkTOSDisabled(active.ID) {
-				_ = store.Save(accountsPath()) // latch so later runs stop before any network call
-			}
-		}
-		if res.Blocked != "" {
-			fmt.Fprintln(os.Stderr, "gty:", res.Blocked)
-			return outcome.ExitError
-		}
-		transport = res.Transport
-	} else {
-		apiKey := resolveAPIKey()
-		if apiKey == "" {
-			fmt.Fprintln(os.Stderr, "gty: headless runs need an api-key account; run gty auth login and select one, or set GEMINI_API_KEY")
-			return outcome.ExitError
-		}
-		extra := allModelDecls(mcpEnv)
-		if delegationEnabled() {
-			extra = append(extra, delegateDeclaration())
-		}
-		apiTransport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearch, extra...)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "gty:", err)
-			return outcome.ExitError
-		}
-		transport = apiTransport
-	}
-
-	l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(true), modelID, loop.Budget{MaxTurns: 50})
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "gty:", err)
-		return outcome.ExitError
-	}
-	l.Mode = mode                    // gate every tool call (§12.2); headless has no approver
-	l.EnvSnapshot = envSnapshot(cwd) // turn-0 environment context (LOOP-7)
-	mcpEnv.ApplyTo(l)
-	if delegationEnabled() {
-		l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks) // AGENT-1/2/4
-	}
 	if sess, sid := startSession(cwd); sess != nil {
 		l.Session = sess // persist the run (SESS-1), so gty sessions list|search read it
 		l.SessionID = sid
 		defer sess.Close()
-	}
-	// A generation-time TOS_VIOLATION (the banned account's bootstrap passes; only
-	// generation 403s) latches the account so later runs stop before any network
-	// call (AUTH-13a). It is terminal and never swaps backend.
-	if choice.Mode == account.Subscription && hasActive {
-		l.Failover = func(err error) (model.Transport, string) {
-			var ae *errs.Error
-			if errors.As(err, &ae) && ae.Reason == errs.ReasonTOSViolation {
-				if store.MarkTOSDisabled(active.ID) {
-					_ = store.Save(accountsPath())
-				}
-				return nil, account.DecideRefusal(account.RefusalTOSViolation).Fix
-			}
-			return nil, ""
-		}
 	}
 	return runtime.RunHeadless(context.Background(), l, promptText, f, os.Stdout)
 }
@@ -349,4 +284,68 @@ usage:
   gty splash [--frame N]      play or print the launch animation (demo)
   gty version                 print the version
 `)
+}
+
+// runScreenReader is the --screen-reader session (TUI-13): a linear, append-only
+// transcript with no cursor movement, for a screen reader. Each prompt is read
+// from stdin and run through a wired loop; the reply and each tool receipt are
+// emitted as labelled plain-text lines. An empty line quits.
+func runScreenReader(permission, backend string) int {
+	mode := runtime.PermissionMode(permission)
+	if !runtime.ValidMode(mode) {
+		fmt.Fprintf(os.Stderr, "gty: unknown --permission %q\n", permission)
+		return outcome.ExitUsage
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gty:", err)
+		return outcome.ExitError
+	}
+	modelID := defaultModel
+	if m := os.Getenv("GRAVITY_MODEL_DEFAULT"); m != "" {
+		modelID = m
+	}
+	sr := tui.NewScreenReader(os.Stdout)
+	sr.Line("gravity", "screen-reader mode. Type a request; an empty line quits.")
+	sess, sid := startSession(cwd)
+	if sess != nil {
+		defer sess.Close()
+	}
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for {
+		fmt.Fprint(os.Stdout, "you: ")
+		if !scanner.Scan() {
+			break
+		}
+		p := strings.TrimSpace(scanner.Text())
+		if p == "" {
+			break
+		}
+		l, env, code := prepareLoop(cwd, modelID, mode, backend)
+		if code != 0 {
+			return code
+		}
+		if sess != nil {
+			l.Session, l.SessionID = sess, sid
+		}
+		l.OnTool = func(name string, ok bool) {
+			mark := "ok"
+			if !ok {
+				mark = "failed"
+			}
+			sr.Line("tool", name+" ("+mark+")")
+		}
+		res, runErr := l.Run(context.Background(), p)
+		env.Close()
+		if runErr != nil {
+			sr.Line("error", runErr.Error())
+			continue
+		}
+		if res.Text != "" {
+			sr.Line("gravity", res.Text)
+		}
+		sr.Line("", "["+string(res.Outcome)+"]")
+	}
+	return outcome.ExitDone
 }

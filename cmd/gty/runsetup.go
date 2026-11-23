@@ -1,0 +1,97 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/lprhodes/gravity/internal/account"
+	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/lprhodes/gravity/internal/loop"
+	"github.com/lprhodes/gravity/internal/model"
+	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/lprhodes/gravity/internal/prompt"
+	"github.com/lprhodes/gravity/internal/runtime"
+)
+
+// prepareLoop builds a fully-wired loop for a non-TUI run (headless or
+// screen-reader): it selects the backend by the active account's mode (decision
+// 2026-11-24, honouring --backend and the ToS latch), builds the transport,
+// assembles the loop, and wires the permission mode, the turn-0 environment
+// snapshot, the MCP/skills/hooks environment, delegation, and the generation-time
+// ToS latch. It returns the loop, the environment to Close, and an exit code; a
+// non-zero code means an error was already reported and the caller should return
+// it. The caller attaches the session (so a REPL can share one across turns).
+func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend string) (*runtime.Loop, *runtime.Environment, int) {
+	store, _ := account.Load(accountsPath())
+	active, hasActive := account.Account{}, false
+	if store != nil {
+		active, hasActive = store.Active()
+	}
+	choice := resolveBackend(active, hasActive, backend)
+	if choice.Blocked != "" {
+		fmt.Fprintln(os.Stderr, "gty:", choice.Blocked)
+		return nil, nil, outcome.ExitError
+	}
+
+	mcpEnv := buildEnvironment(cwd)
+	webSearch := webSearchEnabled() && mode.AllowsExternalTools()
+
+	var transport model.Transport
+	if choice.Mode == account.Subscription {
+		res := buildSubscriptionTransport(modelID)
+		if res.TOSViolation && hasActive && store.MarkTOSDisabled(active.ID) {
+			_ = store.Save(accountsPath())
+		}
+		if res.Blocked != "" {
+			fmt.Fprintln(os.Stderr, "gty:", res.Blocked)
+			mcpEnv.Close()
+			return nil, nil, outcome.ExitError
+		}
+		transport = res.Transport
+	} else {
+		apiKey := resolveAPIKey()
+		if apiKey == "" {
+			fmt.Fprintln(os.Stderr, "gty: this run needs an api-key account; run gty auth login and select one, or set GEMINI_API_KEY")
+			mcpEnv.Close()
+			return nil, nil, outcome.ExitError
+		}
+		extra := allModelDecls(mcpEnv)
+		if delegationEnabled() {
+			extra = append(extra, delegateDeclaration())
+		}
+		t, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearch, extra...)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gty:", err)
+			mcpEnv.Close()
+			return nil, nil, outcome.ExitError
+		}
+		transport = t
+	}
+
+	l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(true), modelID, loop.Budget{MaxTurns: 50})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gty:", err)
+		mcpEnv.Close()
+		return nil, nil, outcome.ExitError
+	}
+	l.Mode = mode
+	l.EnvSnapshot = envSnapshot(cwd) // LOOP-7
+	mcpEnv.ApplyTo(l)
+	if delegationEnabled() {
+		l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks) // AGENT-1/2/4
+	}
+	if choice.Mode == account.Subscription && hasActive {
+		l.Failover = func(e error) (model.Transport, string) {
+			var ae *errs.Error
+			if errors.As(e, &ae) && ae.Reason == errs.ReasonTOSViolation {
+				if store.MarkTOSDisabled(active.ID) {
+					_ = store.Save(accountsPath())
+				}
+				return nil, account.DecideRefusal(account.RefusalTOSViolation).Fix
+			}
+			return nil, ""
+		}
+	}
+	return l, mcpEnv, 0
+}
