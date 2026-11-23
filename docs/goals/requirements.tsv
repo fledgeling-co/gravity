@@ -14,11 +14,11 @@ AUTH-15	todo
 AUTH-16	todo	
 AUTH-16a	todo	
 AUTH-17	todo	
-AUTH-2	todo	
-AUTH-3	todo	
-AUTH-4	todo	
-AUTH-5	todo	
-AUTH-6	todo	
+AUTH-2	done	internal/agyauth Identity.UserAgent (built antigravity/cli UA, GOOS/GOARCH); TestUserAgent
+AUTH-3	done	internal/agyauth ScanChangelist + ReadVersion (devnull stdin/stderr, bounded) + ParseVersion; TestScanChangelist, TestParseVersion, TestReadVersionMissingBinary
+AUTH-4	done	internal/agyauth AuthMethod classification (business/paygo/standard-tier/free-tier) + default; TestAuthMethod
+AUTH-5	done	internal/agyauth NewPKCE/RandomState/AuthorizeURL/TokenExchangeForm/RefreshForm; TestPKCE, TestAuthorizeURL, TestTokenForms
+AUTH-6	done	internal/agyauth ScanCreds/ScanBinary (id×secret pairings, memoised per path+mtime+size); TestScanCreds, TestScanBinary
 AUTH-7	todo	
 AUTH-8	todo	
 AUTH-9	todo	
