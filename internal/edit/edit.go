@@ -258,3 +258,38 @@ func atomicWrite(path string, data []byte) error {
 	}
 	return os.Rename(tmp, path)
 }
+
+// Write creates a file or replaces one that was read this session (EDIT-1 for a
+// replace; a new file is allowed). The write is atomic (EDIT-4). A replace of an
+// existing file requires it to have been read and unchanged since (EDIT-1/2), the
+// same guard Apply uses, so write_to_file cannot clobber an unseen or
+// externally-changed file.
+func (e *Engine) Write(path string, content []byte) error {
+	real, err := e.ws.Resolve(path)
+	if err != nil {
+		return err
+	}
+	if fi, statErr := os.Stat(real); statErr == nil {
+		if fi.IsDir() {
+			return errs.New(errs.ReasonEditTargetNotUnique, "path is a directory: "+path,
+				map[string]string{"path": path})
+		}
+		if !e.tracker.WasRead(path) {
+			return errs.New(errs.ReasonEditReadBeforeWrite, "file exists but was not read this session: "+path,
+				map[string]string{"path": path})
+		}
+		cur, readErr := os.ReadFile(real)
+		if readErr != nil {
+			return readErr
+		}
+		if !e.tracker.Matches(path, cur) {
+			return errs.New(errs.ReasonEditStaleRead, "file changed since it was read: "+path,
+				map[string]string{"path": path})
+		}
+	}
+	if err := atomicWrite(real, content); err != nil {
+		return err
+	}
+	e.tracker.Record(path, content)
+	return nil
+}

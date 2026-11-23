@@ -1,0 +1,476 @@
+// Package runtime assembles the tested components into a running agent (PRD §5.2,
+// §7): the tool executor here maps a model-issued tool call to its implementation,
+// and loop.go drives a turn. The components (model transport, edit engine, shell,
+// workspace, plan, session) are built and tested on their own; this package is the
+// wiring the PRD calls "the runtime" that the loop logic consults.
+package runtime
+
+import (
+	"context"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/lprhodes/gravity/internal/edit"
+	"github.com/lprhodes/gravity/internal/model"
+	"github.com/lprhodes/gravity/internal/plan"
+	"github.com/lprhodes/gravity/internal/shell"
+	"github.com/lprhodes/gravity/internal/tools"
+	"github.com/lprhodes/gravity/internal/workspace"
+)
+
+// ToolResult is what a tool call produced, fed back to the model as a
+// FunctionResponse and recorded as an observation (LOOP-2).
+type ToolResult struct {
+	Output  string
+	IsError bool
+}
+
+// Executor runs a model-issued tool call against the real subsystems. It owns no
+// loop state; the loop driver calls Execute and records the result. The
+// `delegate` tool is handled by the loop driver, which can build subagents, not
+// here.
+type Executor struct {
+	WS     *workspace.Workspace
+	Edit   *edit.Engine
+	Shell  *shell.Runner
+	Jobs   *shell.JobManager
+	Plan   *plan.Plan
+	Ignore *workspace.Ignorer
+	// OnTopic receives update_topic calls (PROMPT-7); nil ignores them.
+	OnTopic func(title, summary string)
+}
+
+// outputCap bounds a tool result's text (TOOL-4); CapOutput shapes the overflow.
+const grepMatchCap = 200
+
+// Execute dispatches a tool call to its implementation (§9). An unknown tool is
+// an error result, not a panic, so a hallucinated tool name ends the call
+// cleanly.
+func (e *Executor) Execute(ctx context.Context, call model.FunctionCall) ToolResult {
+	switch call.Name {
+	case "view_file":
+		return e.viewFile(call.Args)
+	case "view_file_outline":
+		return e.outline(call.Args)
+	case "grep_search":
+		return e.grep(call.Args)
+	case "find_by_name":
+		return e.findByName(call.Args)
+	case "list_dir":
+		return e.listDir(call.Args)
+	case "edit":
+		return e.applyEdit(call.Args)
+	case "write_to_file":
+		return e.writeFile(call.Args)
+	case "run_command":
+		return e.runCommand(ctx, call.Args)
+	case "command_status":
+		return e.commandStatus(call.Args)
+	case "update_plan":
+		return e.updatePlan(call.Args)
+	case "update_topic":
+		return e.updateTopic(call.Args)
+	default:
+		return errResult("unknown tool %q", call.Name)
+	}
+}
+
+func (e *Executor) viewFile(args map[string]any) ToolResult {
+	path := argString(args, "path")
+	if path == "" {
+		return errResult("view_file needs a path")
+	}
+	v, err := e.WS.View(path)
+	if err != nil {
+		return errResult("%v", err)
+	}
+	if v.Binary {
+		return ToolResult{Output: fmt.Sprintf("%s is a binary file (%d bytes)", v.Path, v.Size)}
+	}
+	if v.Truncated {
+		return ToolResult{Output: fmt.Sprintf("%s (%d lines, %s)\n--- head ---\n%s\n--- tail ---\n%s",
+			v.Path, v.Lines, v.Note, v.Head, v.Tail)}
+	}
+	return ToolResult{Output: v.Content}
+}
+
+func (e *Executor) outline(args map[string]any) ToolResult {
+	path := argString(args, "path")
+	real, err := e.WS.Resolve(path)
+	if err != nil {
+		return errResult("%v", err)
+	}
+	data, err := os.ReadFile(real)
+	if err != nil {
+		return errResult("%v", err)
+	}
+	var lines []string
+	if strings.HasSuffix(path, ".go") {
+		lines = goOutline(data)
+	}
+	if lines == nil {
+		lines = heuristicOutline(data)
+	}
+	if len(lines) == 0 {
+		return ToolResult{Output: "no top-level symbols found in " + path}
+	}
+	return ToolResult{Output: strings.Join(lines, "\n")}
+}
+
+// goOutline lists Go top-level declarations with line numbers, via the parser.
+func goOutline(src []byte) []string {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "src.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil // fall back to the heuristic
+	}
+	var out []string
+	for _, d := range f.Decls {
+		switch decl := d.(type) {
+		case *ast.FuncDecl:
+			recv := ""
+			if decl.Recv != nil && len(decl.Recv.List) > 0 {
+				recv = "(" + typeString(decl.Recv.List[0].Type) + ") "
+			}
+			out = append(out, fmt.Sprintf("L%d\tfunc %s%s", fset.Position(decl.Pos()).Line, recv, decl.Name.Name))
+		case *ast.GenDecl:
+			for _, spec := range decl.Specs {
+				switch s := spec.(type) {
+				case *ast.TypeSpec:
+					out = append(out, fmt.Sprintf("L%d\ttype %s", fset.Position(s.Pos()).Line, s.Name.Name))
+				case *ast.ValueSpec:
+					for _, n := range s.Names {
+						out = append(out, fmt.Sprintf("L%d\t%s %s", fset.Position(n.Pos()).Line, decl.Tok, n.Name))
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func typeString(e ast.Expr) string {
+	switch t := e.(type) {
+	case *ast.StarExpr:
+		return "*" + typeString(t.X)
+	case *ast.Ident:
+		return t.Name
+	default:
+		return ""
+	}
+}
+
+// heuristicOutline matches lines that look like a top-level declaration in common
+// languages (no leading indentation, a declaration keyword). It is deliberately a
+// heuristic for languages without a built-in parser; Go uses the real parser.
+var declRe = regexp.MustCompile(`^(export\s+)?(async\s+)?(public\s+|private\s+|protected\s+|static\s+)*(func|function|def|class|struct|interface|type|enum|trait|impl|fn|const|var|let)\b`)
+
+func heuristicOutline(src []byte) []string {
+	var out []string
+	for i, line := range strings.Split(string(src), "\n") {
+		if line == "" || line[0] == ' ' || line[0] == '\t' {
+			continue
+		}
+		if declRe.MatchString(line) {
+			out = append(out, fmt.Sprintf("L%d\t%s", i+1, strings.TrimRight(line, "{ ")))
+		}
+	}
+	return out
+}
+
+func (e *Executor) grep(args map[string]any) ToolResult {
+	query := argString(args, "query")
+	if query == "" {
+		return errResult("grep_search needs a query")
+	}
+	re, err := regexp.Compile(query)
+	if err != nil {
+		return errResult("invalid regex: %v", err)
+	}
+	root, err := e.WS.Resolve(argStringOr(args, "path", "."))
+	if err != nil {
+		return errResult("%v", err)
+	}
+	var matches []string
+	capped := false
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || capped {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, p)
+		if e.Ignore != nil && rel != "." && e.Ignore.Match(rel, d.IsDir()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil || workspace.IsBinary(data) {
+			return nil
+		}
+		for ln, line := range strings.Split(string(data), "\n") {
+			if re.MatchString(line) {
+				matches = append(matches, fmt.Sprintf("%s:%d: %s", rel, ln+1, strings.TrimSpace(line)))
+				if len(matches) >= grepMatchCap {
+					capped = true
+					return filepath.SkipAll
+				}
+			}
+		}
+		return nil
+	})
+	if len(matches) == 0 {
+		return ToolResult{Output: "no matches for /" + query + "/"}
+	}
+	out := strings.Join(matches, "\n")
+	if capped {
+		out += fmt.Sprintf("\n… stopped at %d matches", grepMatchCap)
+	}
+	return ToolResult{Output: out}
+}
+
+func (e *Executor) findByName(args map[string]any) ToolResult {
+	pattern := argString(args, "pattern")
+	if pattern == "" {
+		return errResult("find_by_name needs a pattern")
+	}
+	root, err := e.WS.Resolve(".")
+	if err != nil {
+		return errResult("%v", err)
+	}
+	var found []string
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, p)
+		if e.Ignore != nil && rel != "." && e.Ignore.Match(rel, d.IsDir()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if ok, _ := filepath.Match(pattern, filepath.Base(p)); ok {
+			found = append(found, rel)
+		}
+		return nil
+	})
+	sort.Strings(found)
+	if len(found) == 0 {
+		return ToolResult{Output: "no files matching " + pattern}
+	}
+	return ToolResult{Output: strings.Join(found, "\n")}
+}
+
+func (e *Executor) listDir(args map[string]any) ToolResult {
+	real, err := e.WS.Resolve(argStringOr(args, "path", "."))
+	if err != nil {
+		return errResult("%v", err)
+	}
+	entries, err := os.ReadDir(real)
+	if err != nil {
+		return errResult("%v", err)
+	}
+	var out []string
+	for _, en := range entries {
+		if en.IsDir() {
+			out = append(out, en.Name()+"/")
+		} else {
+			info, _ := en.Info()
+			size := int64(0)
+			if info != nil {
+				size = info.Size()
+			}
+			out = append(out, fmt.Sprintf("%s\t%d bytes", en.Name(), size))
+		}
+	}
+	sort.Strings(out)
+	return ToolResult{Output: strings.Join(out, "\n")}
+}
+
+func (e *Executor) applyEdit(args map[string]any) ToolResult {
+	path := argString(args, "path")
+	rawEdits, _ := args["edits"].([]any)
+	if path == "" || len(rawEdits) == 0 {
+		return errResult("edit needs a path and a non-empty edits list")
+	}
+	var edits []edit.Edit
+	for _, re := range rawEdits {
+		m, _ := re.(map[string]any)
+		edits = append(edits, edit.Edit{
+			Target:        argString(m, "target"),
+			Replacement:   argString(m, "replacement"),
+			AllowMultiple: argBool(m, "allow_multiple"),
+		})
+	}
+	res, err := e.Edit.ApplyGated(path, edits)
+	if err != nil {
+		return errResult("%v", err)
+	}
+	msg := fmt.Sprintf("edited %s (%d change(s))", path, len(res.Rungs))
+	if res.Syntax.NewlyBroken {
+		if res.Reverted {
+			msg += "\nreverted: " + res.Syntax.Report(path)
+		} else {
+			msg += "\nwarning: " + res.Syntax.Report(path)
+		}
+	}
+	return ToolResult{Output: msg, IsError: res.Reverted}
+}
+
+func (e *Executor) writeFile(args map[string]any) ToolResult {
+	path := argString(args, "path")
+	if path == "" {
+		return errResult("write_to_file needs a path")
+	}
+	content := argString(args, "content")
+	if err := e.Edit.Write(path, []byte(content)); err != nil {
+		return errResult("%v", err)
+	}
+	return ToolResult{Output: fmt.Sprintf("wrote %s (%d bytes)", path, len(content))}
+}
+
+func (e *Executor) runCommand(ctx context.Context, args map[string]any) ToolResult {
+	command := argString(args, "command")
+	if command == "" {
+		return errResult("run_command needs a command")
+	}
+	opts := shell.Options{Dir: argString(args, "cwd")}
+	if argBool(args, "background") {
+		ready := shell.ReadySpec{}
+		if port := argInt(args, "ready_port"); port > 0 {
+			ready.Port = port
+		}
+		id, err := e.Jobs.Start(command, opts, ready)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		return ToolResult{Output: "started background job " + id}
+	}
+	res := e.Shell.Run(ctx, command, opts)
+	out := shell.ShapeOutput(res.Output, 200)
+	status := fmt.Sprintf("exit %d", res.ExitCode)
+	if res.TimedOut {
+		status = "timed out"
+	}
+	return ToolResult{Output: fmt.Sprintf("%s\n--- output ---\n%s", status, out), IsError: res.ExitCode != 0 || res.TimedOut}
+}
+
+func (e *Executor) commandStatus(args map[string]any) ToolResult {
+	id := argString(args, "job_id")
+	if id == "" {
+		return errResult("command_status needs a job_id")
+	}
+	st, err := e.Jobs.Status(id, argFloat(args, "wait_seconds"))
+	if err != nil {
+		return errResult("%v", err)
+	}
+	state := "running"
+	if !st.Running {
+		state = fmt.Sprintf("exited %d", st.ExitCode)
+	}
+	ready := ""
+	if st.Ready {
+		ready = " (ready)"
+	}
+	return ToolResult{Output: fmt.Sprintf("%s%s\n--- new output ---\n%s", state, ready, shell.ShapeOutput(st.Output, 200))}
+}
+
+func (e *Executor) updatePlan(args map[string]any) ToolResult {
+	rawItems, _ := args["items"].([]any)
+	if len(rawItems) == 0 {
+		return errResult("update_plan needs items")
+	}
+	np := &plan.Plan{}
+	for _, ri := range rawItems {
+		m, _ := ri.(map[string]any)
+		id := argString(m, "id")
+		if id == "" {
+			continue
+		}
+		if err := np.Add(id, argString(m, "text")); err != nil {
+			return errResult("%v", err)
+		}
+		if s := argString(m, "status"); s != "" && plan.ValidStatus(plan.Status(s)) {
+			_ = np.SetStatus(id, plan.Status(s))
+		}
+	}
+	*e.Plan = *np
+	return ToolResult{Output: fmt.Sprintf("plan updated: %d item(s), %d done", len(rawItems), e.Plan.Count(plan.Done))}
+}
+
+func (e *Executor) updateTopic(args map[string]any) ToolResult {
+	title := argString(args, "title")
+	if title == "" {
+		return errResult("update_topic needs a title")
+	}
+	if e.OnTopic != nil {
+		e.OnTopic(title, argString(args, "summary"))
+	}
+	return ToolResult{Output: "topic: " + title}
+}
+
+// CoreToolNames is the set of tools the executor handles (everything in the core
+// registry except delegate, which the loop driver owns).
+func CoreToolNames() []string {
+	var names []string
+	for _, t := range tools.Core().All() {
+		if t.Name != "delegate" {
+			names = append(names, t.Name)
+		}
+	}
+	return names
+}
+
+func errResult(format string, a ...any) ToolResult {
+	return ToolResult{Output: fmt.Sprintf(format, a...), IsError: true}
+}
+
+func argString(m map[string]any, k string) string {
+	if m == nil {
+		return ""
+	}
+	s, _ := m[k].(string)
+	return s
+}
+func argStringOr(m map[string]any, k, def string) string {
+	if s := argString(m, k); s != "" {
+		return s
+	}
+	return def
+}
+func argBool(m map[string]any, k string) bool {
+	if m == nil {
+		return false
+	}
+	b, _ := m[k].(bool)
+	return b
+}
+func argInt(m map[string]any, k string) int {
+	return int(argFloat(m, k))
+}
+func argFloat(m map[string]any, k string) float64 {
+	if m == nil {
+		return 0
+	}
+	switch v := m[k].(type) {
+	case float64:
+		return v
+	case int:
+		return float64(v)
+	}
+	return 0
+}
