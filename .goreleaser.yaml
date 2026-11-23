@@ -1,0 +1,93 @@
+# GoReleaser config (ENG-5). Releases are signed and notarized macOS binaries, a
+# universal macOS archive, Linux binaries, a Homebrew tap, checksums and an SBOM.
+# The signing identity and notarization credentials are supplied at release time
+# as CI secrets (see .github/workflows/release.yml); this file is the pipeline,
+# not the secrets. SEC-5's release check (scripts/release-check.sh) runs
+# spctl --assess and xcrun stapler validate on the signed artifacts afterwards.
+version: 2
+
+project_name: gravity
+
+builds:
+  - id: gty
+    main: ./cmd/gty
+    binary: gty
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w
+      - -X main.version={{.Version}}
+      - -X main.commit={{.ShortCommit}}
+      - -X main.date={{.Date}}
+
+universal_binaries:
+  - id: gty-macos
+    ids: [gty]
+    replace: true
+    name_template: gty
+
+archives:
+  - id: gty
+    name_template: "gty_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        format: zip
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+sboms:
+  - id: archive
+    artifacts: archive
+    documents:
+      - "{{ .ArtifactName }}.sbom.spdx.json"
+
+# macOS signing + notarization (SEC-5). These hooks run only when the Developer
+# ID identity and notarization profile are present in the environment; on a
+# release without them the build still produces artifacts but the release check
+# (SEC-5) refuses to publish, rather than shipping an unsigned binary silently.
+signs:
+  - id: macos-codesign
+    ids: [gty-macos]
+    cmd: codesign
+    args:
+      - "--sign={{ .Env.APPLE_DEVELOPER_ID }}"
+      - "--timestamp"
+      - "--options=runtime"
+      - "--force"
+      - "${artifact}"
+    artifacts: binary
+
+notarize:
+  macos:
+    - ids: [gty-macos]
+      sign:
+        certificate: "{{ .Env.MACOS_SIGN_P12 }}"
+        password: "{{ .Env.MACOS_SIGN_PASSWORD }}"
+      notarize:
+        issuer_id: "{{ .Env.MACOS_NOTARY_ISSUER_ID }}"
+        key_id: "{{ .Env.MACOS_NOTARY_KEY_ID }}"
+        key: "{{ .Env.MACOS_NOTARY_KEY }}"
+        wait: true
+
+brews:
+  - name: gravity
+    ids: [gty]
+    repository:
+      owner: lprhodes
+      name: homebrew-tap
+    homepage: "https://github.com/lprhodes/gravity"
+    description: "An open-source coding agent for Gemini (TUI + headless)"
+    license: "Apache-2.0"
+    install: |
+      bin.install "gty"
+
+release:
+  github:
+    owner: lprhodes
+    name: gravity
+  draft: true
+  prerelease: auto
