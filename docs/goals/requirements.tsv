@@ -118,9 +118,9 @@ MODEL-11	todo
 MODEL-12	todo	
 MODEL-13	todo	
 MODEL-2	todo	
-MODEL-3	todo	
-MODEL-4	todo	
-MODEL-5	todo	
+MODEL-3	done	internal/model ValidateSignatures (first call carries signature) + ValidateNoInterleave (all calls then all results); TestValidateSignatures, TestValidateNoInterleave
+MODEL-4	done	internal/model Request.Validate (no trailing model turn; GenerationConfig has no temperature/top_p/top_k fields); TestRequestValidate
+MODEL-5	done	internal/model ThinkingLevel low/medium/high + subscription-only xhigh→'100'; TestThinkingLevel
 MODEL-6	todo	
 MODEL-7	todo	
 MODEL-8	todo	

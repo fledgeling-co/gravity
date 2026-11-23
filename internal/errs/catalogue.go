@@ -24,6 +24,10 @@ const (
 	ReasonSessionLocked           Reason = "SESSION_LOCKED"
 	ReasonSessionReadOnly         Reason = "SESSION_READ_ONLY"
 	ReasonSchemaMigrationMissing  Reason = "SCHEMA_MIGRATION_MISSING"
+	ReasonModelPrefillUnsupported Reason = "MODEL_PREFILL_UNSUPPORTED"
+	ReasonThoughtSignatureMissing Reason = "THOUGHT_SIGNATURE_MISSING"
+	ReasonToolCallsInterleaved    Reason = "TOOL_CALLS_INTERLEAVED"
+	ReasonInvalidThinkingLevel    Reason = "INVALID_THINKING_LEVEL"
 )
 
 // entry is one catalogue row.
@@ -108,6 +112,26 @@ var catalogue = map[Reason]entry{
 		Code:    CodeFailedPrecondition,
 		Meaning: "no migration is registered to upgrade a stored schema to the current one",
 		Fix:     "upgrade to a gty build that includes the migration, or start a new session",
+	},
+	ReasonModelPrefillUnsupported: {
+		Code:    CodeFailedPrecondition,
+		Meaning: "a request must not end with a model turn; prefilling is no longer supported",
+		Fix:     "remove the trailing model turn; control format with the system instruction or structured outputs",
+	},
+	ReasonThoughtSignatureMissing: {
+		Code:    CodeFailedPrecondition,
+		Meaning: "the first function call of a model step is missing its thought signature",
+		Fix:     "preserve the thought signature exactly where it arrived; do not rebuild function-call parts",
+	},
+	ReasonToolCallsInterleaved: {
+		Code:    CodeFailedPrecondition,
+		Meaning: "tool calls and their results are interleaved",
+		Fix:     "return all calls, then all results, in the order the calls were made",
+	},
+	ReasonInvalidThinkingLevel: {
+		Code:    CodeInvalidArgument,
+		Meaning: "an unknown thinking level",
+		Fix:     "use low, medium or high (xhigh is reachable only on the subscription path)",
 	},
 }
 

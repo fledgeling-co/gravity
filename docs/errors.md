@@ -26,3 +26,7 @@ Reasons are `UPPER_SNAKE_CASE`, at most 63 characters, matching
 | `SESSION_LOCKED` | `ABORTED` | another process already holds the writer lock on this session | close the other `gty` on this session, or open it read-only or fork it |
 | `SESSION_READ_ONLY` | `FAILED_PRECONDITION` | this session is attached read-only, so it cannot be written | open the session as the sole writer, or fork it to make changes |
 | `SCHEMA_MIGRATION_MISSING` | `FAILED_PRECONDITION` | no migration is registered to upgrade a stored schema to the current one | upgrade to a `gty` build that includes the migration, or start a new session |
+| `MODEL_PREFILL_UNSUPPORTED` | `FAILED_PRECONDITION` | a request must not end with a model turn; prefilling is no longer supported | remove the trailing model turn; control format with the system instruction or structured outputs |
+| `THOUGHT_SIGNATURE_MISSING` | `FAILED_PRECONDITION` | the first function call of a model step is missing its thought signature | preserve the thought signature exactly where it arrived; do not rebuild function-call parts |
+| `TOOL_CALLS_INTERLEAVED` | `FAILED_PRECONDITION` | tool calls and their results are interleaved | return all calls, then all results, in the order the calls were made |
+| `INVALID_THINKING_LEVEL` | `INVALID_ARGUMENT` | an unknown thinking level | use `low`, `medium` or `high` (`xhigh` is reachable only on the subscription path) |
