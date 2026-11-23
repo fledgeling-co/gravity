@@ -39,11 +39,12 @@ func NewWorktree(ctx context.Context, repo, dir, branch string) (*Worktree, erro
 // Diff returns the worker's changes as a unified patch against HEAD, including
 // new files (AGENT-4). An empty string means the worker changed nothing.
 func (w *Worktree) Diff(ctx context.Context) (string, error) {
-	if _, err := run(ctx, w.Path, "git", "add", "-A"); err != nil {
+	if _, err := w.git(ctx, "add", "-A"); err != nil {
 		return "", err
 	}
-	// --cached so newly added files appear; --binary so the patch applies cleanly.
-	out, err := run(ctx, w.Path, "git", "diff", "--cached", "--binary", "HEAD")
+	// --cached so newly added files appear; --binary so the patch applies cleanly;
+	// --no-ext-diff/--no-textconv so no attacker-planted diff driver runs.
+	out, err := w.git(ctx, "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "HEAD")
 	if err != nil {
 		return "", err
 	}
@@ -79,4 +80,24 @@ func run(ctx context.Context, dir, name string, args ...string) (string, error) 
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// hardenedGit is the config a worker's worktree runs git under, so a worker that
+// plants hostile git config or hooks in its own checkout cannot turn a routine
+// `git add`/`git diff` into command execution (the worktree is written by a
+// model-driven worker, so its contents are untrusted). The edit engine already
+// denies writes to `.git` paths (SBX-2); this neutralises the config that would
+// matter even if one slipped through.
+var hardenedGit = []string{
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "core.fsmonitor=false",
+	"-c", "diff.external=",
+	"-c", "core.pager=cat",
+	"-c", "core.sshCommand=false",
+}
+
+// git runs a hardened git subcommand inside the worktree.
+func (w *Worktree) git(ctx context.Context, args ...string) (string, error) {
+	full := append(append([]string{}, hardenedGit...), args...)
+	return run(ctx, w.Path, "git", full...)
 }

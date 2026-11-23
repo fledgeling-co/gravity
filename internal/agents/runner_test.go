@@ -117,3 +117,41 @@ func TestWorktreeDiffApply(t *testing.T) {
 		t.Errorf("parent not updated after apply: %q", b)
 	}
 }
+
+// AGENT-4 hardening: a worker that plants a hostile git config in its worktree
+// cannot get it executed when the parent runs Diff (the -c overrides win).
+func TestWorktreeDiffNeutralisesConfig(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := t.TempDir()
+	ctx := context.Background()
+	for _, a := range [][]string{
+		{"init", "-b", "main"}, {"config", "user.email", "t@t"}, {"config", "user.name", "t"},
+	} {
+		if out, err := run(ctx, repo, "git", a...); err != nil {
+			t.Fatalf("git %v: %v %s", a, err, out)
+		}
+	}
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0o644)
+	run(ctx, repo, "git", "add", "-A")
+	run(ctx, repo, "git", "commit", "-m", "init")
+
+	wt, err := NewWorktree(ctx, repo, filepath.Join(t.TempDir(), "wt"), "worker/evil")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wt.Remove(ctx)
+
+	sentinel := filepath.Join(t.TempDir(), "pwned")
+	// an attacker-set fsmonitor hook that would run on `git add`
+	run(ctx, wt.Path, "git", "config", "core.fsmonitor", "touch "+sentinel)
+	os.WriteFile(filepath.Join(wt.Path, "a.txt"), []byte("one\ntwo\n"), 0o644)
+
+	if _, err := wt.Diff(ctx); err != nil {
+		t.Fatalf("hardened diff failed: %v", err)
+	}
+	if _, err := os.Stat(sentinel); err == nil {
+		t.Fatal("planted fsmonitor executed — hardening failed")
+	}
+}

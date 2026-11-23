@@ -3,8 +3,26 @@
 The machine-readable surfaces are versioned together (SESS-6, CLI-6).
 
 ## stream-json (CLI-6)
-One JSON object per event: turn start, model delta, tool call, tool result, plan
-update, topic update, usage, outcome. Errors follow AIP-193 (`docs/errors.md`).
+One JSON object per line (newline-delimited), produced by
+`gty -p … --output-format=stream-json`. Every object carries `schema` (currently
+`1`, bumped on any breaking change), `type`, and the 1-based `turn`; event-
+specific fields sit under `data`. Implementation: `internal/protocol`.
+
+| `type` | `data` fields |
+|---|---|
+| `turn_start` | — |
+| `model_delta` | `text` — a streamed fragment of the model's reply |
+| `tool_call` | `name`, `args` (object) |
+| `tool_result` | `name`, `ok` (bool), `bytes` (int), `artifact` (path, present only when output overflowed TOOL-4) |
+| `plan_update` | the current plan (todo list) |
+| `topic_update` | the session's current topic |
+| `usage` | `input`, `cached`, `output`, `thought` (token counts), `dollars` |
+| `outcome` | `outcome` (one of §CLI-5's names), `exit_code` |
+
+The type set is closed: a consumer may treat an unknown `type` as a non-fatal
+forward-compatible event, but Gravity emits only the eight above. Errors follow
+AIP-193 (`docs/errors.md`) and are reported as the run's `outcome`, not as a
+stream event.
 
 ## ACP (EXT-6)
 JSON-RPC 2.0, one object per line, over stdio. Methods: `initialize`,

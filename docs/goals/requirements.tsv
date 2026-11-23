@@ -33,7 +33,7 @@ CLI-2	done	internal/cli GlobalFlags (format/quiet/verbosity/project/location/con
 CLI-3	done	internal/cli ParseFormat NAME[ATTR](PROJ) over json/yaml/table/value/csv/none; TestParseFormat
 CLI-4	todo	
 CLI-5	done	internal/outcome Outcome.ExitCode (0 done,1 error,2 usage,3 unverified,4 blocked,5 approval,6 budget,7 stalled,130 interrupted); TestExitCodes, TestUsageAndInterruptCodes
-CLI-6	todo	
+CLI-6	done	internal/protocol stream-json: 8 closed event types, every object carries schema+type+turn, newline-delimited, concurrency-safe Writer; docs/protocol.md field table; TestEmitOnePerLine
 CLI-7	done	internal/cli HelpSections: NAME/SYNOPSIS/DESCRIPTION/FLAGS/GLOBAL FLAGS/EXAMPLES; TestHelpSections
 CLI-8	todo	
 COPY-1	done	internal/tui/strings Lint: no trailing full stop + sentence-case (not Title Case) on heading/label/button/list; TestLintCatchesViolations COPY-1
