@@ -31,6 +31,7 @@ const (
 	ReasonEditReadBeforeWrite     Reason = "EDIT_READ_BEFORE_WRITE"
 	ReasonEditStaleRead           Reason = "EDIT_STALE_READ"
 	ReasonFileTooLarge            Reason = "FILE_TOO_LARGE"
+	ReasonFileChangedOutside      Reason = "FILE_CHANGED_OUTSIDE"
 )
 
 // entry is one catalogue row.
@@ -150,6 +151,11 @@ var catalogue = map[Reason]entry{
 		Code:    CodeFailedPrecondition,
 		Meaning: "the file is larger than the size ceiling for reading or editing whole",
 		Fix:     "use a line range or grep_search, or raise the ceiling in config",
+	},
+	ReasonFileChangedOutside: {
+		Code:    CodeAborted,
+		Meaning: "a file changed outside Gravity since it was last written, so the rewind was refused",
+		Fix:     "re-read the file; rewind cannot safely restore a file that was edited outside Gravity",
 	},
 }
 

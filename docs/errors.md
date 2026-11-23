@@ -33,3 +33,4 @@ Reasons are `UPPER_SNAKE_CASE`, at most 63 characters, matching
 | `EDIT_READ_BEFORE_WRITE` | `FAILED_PRECONDITION` | an edit targets a file that was not read this session | read the file before editing it |
 | `EDIT_STALE_READ` | `ABORTED` | the file changed since it was read, so the edit was not applied | re-read the file and reapply the edit against its current contents |
 | `FILE_TOO_LARGE` | `FAILED_PRECONDITION` | the file is larger than the size ceiling for reading or editing whole | use a line range or `grep_search`, or raise the ceiling in config |
+| `FILE_CHANGED_OUTSIDE` | `ABORTED` | a file changed outside Gravity since it was last written, so the rewind was refused | re-read the file; rewind cannot safely restore a file that was edited outside Gravity |
