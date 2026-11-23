@@ -5,7 +5,7 @@ AGENT-3	done	internal/agents MaxDepth=1, MaxConcurrency=3, Limits token/wall; Te
 AGENT-4	done	internal/agents/worktree.go Worktree add/Diff/Apply/Remove: worker writes only in its git worktree, parent applies/rejects the diff; TestWorktreeDiffApply
 AGENT-5	done	internal/prompt Delegation section: when to delegate (independent/sizeable/read-heavy) and not (few calls / self-check); TestDelegationGuidance
 AUTH-1	done	internal/model/backend.go: BackendSubscription → CloudCodeHost/daily-, StreamGenerateContentURL has ?alt=sse; TestEndpointURLs + TestEnvelope
-AUTH-10	done	internal/model NewEnvelope adapts the internal request to the Cloud Code Assist envelope (sessionId/cascadeId/trajectoryId/modelInfo/labels); endpoints AUTH-1; TestEnvelope
+AUTH-10	done	internal/model NewEnvelope + transport UnwrapResponse; internal/runtime BuildSubscriptionTransport wraps the Cloud Code envelope + unwraps {"response":…}; TestBuildSubscriptionTransportEnvelope, TestDecodeSSEUnwrapResponse
 AUTH-11	done	internal/account/refusal.go DecideRefusal: every backend refusal is Terminal with a fix and SwapBackend=false; account failover stays explicit (AdvanceFailover); TestRefusalsAreTerminalNoSwap
 AUTH-12	done	internal/account Store Add/List/Switch/SetDefault (multiple accounts, keyring ref not secret); TestAddAndActive, TestSwitch
 AUTH-13	done	internal/account SetFailover + AdvanceFailover: explicit chain, metered step only if in chain, exhaustion→budget; TestFailover
@@ -31,9 +31,9 @@ CFG-6	done	internal/config/migrate.go MigrateAgy: maps instruction files/skills/
 CLI-1	done	internal/cli Parse: GROUP COMMAND positionals, --flag=value, --no-flag bools; TestParse, TestParseShortFlagRejected
 CLI-2	done	internal/cli GlobalFlags (format/quiet/verbosity/project/location/config) + IsGlobalFlag; TestGlobalFlags
 CLI-3	done	internal/cli ParseFormat NAME[ATTR](PROJ) over json/yaml/table/value/csv/none; TestParseFormat
-CLI-4	done	internal/cli/commands.go Registry: all 23 command groups from §15.3 with purpose + subcommands, LookupCommand/KnownCommand; TestRegistryCoversPRD/KnownCommand
-CLI-5	done	internal/outcome Outcome.ExitCode (0 done,1 error,2 usage,3 unverified,4 blocked,5 approval,6 budget,7 stalled,130 interrupted); TestExitCodes, TestUsageAndInterruptCodes
-CLI-6	done	internal/protocol stream-json: 8 closed event types, every object carries schema+type+turn, newline-delimited, concurrency-safe Writer; docs/protocol.md field table; TestEmitOnePerLine
+CLI-4	done	internal/cli/commands.go registry + cmd/gty dispatch: gty -p headless, info/doctor/tools/config/policy/sessions wired to packages; TestDispatch* + TestHeadless*
+CLI-5	done	internal/outcome ExitCode mapping surfaced by cmd/gty + internal/runtime RunHeadless (0 done, 1 error, 2 usage, 3 done_unverified, 6 budget, 7 stalled); TestHeadlessJSON exit codes
+CLI-6	done	internal/protocol stream-json emitted live by internal/runtime RunHeadless (turn_start/model_delta/usage/outcome); TestHeadlessStreamJSON
 CLI-7	done	internal/cli HelpSections: NAME/SYNOPSIS/DESCRIPTION/FLAGS/GLOBAL FLAGS/EXAMPLES; TestHelpSections
 CLI-8	done	internal/config ConfigDir honours XDG_CONFIG_HOME → ~/.config/gravity, configurations/<name>.yaml + RepoOverrideDir .gravity; TestConfigDirXDG
 COPY-1	done	internal/tui/strings Lint: no trailing full stop + sentence-case (not Title Case) on heading/label/button/list; TestLintCatchesViolations COPY-1
@@ -104,15 +104,15 @@ LOG-3	done	internal/diag Doctor.Run + Summary + StandardChecks: pass/fail line +
 LOG-4	done	internal/diag BundleContents states what gty doctor --bundle collects incl. redacted config; TestBundleContents
 LOOP-1	done	internal/agents CanWrite (only worker, in its own worktree) + session single-writer lock (SESS-5) + edit engine own all workspace writes; TestCanWrite, TestSingleWriterLock
 LOOP-10	done	internal/verify Checklist (completion check behind a flag, off by default); TestChecklist
-LOOP-2	done	internal/loop TurnSteps + PartitionCalls (independent reads concurrent, writes in emission order, results returned together); TestTurnStepsAndPartition
+LOOP-2	done	internal/runtime/loop.go drives the turn (assemble→stream→dispatch in emission order→record→decide); internal/loop pure logic consulted; TestLoopEndToEnd runs a real read→edit→verify→report cycle against a fake model
 LOOP-3	done	internal/loop DeterministicNextSpeaker (tool-result/empty→model, question→user, else ambiguous) + MaxAutoContinuations=2; TestDeterministicNextSpeaker
-LOOP-4	done	internal/loop Budget.Exceeded (turns/tokens/dollars/wall), zero=unlimited; TestBudgetExceeded
-LOOP-5	done	internal/loop IdenticalCalls(5), RepeatedChunk(50,10), IdleLimit=3; TestIdenticalCalls, TestRepeatedChunk
-LOOP-6	done	internal/loop Gate: finish done only if verification ran since last edit; TestCompletionGate
+LOOP-4	done	internal/runtime/loop.go enforces loop.Budget each turn, ends budget_exhausted with the budget name; TestLoopBudget
+LOOP-5	done	internal/runtime/loop.go loop.IdenticalCalls(5) ends stalled; internal/loop RepeatedChunk/IdleLimit; TestLoopDetectsStall
+LOOP-6	done	internal/runtime/loop.go completion gate: an edit needs a later verification command or the run ends done_unverified; TestLoopUnverified vs TestLoopEndToEnd
 LOOP-7	done	internal/loop EnvSnapshotCommand (pwd/ls-20/git/versions/pkg-mgrs/mem) capped at EnvSnapshotTimeout=15s, fails silently; TestEnvSnapshot
 LOOP-8	done	internal/loop DefaultPhaseThinking: plan/verify high, act medium; TestPhaseThinking
 LOOP-9	done	internal/loop TimeSignal elapsed/budget, off by default; TestTimeSignal
-MODEL-1	done	internal/model BackendKind (subscription/api-key/vertex/gateway/acp) + v1internal endpoints + content/part canonical history behind one interface; TestEndpointURLs, TestEnvelope
+MODEL-1	done	internal/model/transport.go HTTPTransport POSTs the envelope + DecodeSSE decodes the streamed Content/Parts; exercised end-to-end by internal/runtime loop against a fake SSE server + scripted model; TestHTTPTransportStream, TestLoopEndToEnd
 MODEL-10	done	internal/model/gateway.go BuildGatewayBody (Gemini roles→OpenAI messages, system+max_tokens) + GatewayRequest (chat/completions, Bearer); TestBuildGatewayBody/GatewayRequest
 MODEL-11	done	internal/model Registry: model ids as data (Gemini 4 family), Default + Register override; TestRegistry
 MODEL-12	done	deferred by design (not built for 1.0); content/part canonical history (MODEL-1) keeps a future stateless Interactions adapter single, not a rewrite
@@ -197,10 +197,10 @@ TUI-2	done	internal/theme working Gemini palette (Surface #1A1D24, Accent #8AB4F
 TUI-3	done	internal/theme DetectDepth (none/16/256/truecolor via NO_COLOR/COLORTERM/TERM) + ResolveMode light/dark; TestDetectDepth, TestResolveMode
 TUI-4	done	internal/theme/theme.go DiffAdd/DiffAddBG/DiffRemove/DiffRemoveBG from palette; TestDiffColours contrast ≥ large
 TUI-5	done	internal/tui Bubble Tea app, one render loop on bubbletea+lipgloss; cmd/gty entry; internal/tui/app.go
-TUI-6	done	internal/tui inline layout: firstrun (no side panel) + Status/RenderReceipt renderers; 80×24 floor in docs/design/tui main-ideal-80
+TUI-6	done	internal/tui/app.go live inline session: input, transcript, ⏺/⎿ receipts, status line, real header (model·mode·cwd); TestTUITypingAndSend, TestTUIHeaderIsReal
 TUI-7	done	internal/tui Status.Render: account/model/thinking/mode/sandbox/ctx%/quota%/cache%/tokens/dollars; TestStatusRender
 TUI-8	done	internal/tui RenderReceipt (⏺/⎿ one-line, expand hint) + ClassifyDiffLine + RenderTopicHeading; TestReceiptAndDiff
-TUI-9	done	internal/tui streaming render (model_delta events) + internal/perf StreamKeystrokeMaxMS=50 (PERF-6)
+TUI-9	done	internal/tui/app.go streams model text as it arrives via OnText→EvText into the transcript; internal/perf StreamKeystrokeMaxMS=50 (PERF-6); TestTUITypingAndSend
 VER-1	done	internal/loop Gate (LOOP-6 completion gate) + internal/verify Checklist (LOOP-10); TestCompletionGate, TestChecklist
 VER-2	done	internal/verify ReviewDefault=off + internal/agents Review kind (diff-only review subagent); TestChecklist, TestToolSubsets
 VER-3	done	internal/verify Attempts (≤5) + Select (tests then reviewer) + Pass1 reported separately from selected; TestAttempts, TestSelect, TestPass1
