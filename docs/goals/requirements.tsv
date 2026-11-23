@@ -94,15 +94,15 @@ GAPI-2	done	internal/gemapi BySlash slash↔tool map (policy-gated agent tools +
 GAPI-3	todo	
 GAPI-4	todo	
 GAPI-5	done	internal/gemapi MediaOutputPath writes generated media under the session dir; TestMediaOutputPath
-GIT-1	todo	
-GIT-2	todo	
-GIT-3	todo	
-GIT-4	todo	
+GIT-1	done	internal/git Classify: commit/add only ClassCommit (when the task asks); never auto push/branch (§9.4); TestClassify
+GIT-2	done	internal/git IsReadOnly: status/diff/log/show always allowed; TestReadOnly
+GIT-3	done	internal/git IsDestructive: push/force-push/branch-delete/hard-reset/clean-f/rebase/amend need confirmation or a flag; TestDestructive
+GIT-4	done	internal/git ClassCommit is the one commit path (/commit stages+commits agent changes); TestClassify
 LOG-1	done	internal/diag Logger JSON-line diagnostics with verbosity levels; TestLevelFiltering, TestNoneDisables, TestParseLevel
 LOG-2	done	internal/diag redacts msg+fields via internal/redact; TestRedactionInLog
-LOG-3	todo	
-LOG-4	todo	
-LOOP-1	todo	
+LOG-3	done	internal/diag Doctor.Run + Summary + StandardChecks: pass/fail line + fix each, no model tokens; TestDoctor
+LOG-4	done	internal/diag BundleContents states what gty doctor --bundle collects incl. redacted config; TestBundleContents
+LOOP-1	done	internal/agents CanWrite (only worker, in its own worktree) + session single-writer lock (SESS-5) + edit engine own all workspace writes; TestCanWrite, TestSingleWriterLock
 LOOP-10	done	internal/verify Checklist (completion check behind a flag, off by default); TestChecklist
 LOOP-2	done	internal/loop TurnSteps + PartitionCalls (independent reads concurrent, writes in emission order, results returned together); TestTurnStepsAndPartition
 LOOP-3	done	internal/loop DeterministicNextSpeaker (tool-result/empty→model, question→user, else ambiguous) + MaxAutoContinuations=2; TestDeterministicNextSpeaker
