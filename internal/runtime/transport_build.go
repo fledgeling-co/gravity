@@ -22,7 +22,7 @@ import (
 type apiKeyBody struct {
 	Contents          []model.Content `json:"contents"`
 	SystemInstruction *sysInstruction `json:"systemInstruction,omitempty"`
-	Tools             []apiToolBlock  `json:"tools,omitempty"`
+	Tools             []any           `json:"tools,omitempty"`
 	GenerationConfig  genConfig       `json:"generationConfig"`
 }
 
@@ -40,8 +40,11 @@ type genConfig struct {
 }
 
 // BuildAPIKeyTransport builds the transport for an api-key account (AUTH-16). The
-// model id is fixed into the URL per the public API's path shape.
-func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string, extraDecls ...tools.FunctionDeclaration) (*model.HTTPTransport, error) {
+// model id is fixed into the URL per the public API's path shape. webSearch adds
+// the Gemini built-in google_search and url_context tool blocks to the request's
+// tools array alongside the function declarations (TOOL-3), so the model can
+// search the web; Gemini 3/4 combine built-in tools with custom functions.
+func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string, webSearch bool, extraDecls ...tools.FunctionDeclaration) (*model.HTTPTransport, error) {
 	if strings.TrimSpace(apiKey) == "" {
 		return nil, fmt.Errorf("the api-key backend needs an API key; run gty auth login and select an api-key account, or set GEMINI_API_KEY")
 	}
@@ -54,10 +57,16 @@ func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string, ext
 		UnwrapResponse: false,
 		Build: func(r model.Request) ([]byte, error) {
 			r = r.WithDefaults()
+			toolBlocks := []any{apiToolBlock{FunctionDeclarations: append(tools.FunctionDeclarations(), extraDecls...)}}
+			if webSearch {
+				for _, b := range tools.WebSearchToolBlocks() {
+					toolBlocks = append(toolBlocks, b)
+				}
+			}
 			body := apiKeyBody{
 				Contents:         r.Contents,
 				GenerationConfig: genConfig{MaxOutputTokens: r.Config.MaxOutputTokens},
-				Tools:            []apiToolBlock{{FunctionDeclarations: append(tools.FunctionDeclarations(), extraDecls...)}},
+				Tools:            toolBlocks,
 			}
 			if strings.TrimSpace(r.System) != "" {
 				body.SystemInstruction = &sysInstruction{Parts: []model.Part{{Text: r.System}}}

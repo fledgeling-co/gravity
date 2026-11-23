@@ -24,7 +24,7 @@ func TestBuildAPIKeyTransport(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tr, err := BuildAPIKeyTransport(srv.Client(), srv.URL, "gemini-4", "KEY123")
+	tr, err := BuildAPIKeyTransport(srv.Client(), srv.URL, "gemini-4", "KEY123", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,10 +43,36 @@ func TestBuildAPIKeyTransport(t *testing.T) {
 	if !strings.Contains(gotBody, "systemInstruction") || strings.Contains(gotBody, "sessionId") {
 		t.Errorf("api-key body should carry systemInstruction and no envelope: %s", gotBody)
 	}
+	if !strings.Contains(gotBody, "google_search") || !strings.Contains(gotBody, "url_context") {
+		t.Errorf("web search on: body should declare the built-in tools (TOOL-3): %s", gotBody)
+	}
+}
+
+// TOOL-3: with web search off, the built-in tool blocks are not sent.
+func TestBuildAPIKeyTransportNoWebSearch(t *testing.T) {
+	var gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.Write([]byte("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\n"))
+	}))
+	defer srv.Close()
+	tr, err := BuildAPIKeyTransport(srv.Client(), srv.URL, "gemini-4", "KEY123", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.URL = srv.URL
+	ch, _ := tr.Stream(context.Background(), model.Request{Model: "gemini-4",
+		Contents: []model.Content{{Role: model.RoleUser, Parts: []model.Part{{Text: "hi"}}}}})
+	for range ch {
+	}
+	if strings.Contains(gotBody, "google_search") || strings.Contains(gotBody, "url_context") {
+		t.Errorf("web search off: body must not declare the built-in tools: %s", gotBody)
+	}
 }
 
 func TestBuildAPIKeyTransportNeedsKey(t *testing.T) {
-	if _, err := BuildAPIKeyTransport(nil, "", "m", ""); err == nil {
+	if _, err := BuildAPIKeyTransport(nil, "", "m", "", true); err == nil {
 		t.Error("missing key should error")
 	}
 }

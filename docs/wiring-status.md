@@ -28,6 +28,12 @@ Last reviewed: 2026-11-24.
   server (`TestLoopMCPToolCallable`).
 - Instruction files (CTX-7): GEMINI.md / AGENTS.md / CLAUDE.md at global and
   project scope are read into the first user turn.
+- Web search (TOOL-3): the api-key request declares the Gemini built-in
+  `google_search` and `url_context` tool blocks alongside the function
+  declarations, gated by the `tools.web_search` setting (default on). A model
+  that rejects the built-in + function combination is the one untested live risk;
+  the setting turns it off without a code change (`TestBuildAPIKeyTransport` /
+  `TestBuildAPIKeyTransportNoWebSearch`).
 - Plugins and skills (§15.2, EXT-7): one composition root
   (`runtime.AssembleEnvironment`) merges each installed plugin's `.mcp.json`
   servers, skill dirs and hook file with the user's own config, and both the
@@ -41,7 +47,6 @@ These are genuine gaps, not owner-gated by credentials:
 
 | Requirement | Component | What is missing |
 |---|---|---|
-| TOOL-3 | `google_search` / `url_context` are in the tool registry | They are NOT sent in the model request, so the model cannot web-search. The PRD says Gemini 3/4 allow combining built-in tools with function declarations; wiring them into the request body is pending a live combine check on a Gemini 3/4 model. |
 | EXT-2/3 | `internal/mcp` Manager (idle-stop, defer threshold) | MCP tools are dialed and callable (above), but the idle-stop lifecycle and the `tool_search` deferral above the threshold are not applied in the loop: every server tool is declared up front. |
 | TUI plugins | — | No TUI view yet for managing plugins, marketplaces and skills; management is CLI-only. |
 | GAPI-1/GAPI-2 | `internal/gemapi` native + media/research clients | The media/research tools are not registered as callable agent tools or TUI slash commands inside the loop. Execution is also billing-gated (AUTH-16), but the in-loop wiring is the missing part. |

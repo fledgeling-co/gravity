@@ -111,7 +111,7 @@ func tuiOptions() []tui.Option {
 		return opts // no runner; the TUI shows the first-run screen
 	}
 	mcpEnv := buildEnvironment(cwd)
-	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, allModelDecls(mcpEnv)...)
+	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearchEnabled(), allModelDecls(mcpEnv)...)
 	if err != nil {
 		return opts
 	}
@@ -169,7 +169,7 @@ func runHeadless(promptText, format, permission string) int {
 	}
 	mcpEnv := buildEnvironment(cwd)
 	defer mcpEnv.Close()
-	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, allModelDecls(mcpEnv)...)
+	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearchEnabled(), allModelDecls(mcpEnv)...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitError

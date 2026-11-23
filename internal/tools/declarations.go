@@ -93,3 +93,21 @@ func FunctionDeclarations() []FunctionDeclaration {
 		}, "title")},
 	}
 }
+
+// Gemini built-in tools (TOOL-3). google_search and url_context are declared in
+// the same tools array as the function declarations, each as its own block; the
+// model combines them with the custom functions. code_execution is a third
+// built-in but is off by default (GEM-6) and not returned here. These give the
+// model real web search and URL reading, which a coding agent needs for current
+// library docs.
+
+// WebSearchToolBlocks returns the always-on built-in tool blocks (TOOL-3): one
+// {"google_search": {}} and one {"url_context": {}}. Each is a map so it
+// serialises as the API's built-in-tool shape rather than a functionDeclarations
+// block.
+func WebSearchToolBlocks() []map[string]any {
+	return []map[string]any{
+		{"google_search": map[string]any{}},
+		{"url_context": map[string]any{}},
+	}
+}

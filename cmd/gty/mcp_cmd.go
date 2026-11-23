@@ -55,6 +55,20 @@ func allModelDecls(env *runtime.Environment) []runtime.MCPDecl {
 	return env.MCPDecls
 }
 
+// webSearchEnabled resolves the tools.web_search setting (default true, TOOL-3):
+// whether the Gemini built-in google_search / url_context tools are declared.
+func webSearchEnabled() bool {
+	r := config.New().WithEnv(os.Getenv)
+	if cfg, err := config.LoadConfiguration(""); err == nil {
+		_ = cfg.ApplyTo(r)
+	}
+	v, err := r.Get("tools.web_search")
+	if err != nil {
+		return true
+	}
+	return v != "false"
+}
+
 // cmdMCPManage handles `gty mcp list|status|add|remove` (§15.1).
 func cmdMCPManage(inv cli.Invocation, w io.Writer) int {
 	switch inv.Command {
