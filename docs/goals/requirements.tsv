@@ -185,20 +185,20 @@ TOOL-7	todo
 TUI-1	todo	
 TUI-10	todo	
 TUI-11	todo	
-TUI-12	todo	
+TUI-12	done	internal/tui Glyphs small fixed set (✓✗●○◐▸⋯) with ASCII fallbacks + labels; TestGlyphs
 TUI-13	todo	
-TUI-14	todo	
+TUI-14	done	internal/tui SlashCommands 22 built-ins + MatchSlash filter; TestSlashCommands
 TUI-15	todo	
 TUI-16	todo	
-TUI-17	todo	
-TUI-18	todo	
+TUI-17	done	internal/theme ContrastRatio (WCAG) + palette meets AA (body≥4.5, glyphs≥3) in dark; TestPaletteContrast, TestContrastRatioKnown
+TUI-18	done	internal/tui Label word-forms + Status labelled fields → meaning never colour-alone; TestGlyphs, TestStatusRender
 TUI-19	todo	
-TUI-2	todo	
-TUI-3	todo	
+TUI-2	done	internal/theme working Gemini palette (Surface #1A1D24, Accent #8AB4F8, Google status tokens) per §16.2; docs/design/tui mock
+TUI-3	done	internal/theme DetectDepth (none/16/256/truecolor via NO_COLOR/COLORTERM/TERM) + ResolveMode light/dark; TestDetectDepth, TestResolveMode
 TUI-4	todo	
-TUI-5	todo	
+TUI-5	done	internal/tui Bubble Tea app, one render loop on bubbletea+lipgloss; cmd/gty entry; internal/tui/app.go
 TUI-6	todo	
-TUI-7	todo	
+TUI-7	done	internal/tui Status.Render: account/model/thinking/mode/sandbox/ctx%/quota%/cache%/tokens/dollars; TestStatusRender
 TUI-8	todo	
 TUI-9	todo	
 VER-1	todo	
