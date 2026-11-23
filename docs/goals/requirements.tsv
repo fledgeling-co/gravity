@@ -7,9 +7,9 @@ AGENT-5	todo
 AUTH-1	todo	
 AUTH-10	todo	
 AUTH-11	todo	
-AUTH-12	todo	
-AUTH-13	todo	
-AUTH-14	todo	
+AUTH-12	done	internal/account Store Add/List/Switch/SetDefault (multiple accounts, keyring ref not secret); TestAddAndActive, TestSwitch
+AUTH-13	done	internal/account SetFailover + AdvanceFailover: explicit chain, metered step only if in chain, exhaustion→budget; TestFailover
+AUTH-14	done	internal/account Ceiling + CeilingReached: dollar cap (metered) or remaining-fraction floor (subscription); TestCeiling
 AUTH-15	todo	
 AUTH-16	todo	
 AUTH-16a	todo	
@@ -43,10 +43,10 @@ COPY-4	todo
 CTX-1	todo	
 CTX-2	todo	
 CTX-3	done	internal/ctx MaskBatch: mask oldest 10 past recent-10+20 threshold; reasoning/actions never masked; TestMaskBatch, TestMaskNeverTouchesReasoningOrActions
-CTX-4	todo	
-CTX-5	todo	
+CTX-4	done	internal/ctx ShouldCompact + DefaultViewBudgetTokens=128000; TestShouldCompact
+CTX-5	done	internal/ctx CompactionSplit keeps recent 30% verbatim + Snapshot struct (10 fields); TestCompactionSplit
 CTX-6	todo	
-CTX-7	todo	
+CTX-7	done	internal/ctx AssembleInstructions global→extension→project (project precedence) + scope tags; TestAssembleInstructions
 CTX-8	todo	
 CTX-9	done	internal/ctx WrapPasted: pasted text in <pasted_content id> with random id; TestWrapPasted
 EDIT-1	done	internal/edit Engine.Apply refuses a file not read this session (EDIT_READ_BEFORE_WRITE); TestReadBeforeWrite
