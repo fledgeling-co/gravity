@@ -1,0 +1,96 @@
+{
+  "lang": "en-AU",
+  "title": "Go or Rust for the Gemini harness, judged on performance?",
+  "kicker": "Gemini harness · decision · 23 November 2026",
+  "status": "decided",
+  "decision": {
+    "option": "A",
+    "summary": "Stay with Go. Rust only lowers the startup and memory floor; nothing measured ties language to task success or token cost, and the harness core numbers do not favour Rust.",
+    "confidence": "high",
+    "tally": "4 of 4 models that answered (Astra not run: quota until 28 Nov)"
+  },
+  "why": "On this machine the Rust binaries start in 11 ms at about 20 MB against agy's 59 ms and 124 MB, but TypeScript Claude Code is within 2 ms and 7 MB of Rust, so agy's numbers are an agy build fact rather than a Go ceiling. Idle in their TUIs the order reverses: Codex's Rust core totals 495 MB across three processes, agy's Go core 341 MB, Claude Code 247 MB in one process; 2.3 GB of agy's 2.65 GB idle tree is 22 eagerly started MCP servers. On the owner's benchmark a 100-line Python loop ties agy on Gemini 4 Argon once effort is matched, and the research attributes the 8 to 29 point and 40x token spreads to harness design. A 48 ms startup gap disappears inside tasks that take 192 to 824 seconds.",
+  "next": [
+    {
+      "action": "Set performance budgets from the measured leaders: idle core under Claude Code's 247 MB, MCP reached lazily through one router process rather than one process per server, startup in the tens of milliseconds.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Release gate: effort-matched paired runs on diolog-swe-bench against mini-swe-agent (the short-horizon bar) and agy (the token-efficiency bar on Gemini), with tokens and seconds reported beside pass rate.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Build in a turn cap with voluntary stopping and progressive compaction, the two design levers the research ties to token cost and long sessions.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Reopen the language only if a like-for-like Go prototype misses those budgets or a Go-vs-Rust run of the same loop shows a measurable pass-rate or wall-clock cost.",
+      "needs_confirmation": false
+    }
+  ],
+  "options": [
+    {
+      "id": "A",
+      "label": "Go",
+      "outcome": "chosen",
+      "votes": ["Fable", "Argon", "Carbon", "Wonder"],
+      "reason": "Ties Rust on every lever the evidence ties to performance, keeps Google's first-party Go SDK and the Google-fit goal, and iterates faster for one developer."
+    },
+    {
+      "id": "B",
+      "label": "Rust",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Wins cold start and the bare-binary memory floor, which do not carry through to idle footprint, token cost or pass rate."
+    }
+  ],
+  "models": [
+    {
+      "name": "Fable",
+      "model": "claude-fable-5-2",
+      "verdict": "chose",
+      "option": "A",
+      "position": "TypeScript nearly matches Rust at startup and a Rust core idles heavier than a Go one, so the measurements cannot pin anything on language; set design budgets from the leaders instead. Same family as the session running the panel."
+    },
+    {
+      "name": "Argon",
+      "model": "gemini-4-argon-medium",
+      "verdict": "chose",
+      "option": "A",
+      "position": "Rust wins cold start; architecture swamps language in the TUI and in rollouts. Would switch only to ship the harness as a C-ABI library or WebAssembly guest."
+    },
+    {
+      "name": "Carbon",
+      "model": "gemini-4-carbon-medium",
+      "verdict": "chose",
+      "option": "A",
+      "position": "Go keeps Google's official GenAI SDK; from its own knowledge Google ships no first-party Rust GenAI SDK, so Rust means maintaining Gemini streaming and caching bindings by hand."
+    },
+    {
+      "name": "Wonder",
+      "model": "muse-wonder-full-1.0",
+      "verdict": "chose",
+      "option": "A",
+      "position": "Language overhead is real but second-order; with system-level performance tied, the Google-fit goal decides. Risk: Rust's floor could compound with many parallel subagents."
+    },
+    {
+      "name": "Astra",
+      "model": "gpt-6.2-astra",
+      "verdict": "failed",
+      "position": "Not run: ChatGPT usage limit until 28 November 2026, measured in the previous round the same day. Casts no vote."
+    }
+  ],
+  "evidence": [
+    "Startup on this machine, 7 runs: codex 11 ms / 19 MB, grok 11 ms / 20 MB, claude 13 ms / 26 MB, agy 59 ms / 124 MB",
+    "Idle TUI process trees: agy 2,652 MB in 23 processes (core 341 MB plus 22 MCP servers), codex 516 MB in 7, grok 268 MB in 2, claude 247 MB in 1",
+    "diolog-swe-bench, Gemini 4 Argon, effort-matched paired tasks: low 93.8% agy vs 91.7% mini over 48 tasks (+2.1 ± 7.1 pp); medium and high intervals include zero; agy uses 55k vs 136k and 133k vs 368k median tokens at low and medium",
+    "Gemini report line 100 and OpenAI report line 374: harness swaps move tokens per solve up to 40x, traced to no-action turns",
+    "OpenAI report line 375: METR found no significant time-horizon difference between Claude Code and ReAct, or Codex and Triframe"
+  ],
+  "made": [
+    "Four lanes from three families got one 37 KB brief with the options in A-B order for three lanes and B-A for one; all four chose Go, so no second round ran.",
+    "Argon and Carbon are both Google models; Fable shares a family with the session that ran the panel.",
+    "The evidence was measured the same day: binary startup and idle memory on the owner's Mac, and a paired same-model query over the owner's diolog-swe-bench store."
+  ],
+  "source": "decision-panel run, 23 November 2026"
+}

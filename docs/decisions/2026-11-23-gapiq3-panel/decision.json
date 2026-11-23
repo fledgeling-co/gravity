@@ -1,0 +1,26 @@
+{
+ "lang":"en-AU","title":"Native Go or shell out for the Gemini API tools?","kicker":"Gravity harness · decision · 23 November 2026","status":"decided",
+ "decision":{"option":"C","summary":"Reimplement the high-value tools natively in Go — deep research (via the Interactions API), analyze, files, image, all in-process with unified account and credit accounting — and shell out to the installed gemini-api CLI only for the long-tail media tools (tts, music, video, transcribe), only when the binary is detected. The media tools are optional (config / --enable-media-tools / --gemini-api-bin); a media call spawns a process only on demand, so one-process-at-idle holds. Gravity passes its active account's credential into the subprocess rather than letting the CLI use its own, so plan credits stay visible.","confidence":"high","tally":"4 of 4"},
+ "why":"Deep research and analyze are the tools a coding agent actually uses, and the Go SDK already exposes both, including client.Interactions, so native costs little and keeps accounts and credit accounting in one place. The maintenance argument for shelling out is strongest for tts, music, video and transcribe, where API churn is likely and usage is low, so reimplementing them in Go is a poor use of a solo developer's budget. Making the CLI optional rather than required keeps the single-binary promise and the one-process-at-idle budget. The agy precedent is weaker than it looks because Gravity reads that binary for version and credentials rather than running it as a tool backend, so a required CLI backend would be a new kind of dependency — which is why it is opt-in.",
+ "next":[
+  {"action":"Implement deep_research, analyze, files and image natively in Go against the SDK and the Interactions API; register them unconditionally in both modes.","needs_confirmation":false},
+  {"action":"Register the long-tail media tools (tts, music, video, transcribe) only when gemini-api is detected on PATH or named by --gemini-api-bin, or when --enable-media-tools is set.","needs_confirmation":false},
+  {"action":"Pass Gravity's active account credential into the gemini-api subprocess (env), never letting it use its own stored auth, so the spend draws on the right account and stays in the credit accounting (§8.6).","needs_confirmation":false},
+  {"action":"Headless: a media tool requested when the CLI is absent or its auth cannot be reconciled fails fast with a structured, actionable error — no install prompt.","needs_confirmation":false}
+ ],
+ "options":[
+  {"id":"C","label":"Native core, shell out for long-tail media","outcome":"chosen","votes":["Fable","Argon","Carbon","Wonder"],"reason":"Native where the SDK already helps and credits must stay visible; zero-maintenance coverage for the rarely-used, fast-churning media tools, kept optional."},
+  {"id":"A","label":"Reimplement everything in Go","outcome":"dismissed","votes":[],"reason":"Spends a solo maintainer's budget tracking Google's API for low-value, fast-churning media endpoints."},
+  {"id":"B","label":"Shell out for all tools","outcome":"dismissed","votes":[],"reason":"Makes a second binary required on the coding hot path and splits account/credit accounting."}
+ ],
+ "models":[
+  {"name":"Fable","model":"claude-fable-5-2","verdict":"chose","option":"C","position":"Native for deep research and analyze keeps accounts in one place; the agy precedent is weaker than it looks; the unresolved risk is credits spent by a CLI's own auth, so pass Gravity's credential in. Same family as the session."},
+  {"name":"Argon","model":"gemini-4-argon-medium","verdict":"chose","option":"C","position":"Core tools in-process for deterministic account selection and the one-process budget; media tools conditional on detection, auth bridged via env."},
+  {"name":"Carbon","model":"gemini-4-carbon-medium","verdict":"chose","option":"C","position":"Native where the SDK helps, shell out for the long tail; keep it optional so the single-binary promise holds."},
+  {"name":"Wonder","model":"muse-wonder-full-1.0","verdict":"chose","option":"C","position":"Reimplement the high-value coding tools; inherit Google's maintenance for the rarely-used media tools without compromising core reliability."}
+ ],
+ "dissent":[],
+ "evidence":["Gravity is one self-contained Go binary (PERF-7, PERF-3)","The Go SDK ships generate/analyze/image/files and client.Interactions (deep research) (SDK)","Google ships a stateless gemini-api CLI covering all tools (R§Gemini API CLI)","Gravity already reads the agy binary for the subscription path (AUTH-3, AUTH-6)","Media tools are long-tail; deep research and analyze are the high-value ones; solo maintenance"],
+ "made":["Four lanes, three families, unanimous C.","Argon and Carbon are Google models; Fable shares the session's family.","Fable and Argon both flagged the §8.6 risk: a shelled-out CLI must spend Gravity's active account, not its own, so credits stay visible."],
+ "source":"decision-panel run, 23 November 2026"
+}

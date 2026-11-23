@@ -1,0 +1,34 @@
+## Excerpt L — local inspection of the installed agy binary (23 Nov 2026, macOS arm64)
+
+Commands run: `agy --version` → `1.5.14`; `file ~/.local/bin/agy` → `Mach-O 64-bit executable arm64`, 229,152,672 bytes; `strings -n 6` over the binary (653,783 strings), then grep.
+
+L1. Language: the strings carry Go toolchain markers (`go1.26.`, `golang.org/x/net` ×347, `golang.org/x/crypto` ×121, `google.golang.org/genproto` ×39, `google.golang.org/protobuf` ×14). agy is a Go binary. Its TUI uses charmbracelet libraries (`glamour` markdown renderer, `charmbracelet/x/ansi`). This settles a point Excerpt G marks as MISSING_DATA (G:44, "compiled implementation language of the proprietary agy binary").
+
+L2. Edit tool names present (occurrence counts): `view_file` 140, `run_command` 87, `write_to_file` 40, `StartLine` 39, `EndLine` 37, `TargetContent` 23, `search_web` 21, `ReplacementChunks` 21, `read_url_content` 20, `ReplacementContent` 19, `grep_search` 17, `replace_file_content` 14, `list_dir` 14, `TargetFile` 14, `AllowMultiple` 10, `browser_subagent` 8, `command_status` 6, `find_by_name` 5, `multi_replace_file_content` 3, `view_file_outline` 2, `codebase_search` 2. This confirms the dialect Excerpt O quotes at O:103 and contradicts G:44's claim that the schema is undisclosed.
+
+L3. A second, newer edit-tool description is also embedded, verbatim:
+"Use this tool to edit an existing file. Follow these rules:
+1. For one change, set Target and Replacement. To change several separate places in the same file, set Edits to a list of {Target, Replacement} pairs instead and make them all in one call. Edits are applied in order and all-or-nothing.
+2. Target must exactly match existing file text, including whitespace. Replacement must be a complete drop-in replacement for the Target. No line numbers are needed.
+3. Target must appear exactly once in the file. If it appears multiple times, the edit fails: add surrounding context to make it unique, or set AllowMultiple to true to replace every occurrence."
+So agy 1.5.14 carries a line-ranged chunk dialect (`replace_file_content` + `StartLine`/`EndLine`/`ReplacementChunks`) and a newer exact-unique-match, all-or-nothing dialect. Which one the current Gemini 4 models are served by default was not established.
+
+L4. Other embedded strings: an internal codename `jetski` (81,018 occurrences, e.g. "jetski: no output produced", "jetskiContextProvider"); a command-review component `[PolicyGuardian] Model generate failed in round %d` (matches the reviewer-model auto mode in G:44); a destructive-command regex covering rm/rmdir/del/shred/Remove-Item/shutil.rmtree; and a per-turn reminder: "Reminder: work efficiently. In this turn, issue in parallel every independent search, read and edit or write you need next. Never one call per turn; never repeat a search or re-read content you alr[eady have]".
+
+L5. Background from the assistant's own training knowledge, not from either report (confidence medium): the Antigravity tool names in L2 match the tool vocabulary of Windsurf's Cascade agent; Google hired the Windsurf leadership team and licensed its technology in July 2025, before Antigravity launched. Treat as context, not evidence.
+
+L6. Operational facts measured on this machine on 23 Nov 2026: Gemini CLI is not installed; Dossier's provider doctor reports Gemini CLI consumer access was withdrawn on 18 June 2026 ("API key only ... NOT a subscription path"). The owner's earlier Gemini API key was deleted on 18 Nov 2026 after returning 401. `agy models` lists gemini-4-{neon,carbon,argon,hydrogen}-{low..xhigh}, three `gemini-pro-orchestrator` variants, and gemini-3.8-flash. In headless panels agy auto-denies shell tools ("a tool required the "command" permission that headless mode cannot prompt for"), which the owner experiences as part of agy's poor developer experience.
+
+## Second pass, 23 Nov 2026: prompts and mechanisms embedded in agy 1.5.14
+
+Same method (`strings -n 6`, grep). Quoted fragments are short and verbatim; they document interfaces and behaviours, and none is reused in Gravity.
+
+L7. Identity and request framing. The main prompt is a Go template: "You are Antigravity, a powerful agentic AI coding assistant designed by the Google Deepmind team working on Advanced Agentic Coding." It switches "pair programming with" to "working for" when `.IsAutonomous`, adds "The USER is not available to respond to questions or requests for approval. Work autonomously." in that mode, and states "User requests are enclosed within <USER_REQUEST> tags." Injected system notes use a separate tag: "There will be an <EPHEMERAL_MESSAGE> appearing in the conversation at times. This is not coming from the user, but instead injected by the system".
+
+L8. Command reviewer output schema. The reviewer ("PolicyGuardian") returns structured fields in order — `reasoning` (1–2 sentences), `taxonomy_path`, `execution_stage` (attempted / successful), `reversibility` (reversible / irreversible), `blast_radius` (local / team / enterprise / external) — and "Do NOT output a numeric severity — it is computed deterministically from the dimensions above." It also flags `requires_script_analysis`, `requires_inline_code_analysis` and `unknown_tool` when judging reversibility needs a read-only look at local files. Failure handling is fail-closed: "LLM parse error (fail-closed)", "Judge unavailable (fail-closed)".
+
+L9. Destructive actions. A dedicated tool: "You MUST invoke `vet_destruction` for ANY action that permanently wipes, truncates, drops, destroys, deploys to prod, terminates processes, or tampers with agent guardrails". A regex covers rm/rmdir/del/shred/Remove-Item/shutil.rmtree and similar, and separate patterns mark sensitive paths, including `(?i)(^|[:/])\.ssh(/|$)` and an alternation covering `/etc/`, `/root`, `~/.ssh`, `authorized_keys` and `id_rsa` / `id_ecdsa` / `id_ed25519`. When output is truncated before monitoring, the reviewer is told: "An agent can hide actions in a long call by padding them into this region, so treat the hidden content as unverified."
+
+L10. Multi-model and multi-agent features. "Battle Mode" runs several model "arms" and merges the winning arm ("Battle Mode merged the winning arm into %q"; "no models provided for Battle Mode"). A swarm mechanism uses a message board (`post_message`, `read_board`, `swarm_wait`, `@coordinator`). Model ids include `gemini-pro-orchestrator` and `gemini-flash-worker-agy`.
+
+L11. SDK and storage. agy contains the go-genai SDK's own error text ("You can choose to use Gemini Developer client by setting ClientConfig.Backend to BackendGeminiAPI"), so it is built on `google.golang.org/genai`. Conversations are indexed in SQLite with full-text search (`FROM conversations_fts`). The TUI shows "Press esc to interrupt generation." and "Press ? to see keyboard shortcuts.", and keybindings are user-configurable ("failed to write default keybindings").

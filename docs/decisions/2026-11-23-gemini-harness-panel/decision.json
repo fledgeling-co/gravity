@@ -1,0 +1,119 @@
+{
+  "lang": "en-AU",
+  "title": "What should the agy replacement be built on?",
+  "kicker": "Gemini harness · decision · 23 November 2026",
+  "status": "decided",
+  "decision": {
+    "option": "B",
+    "summary": "Build a new harness from scratch in Go: a small single-writer loop on the google-genai Go SDK, agy's own tool vocabulary, an eval suite built before the TUI, and agy over ACP kept as a second backend for same-model baselines.",
+    "confidence": "high",
+    "tally": "4 of 4 models that answered (5 lanes run; Astra failed)"
+  },
+  "why": "agy 1.5.14 is a Go binary with a charmbracelet TUI, so a Go harness matches what Google's own team ships rather than guessing at it. Both research reports favour a small loop you own over forking a large TUI, and the OpenAI report says so directly: do not fork a full terminal UI merely to obtain an agent loop. Gemini CLI, the fork candidate, is flagged by its own README as untuned for Gemini 4, and wrapping agy keeps the engine whose behaviour is the complaint. Every lane named the same two facts that would flip the call to wrapping agy: a metered Gemini budget too small for repeated eval runs, or a same-model eval showing the native loop well behind agy.",
+  "next": [
+    {
+      "action": "Pick the project name and create the public repository under your own GitHub account (Apache-2.0, your name on the copyright line, a non-affiliation notice).",
+      "needs_confirmation": true
+    },
+    {
+      "action": "Set up metered Gemini access for the eval runs: a Gemini API key or a Vertex AI project with application-default credentials. The previous key was deleted on 18 November after returning 401.",
+      "needs_confirmation": true
+    },
+    {
+      "action": "Write the design doc first (Context, Goals, Non-goals, Alternatives considered), recording this decision and the two flip conditions.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Build the eval suite before the TUI: about 40 tasks (25 leak-sealed public, 15 from your own repositories), three runs each, cost per accepted task, with agy over ACP as the same-model baseline.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "A/B the two edit dialects found in the agy binary, line-ranged replace_file_content and the exact-unique all-or-nothing Edits list, on Gemini 4 before committing to one.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Then build the core: single-writer loop, whole-process Seatbelt or bubblewrap sandbox, batched observation masking that keeps the cached prefix, read-only subagents, GEMINI.md and AGENTS.md loading.",
+      "needs_confirmation": false
+    }
+  ],
+  "options": [
+    {
+      "id": "B",
+      "label": "Greenfield Go harness",
+      "outcome": "chosen",
+      "votes": ["Fable", "Argon", "Carbon", "Wonder"],
+      "reason": "Matches agy's own Go and charmbracelet stack, keeps the core small enough for one developer, and puts the loop Google engineers would judge in your hands."
+    },
+    {
+      "id": "C",
+      "label": "New DX layer over agy's engine",
+      "outcome": "kept_open",
+      "votes": [],
+      "reason": "Ranked second by Fable and named by every lane as the fallback if metered budget or a same-model eval goes against B; kept alive as agy-over-ACP, a second backend."
+    },
+    {
+      "id": "A",
+      "label": "Fork Gemini CLI and retune it",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Google's own code, but its README calls it untuned for Gemini 4, and replacing its tools and loop leaves mostly a large TypeScript TUI to maintain."
+    },
+    {
+      "id": "D",
+      "label": "Greenfield Rust harness",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Same work as B in the language OpenAI and xAI converged on, which does nothing for the harness feeling like Google built it."
+    }
+  ],
+  "models": [
+    {
+      "name": "Fable",
+      "model": "claude-fable-5-2",
+      "verdict": "chose",
+      "option": "B",
+      "position": "A small owned Go core mirrors what Google ships; add agy over ACP as a second backend so it can serve as the same-model baseline. Same model family as the session running the panel."
+    },
+    {
+      "name": "Argon",
+      "model": "gemini-4-argon-medium",
+      "verdict": "chose",
+      "option": "B",
+      "position": "Go and charmbracelet are agy's exact stack; ranked a pluggable-provider variant of B, with an agy subscription bridge, second."
+    },
+    {
+      "name": "Carbon",
+      "model": "gemini-4-carbon-medium",
+      "verdict": "chose",
+      "option": "B",
+      "position": "Owning the loop is where the cache, edit-gate and sandbox gains sit; would switch to A only if Gemini CLI's maintainers invited a Gemini 4 retune upstream."
+    },
+    {
+      "name": "Wonder",
+      "model": "muse-wonder-full-1.0",
+      "verdict": "chose",
+      "option": "B",
+      "position": "B mirrors Google's real implementation choices; A starts from a codebase whose tuning and upstream direction must both be reversed."
+    },
+    {
+      "name": "Astra",
+      "model": "gpt-6.2-astra",
+      "verdict": "failed",
+      "position": "Did not run: ChatGPT usage limit until 28 November 2026. Casts no vote; a re-run would hit the same limit."
+    }
+  ],
+  "evidence": [
+    "agy 1.5.14 binary, local strings inspection: go1.26 toolchain markers and charmbracelet glamour/ansi (L1)",
+    "agy 1.5.14 binary: replace_file_content with TargetContent/ReplacementContent/StartLine/EndLine, plus a newer exact-unique all-or-nothing Edits tool (L2, L3)",
+    "OpenAI report dr_d48a0409aafcfc18, line 301: do not fork a full terminal UI merely to obtain an agent loop",
+    "Gemini report dr_46e8ea716fa4c9a4, line 43, and OpenAI report line 90: Gemini CLI README says it is not tuned for Gemini 4",
+    "OpenAI report line 88: Google states the Antigravity harness is co-trained with Gemini models",
+    "Gemini report line 100 and OpenAI report line 373: harness rankings do not transfer across models, so measure on Gemini"
+  ],
+  "made": [
+    "Five model lanes from four families got the same 104 KB brief, with the options in A-to-D order for three lanes and reversed for two; four answered and all chose B, so no second round ran.",
+    "Two of the four valid lanes are Google models (Argon and Carbon), so the agreement spans three families, not four; Fable shares a family with the session that ran the panel.",
+    "The brief inlined line-numbered excerpts from two deep-research reports (Gemini Deep Research and OpenAI gpt-6.1-sol, 345 cited sources between them) and a local inspection of the agy binary."
+  ],
+  "source": "decision-panel run, 23 November 2026"
+}

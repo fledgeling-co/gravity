@@ -1,0 +1,30 @@
+{
+  "lang": "en-AU",
+  "title": "When the subscription path is refused, what should Gravity do?",
+  "kicker": "Gravity harness · decision · 23 November 2026",
+  "status": "decided_split",
+  "decision": {"option":"A","summary":"Fail with the exact reason and fix. Never auto-fall back silently; an interactive session offers the next backend as a one-key choice, a headless run exits with the reason. A narrow opt-in setting (on_refusal: acp, interactive only, never for identity/ToS refusals, never headless) gives the convenience the dissent wanted, as a recorded user choice rather than a default.","confidence":"high","tally":"3 of 4 (A), 1 dissent (C)"},
+  "why":"Almost every refusal cause is something a fallback cannot or should not fix: UNSUPPORTED_CLIENT and a declined bootstrap are the terms-of-service signals the owner most needs to see, and a missing agy binary breaks the ACP path too. The two transient cases (expired token, busy-Mac timeout) are better repaired by a retry or re-login than by swapping transport. Auto-swapping to agy-over-ACP mid-run also imports agy's headless silent auto-deny, the exact failure Gravity exists to remove. Failing with the named reason satisfies the no-silent-failure and no-surprise-spend rules by construction, and spares a solo maintainer a reason-classifier that must track Google's changing error strings.",
+  "next":[
+    {"action":"Keep the decided behaviour: on any subscription refusal, end with the named reason (UNSUPPORTED_CLIENT, bootstrap declined, no project, model not offered, SUBSCRIPTION_AUTH_EXPIRED) and the fix.","needs_confirmation":false},
+    {"action":"Interactive: after the reason, offer a one-key choice of the next backend; never switch automatically. Headless: exit non-zero with the reason (needs_approval or error).","needs_confirmation":false},
+    {"action":"Before declaring an auth-expired refusal, attempt one bounded token refresh/retry (MODEL-8), because that repairs the primary path directly.","needs_confirmation":false},
+    {"action":"Add an opt-in setting on_refusal: acp — interactive only, never for identity/ToS-shaped refusals, never headless — so the dissent's convenience is a recorded choice.","needs_confirmation":false},
+    {"action":"Never auto-fall back to a metered backend; crossing to money is always the user's explicit choice.","needs_confirmation":false}
+  ],
+  "options":[
+    {"id":"A","label":"Fail with reason and fix","outcome":"chosen","votes":["Fable","Argon","Carbon"],"reason":"One deterministic behaviour, every refusal seen by the owner, no classifier to maintain, and it never imports agy's silent auto-deny."},
+    {"id":"C","label":"Tiered auto-fallback by reason and mode","outcome":"kept_open","votes":["Wonder"],"reason":"Auto-fall back to agy-over-ACP only for transient refusals in interactive mode; adopted as the opt-in setting rather than the default."},
+    {"id":"B","label":"Auto-fall back to agy-over-ACP always","outcome":"dismissed","votes":[],"reason":"Masks identity/ToS refusals and hands headless runs to agy's silent auto-deny."}
+  ],
+  "models":[
+    {"name":"Fable","model":"claude-fable-5-2","verdict":"chose","option":"A","position":"Transient cases are better fixed by retry or re-login than a backend swap; proposed the opt-in on_refusal: acp as the reconciliation. Same family as the session."},
+    {"name":"Argon","model":"gemini-4-argon-medium","verdict":"chose","option":"A","position":"Swapping transport is the wrong mechanism for a credential problem and risks masking degraded behaviour; interactive may offer one-key recovery."},
+    {"name":"Carbon","model":"gemini-4-carbon-medium","verdict":"chose","option":"A","position":"Every refusal should be a first-class visible stop with its reason code so a tightening of enforcement is seen immediately."},
+    {"name":"Wonder","model":"muse-wonder-full-1.0","verdict":"differed","option":"C","position":"Tier by reason and mode: auto-fall back for transient interactive refusals, stop-and-report for identity refusals and all headless runs. Adopted as the opt-in, not the default.","changed":"Held; its position is the recorded opt-in."}
+  ],
+  "dissent":["Wonder (C): for transient refusals in an interactive session, auto-falling back to agy-over-ACP would avoid a stall; the decision makes this an opt-in rather than the default because it imports agy's headless auto-deny if ever misapplied."],
+  "evidence":["agy in headless mode auto-denies command tools and returns nothing (PRD §1; L6)","The subscription path carries a ToS risk and a broad identity refusal may signal it (PRD §8.5)","Refusals have distinct named causes (PRD AUTH-1..9; Perch refusal messages)","agy-over-ACP reaches the same quota at lower risk but inherits agy's headless weakness (PRD MODEL-9)"],
+  "made":["Four lanes, three families; A took 3 of 4, Wonder dissented with C; the split is reconcilable because all four agree headless never switches, identity refusals always stop, and money is never auto-spent.","Argon and Carbon are Google models; Fable shares the session's family.","Fable and Argon independently proposed the opt-in setting that carries the dissent's value."],
+  "source":"decision-panel run, 23 November 2026"
+}

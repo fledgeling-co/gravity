@@ -1,0 +1,158 @@
+{
+  "schema": "tui-design/spec/1",
+  "title": "gravity",
+  "size": {
+    "cols": 100,
+    "rows": 32
+  },
+  "theme": "dark",
+  "roles": {
+    "surface": {
+      "bg": "#1A1D24"
+    },
+    "text": {
+      "fg": "#9AA0A6"
+    },
+    "text-strong": {
+      "fg": "#C7CBD1"
+    },
+    "text-dim": {
+      "fg": "#767C84"
+    },
+    "border": {
+      "fg": "#6B7079"
+    },
+    "accent": {
+      "fg": "#8AB4F8"
+    },
+    "border-focus": {
+      "fg": "#8AB4F8"
+    },
+    "ok": {
+      "fg": "#81C995"
+    },
+    "warn": {
+      "fg": "#F6C445"
+    },
+    "danger": {
+      "fg": "#F28B82"
+    },
+    "diff-add": {
+      "fg": "#81C995",
+      "bg": "#18331F"
+    },
+    "diff-del": {
+      "fg": "#F28B82",
+      "bg": "#3F2420"
+    }
+  },
+  "alt_screen": true,
+  "root": {
+    "dir": "col",
+    "gap": 0,
+    "children": [
+      {
+        "flex": 1,
+        "dir": "col",
+        "gap": 0,
+        "children": [
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "gravity"
+              ],
+              "role": "accent"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "a coding agent for gemini  ·  argon · high  ·  ~/dev/acme-api"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "────────────────────────────────────────────"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "ask it to build, fix or explain something — for example"
+              ],
+              "role": "text"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  add a rate limiter to the login route and test it"
+              ],
+              "role": "text-strong"
+            }
+          },
+          {
+            "h": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "/help  commands    ·    /model  choose a model    ·    /usage  credits"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "flex": 1,
+            "blank": {}
+          }
+        ]
+      },
+      {
+        "h": 3,
+        "panel": {
+          "border": "round",
+          "border_role": "border-focus",
+          "focus": true,
+          "pad": 0,
+          "title": "ask every edit",
+          "shelf_right": "argon · high",
+          "shelf_bottom_right": "0% context · $0.00",
+          "child": {
+            "text": {
+              "lines": [
+                "› add a rate limiter to the login route and cover it with a test"
+              ],
+              "role": "text"
+            }
+          }
+        }
+      },
+      {
+        "h": 1,
+        "text": {
+          "lines": [
+            "tab accept   ·   shift+tab mode   ·   /  commands   ·   ctrl+c stop"
+          ],
+          "role": "text-dim"
+        }
+      }
+    ]
+  }
+}

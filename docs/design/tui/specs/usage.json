@@ -1,0 +1,211 @@
+{
+  "schema": "tui-design/spec/1",
+  "title": "gty usage",
+  "size": {
+    "cols": 100,
+    "rows": 32
+  },
+  "theme": "dark",
+  "roles": {
+    "surface": {
+      "bg": "#1A1D24"
+    },
+    "text": {
+      "fg": "#9AA0A6"
+    },
+    "text-strong": {
+      "fg": "#C7CBD1"
+    },
+    "text-dim": {
+      "fg": "#767C84"
+    },
+    "border": {
+      "fg": "#6B7079"
+    },
+    "accent": {
+      "fg": "#8AB4F8"
+    },
+    "border-focus": {
+      "fg": "#8AB4F8"
+    },
+    "ok": {
+      "fg": "#81C995"
+    },
+    "warn": {
+      "fg": "#F6C445"
+    },
+    "danger": {
+      "fg": "#F28B82"
+    },
+    "diff-add": {
+      "fg": "#81C995",
+      "bg": "#18331F"
+    },
+    "diff-del": {
+      "fg": "#F28B82",
+      "bg": "#3F2420"
+    }
+  },
+  "alt_screen": true,
+  "root": {
+    "dir": "col",
+    "gap": 0,
+    "children": [
+      {
+        "flex": 1,
+        "dir": "col",
+        "gap": 0,
+        "children": [
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "gty usage"
+              ],
+              "role": "accent"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "account  luke · NH3  (subscription)    ·    as of 14:32"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "subscription quota  ·  remaining per model  ·  resets in 28m"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 5,
+            "table": {
+              "gap": 2,
+              "header": false,
+              "columns": [
+                {
+                  "name": "m",
+                  "w": 20
+                },
+                {
+                  "name": "bar",
+                  "w": 24
+                },
+                {
+                  "name": "r",
+                  "w": 6,
+                  "align": "right"
+                }
+              ],
+              "rows": [
+                [
+                  "gemini-4-argon",
+                  "████████████████░░░░",
+                  "83%"
+                ],
+                [
+                  "gemini-4-carbon",
+                  "██████████████████░░",
+                  "92%"
+                ],
+                [
+                  "gemini-4-neon",
+                  "███████████░░░░░░░░░░",
+                  "55%"
+                ],
+                [
+                  "gemini-4-hydrogen",
+                  "████████████████████",
+                  "100%"
+                ]
+              ]
+            }
+          },
+          {
+            "h": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "api-key account  ·  Google AI Pro plan credits"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  plan credits   $7.20 of $10.00 left   ·   resets 1 Dec"
+              ],
+              "role": "text-strong"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  this session   $0.13 · 41.0k tok · 71% cached"
+              ],
+              "role": "text"
+            }
+          },
+          {
+            "flex": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "deep research and media tools draw on the plan credits — gty usage --explain"
+              ],
+              "role": "text-dim"
+            }
+          }
+        ]
+      },
+      {
+        "h": 3,
+        "panel": {
+          "border": "round",
+          "border_role": "border-focus",
+          "focus": true,
+          "pad": 0,
+          "title": "accept edits",
+          "shelf_right": "argon · high",
+          "shelf_bottom_right": "31% context · $0.13",
+          "child": {
+            "text": {
+              "lines": [
+                "› "
+              ],
+              "role": "text"
+            }
+          }
+        }
+      },
+      {
+        "h": 1,
+        "text": {
+          "lines": [
+            "tab accept   ·   shift+tab mode   ·   /  commands   ·   ctrl+c stop"
+          ],
+          "role": "text-dim"
+        }
+      }
+    ]
+  }
+}

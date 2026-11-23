@@ -1,0 +1,208 @@
+{
+  "schema": "tui-design/spec/1",
+  "title": "gty doctor",
+  "size": {
+    "cols": 100,
+    "rows": 32
+  },
+  "theme": "dark",
+  "roles": {
+    "surface": {
+      "bg": "#1A1D24"
+    },
+    "text": {
+      "fg": "#9AA0A6"
+    },
+    "text-strong": {
+      "fg": "#C7CBD1"
+    },
+    "text-dim": {
+      "fg": "#767C84"
+    },
+    "border": {
+      "fg": "#6B7079"
+    },
+    "accent": {
+      "fg": "#8AB4F8"
+    },
+    "border-focus": {
+      "fg": "#8AB4F8"
+    },
+    "ok": {
+      "fg": "#81C995"
+    },
+    "warn": {
+      "fg": "#F6C445"
+    },
+    "danger": {
+      "fg": "#F28B82"
+    },
+    "diff-add": {
+      "fg": "#81C995",
+      "bg": "#18331F"
+    },
+    "diff-del": {
+      "fg": "#F28B82",
+      "bg": "#3F2420"
+    }
+  },
+  "alt_screen": true,
+  "root": {
+    "dir": "col",
+    "gap": 0,
+    "children": [
+      {
+        "flex": 1,
+        "dir": "col",
+        "gap": 0,
+        "children": [
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "gty doctor    ·    9 checks"
+              ],
+              "role": "accent"
+            }
+          },
+          {
+            "h": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "✓ sandbox       bubblewrap available"
+              ],
+              "role": "ok"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "✓ account       luke · NH3 signed in · 83% quota"
+              ],
+              "role": "ok"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "✓ agy binary    1.5.14 · credentials readable"
+              ],
+              "role": "ok"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "✓ backend       cloudcode-pa.googleapis.com reachable"
+              ],
+              "role": "ok"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "⚠ api-key       none configured — deep research and media tools are off"
+              ],
+              "role": "warn"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "                fix  gty usage --explain  to set up a key and claim plan credits"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "✓ mcp           router on :8879 · 21 servers"
+              ],
+              "role": "ok"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "✓ terminal      truecolor · 100×32 · OSC 11 ok"
+              ],
+              "role": "ok"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "✗ gemini-api    not installed — media tools off (research still works)"
+              ],
+              "role": "danger"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "                fix  npm i -g @google/gemini-api   (optional)"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "flex": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "7 ok · 1 warning · 1 missing (optional)"
+              ],
+              "role": "text-strong"
+            }
+          }
+        ]
+      },
+      {
+        "h": 3,
+        "panel": {
+          "border": "round",
+          "border_role": "border-focus",
+          "focus": true,
+          "pad": 0,
+          "title": "accept edits",
+          "shelf_right": "argon · high",
+          "shelf_bottom_right": "24% context · $0.04",
+          "child": {
+            "text": {
+              "lines": [
+                "› "
+              ],
+              "role": "text"
+            }
+          }
+        }
+      },
+      {
+        "h": 1,
+        "text": {
+          "lines": [
+            "tab accept   ·   shift+tab mode   ·   /  commands   ·   ctrl+c stop"
+          ],
+          "role": "text-dim"
+        }
+      }
+    ]
+  }
+}

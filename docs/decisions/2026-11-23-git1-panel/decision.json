@@ -1,0 +1,26 @@
+{
+ "lang":"en-AU","title":"Gravity's git posture","kicker":"Gravity harness · decision · 23 November 2026","status":"decided",
+ "decision":{"option":"A","summary":"Never touch git without an explicit ask. The agent edits the working tree; the user commits. Gravity commits or stages only when the task says so, offers /commit, and never branches or pushes on its own. Undo uses Gravity's own file snapshots, not git. Read-only git (status, diff) is allowed; push, branch-delete and force-push always need explicit confirmation and are refused headless unless a flag pre-authorises them.","confidence":"high","tally":"4 of 4"},
+ "why":"Gravity already restores files and conversation together (EDIT-10, SESS-3), so git-backed undo buys nothing the user lacks, which removes the main reason agents auto-commit. Both auto-checkpoint options write into the user's .git unasked, which sits badly with the owner's commit-only-when-asked rule and with no-surprise-repo-writes. Leaving the working tree as the only thing Gravity changes means git diff shows the agent's work beside the user's own uncommitted changes, and it matches what agy and Claude Code users already expect, where Aider's auto-commit is a minority convention. For one developer, a git shadow back end means maintaining two snapshot systems with gc, hook and worktree interactions for no user-visible gain.",
+ "next":[
+  {"action":"Keep file-snapshot undo (EDIT-10) as the only undo mechanism; Gravity does not commit to provide /rewind.","needs_confirmation":false},
+  {"action":"Interactive: /commit available; a commit or stage only when the task asks; a confirmation prompt before any push, branch delete or force-push.","needs_confirmation":false},
+  {"action":"Headless: no git writes by default; commit only when the task text or an explicit flag asks; push and destructive git refused unless pre-authorised by a flag.","needs_confirmation":false},
+  {"action":"Allow read-only git (status, diff, log) in both modes; keep subagent write-workers in isolated worktrees (AGENT-4) as the one place parallel git is used.","needs_confirmation":false}
+ ],
+ "options":[
+  {"id":"A","label":"Never touch git unasked","outcome":"chosen","votes":["Fable","Argon","Carbon","Wonder"],"reason":"Working tree is the only thing Gravity changes; matches first-party agents and the owner's rule; snapshots already give undo."},
+  {"id":"C","label":"Hybrid: shadow ref for undo","outcome":"dismissed","votes":[],"reason":"A shadow ref is still a write into .git, and it means two snapshot back ends for a solo maintainer with no user-visible gain."},
+  {"id":"B","label":"Auto-checkpoint commits","outcome":"dismissed","votes":[],"reason":"Writes to the repo unasked and can bury the user's own uncommitted work."}
+ ],
+ "models":[
+  {"name":"Fable","model":"claude-fable-5-2","verdict":"chose","option":"A","position":"Git-backed undo buys nothing Gravity lacks; both other options write to .git unasked. Same family as the session."},
+  {"name":"Argon","model":"gemini-4-argon-medium","verdict":"chose","option":"A","position":"Leaves the working tree reviewable beside the user's own changes; no surprise repo writes."},
+  {"name":"Carbon","model":"gemini-4-carbon-medium","verdict":"chose","option":"A","position":"Matches agy and Claude Code expectations; destructive git stays behind confirmation."},
+  {"name":"Wonder","model":"muse-wonder-full-1.0","verdict":"chose","option":"A","position":"Working-tree-only keeps the agent's work legible; Aider's model is a minority convention to learn."}
+ ],
+ "dissent":[],
+ "evidence":["agy/Claude Code do not commit unless asked [G:26]","Aider auto-commits [G:79]","Gravity snapshots every edit and restores files+conversation (EDIT-10, SESS-3)","Owner's rule: commit or push only when asked; risky actions confirmed","Subagent workers use isolated worktrees (AGENT-4)"],
+ "made":["Four lanes, three families, unanimous A.","Argon and Carbon are Google models; Fable shares the session's family.","The decision defines the main loop's git behaviour, which the PRD had left undefined."],
+ "source":"decision-panel run, 23 November 2026"
+}

@@ -1,0 +1,165 @@
+{
+  "schema": "tui-design/spec/1",
+  "title": "gravity",
+  "size": {
+    "cols": 100,
+    "rows": 32
+  },
+  "theme": "dark",
+  "roles": {
+    "surface": {
+      "bg": "#1A1D24"
+    },
+    "text": {
+      "fg": "#9AA0A6"
+    },
+    "text-strong": {
+      "fg": "#C7CBD1"
+    },
+    "text-dim": {
+      "fg": "#767C84"
+    },
+    "border": {
+      "fg": "#6B7079"
+    },
+    "accent": {
+      "fg": "#8AB4F8"
+    },
+    "border-focus": {
+      "fg": "#8AB4F8"
+    },
+    "ok": {
+      "fg": "#81C995"
+    },
+    "warn": {
+      "fg": "#F6C445"
+    },
+    "danger": {
+      "fg": "#F28B82"
+    },
+    "diff-add": {
+      "fg": "#81C995",
+      "bg": "#18331F"
+    },
+    "diff-del": {
+      "fg": "#F28B82",
+      "bg": "#3F2420"
+    }
+  },
+  "alt_screen": true,
+  "root": {
+    "dir": "col",
+    "gap": 0,
+    "children": [
+      {
+        "flex": 1,
+        "dir": "col",
+        "gap": 0,
+        "children": [
+          {
+            "flex": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "Tests pass. Want me to commit this?"
+              ],
+              "role": "text-strong"
+            }
+          }
+        ]
+      },
+      {
+        "h": 9,
+        "panel": {
+          "border": "round",
+          "border_role": "border-focus",
+          "focus": true,
+          "title": "commands",
+          "shelf_right": "type to filter",
+          "pad": 0,
+          "child": {
+            "table": {
+              "selected": 2,
+              "selected_marker": "❯",
+              "header": false,
+              "gap": 2,
+              "columns": [
+                {
+                  "name": "c",
+                  "w": 10,
+                  "role": "accent"
+                },
+                {
+                  "name": "d",
+                  "w": 44
+                }
+              ],
+              "rows": [
+                [
+                  "/model",
+                  "choose the gemini model"
+                ],
+                [
+                  "/think",
+                  "set the thinking level"
+                ],
+                [
+                  "/usage",
+                  "remaining quota and credits"
+                ],
+                [
+                  "/research",
+                  "deep research, in the background"
+                ],
+                [
+                  "/rewind",
+                  "undo to an earlier turn"
+                ],
+                [
+                  "/account",
+                  "switch account"
+                ],
+                [
+                  "/mode",
+                  "plan · ask · accept-edits · auto"
+                ]
+              ]
+            }
+          }
+        }
+      },
+      {
+        "h": 3,
+        "panel": {
+          "border": "round",
+          "border_role": "border-focus",
+          "focus": true,
+          "pad": 0,
+          "title": "accept edits",
+          "shelf_right": "argon · high",
+          "shelf_bottom_right": "24% context · $0.04",
+          "child": {
+            "text": {
+              "lines": [
+                "› /u"
+              ],
+              "role": "text"
+            }
+          }
+        }
+      },
+      {
+        "h": 1,
+        "text": {
+          "lines": [
+            "tab accept   ·   shift+tab mode   ·   /  commands   ·   ctrl+c stop"
+          ],
+          "role": "text-dim"
+        }
+      }
+    ]
+  }
+}

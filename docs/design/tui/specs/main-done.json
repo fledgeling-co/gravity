@@ -1,0 +1,163 @@
+{
+  "schema": "tui-design/spec/1",
+  "title": "gravity",
+  "size": {
+    "cols": 100,
+    "rows": 32
+  },
+  "theme": "dark",
+  "roles": {
+    "surface": {
+      "bg": "#1A1D24"
+    },
+    "text": {
+      "fg": "#9AA0A6"
+    },
+    "text-strong": {
+      "fg": "#C7CBD1"
+    },
+    "text-dim": {
+      "fg": "#767C84"
+    },
+    "border": {
+      "fg": "#6B7079"
+    },
+    "accent": {
+      "fg": "#8AB4F8"
+    },
+    "border-focus": {
+      "fg": "#8AB4F8"
+    },
+    "ok": {
+      "fg": "#81C995"
+    },
+    "warn": {
+      "fg": "#F6C445"
+    },
+    "danger": {
+      "fg": "#F28B82"
+    },
+    "diff-add": {
+      "fg": "#81C995",
+      "bg": "#18331F"
+    },
+    "diff-del": {
+      "fg": "#F28B82",
+      "bg": "#3F2420"
+    }
+  },
+  "alt_screen": true,
+  "root": {
+    "dir": "col",
+    "gap": 0,
+    "children": [
+      {
+        "flex": 1,
+        "dir": "col",
+        "gap": 0,
+        "children": [
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "⏺ Bash(npm test -- auth)"
+              ],
+              "role": "accent"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  ⎿ 14/14 pass · 3.1s"
+              ],
+              "role": "ok"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "⏺ Bash(git commit -m \"rate-limit login\")"
+              ],
+              "role": "accent"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  ⎿ 1 file changed"
+              ],
+              "role": "ok"
+            }
+          },
+          {
+            "flex": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "✓ Done — rate limiter added and committed; tests pass (14/14)."
+              ],
+              "role": "text-strong"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  verified by  npm test -- auth   ·   2 files · +42 −1"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  /rewind to undo   ·   /cost for the breakdown"
+              ],
+              "role": "text-dim"
+            }
+          }
+        ]
+      },
+      {
+        "h": 3,
+        "panel": {
+          "border": "round",
+          "border_role": "border-focus",
+          "focus": true,
+          "pad": 0,
+          "title": "accept edits",
+          "shelf_right": "argon · high",
+          "shelf_bottom_right": "31% context · $0.13",
+          "child": {
+            "text": {
+              "lines": [
+                "› "
+              ],
+              "role": "text"
+            }
+          }
+        }
+      },
+      {
+        "h": 1,
+        "text": {
+          "lines": [
+            "tab accept   ·   shift+tab mode   ·   /  commands   ·   ctrl+c stop"
+          ],
+          "role": "text-dim"
+        }
+      }
+    ]
+  }
+}

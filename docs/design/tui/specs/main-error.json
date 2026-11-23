@@ -1,0 +1,158 @@
+{
+  "schema": "tui-design/spec/1",
+  "title": "gravity",
+  "size": {
+    "cols": 100,
+    "rows": 32
+  },
+  "theme": "dark",
+  "roles": {
+    "surface": {
+      "bg": "#1A1D24"
+    },
+    "text": {
+      "fg": "#9AA0A6"
+    },
+    "text-strong": {
+      "fg": "#C7CBD1"
+    },
+    "text-dim": {
+      "fg": "#767C84"
+    },
+    "border": {
+      "fg": "#6B7079"
+    },
+    "accent": {
+      "fg": "#8AB4F8"
+    },
+    "border-focus": {
+      "fg": "#8AB4F8"
+    },
+    "ok": {
+      "fg": "#81C995"
+    },
+    "warn": {
+      "fg": "#F6C445"
+    },
+    "danger": {
+      "fg": "#F28B82"
+    },
+    "diff-add": {
+      "fg": "#81C995",
+      "bg": "#18331F"
+    },
+    "diff-del": {
+      "fg": "#F28B82",
+      "bg": "#3F2420"
+    }
+  },
+  "alt_screen": true,
+  "root": {
+    "dir": "col",
+    "gap": 0,
+    "children": [
+      {
+        "flex": 1,
+        "dir": "col",
+        "gap": 0,
+        "children": [
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "› ok, deploy it to staging"
+              ],
+              "role": "text-strong"
+            }
+          },
+          {
+            "h": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "✗ Blocked — the subscription sign-in has expired, so the call was refused."
+              ],
+              "role": "danger"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  a refresh was tried once and failed. nothing was deployed."
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  fix     run  gty auth login  to sign in again, then retry"
+              ],
+              "role": "text-strong"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  or      switch to a metered key with  gty auth switch <id>"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  reason  SUBSCRIPTION_AUTH_EXPIRED"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "flex": 1,
+            "blank": {}
+          }
+        ]
+      },
+      {
+        "h": 3,
+        "panel": {
+          "border": "round",
+          "border_role": "border-focus",
+          "focus": true,
+          "pad": 0,
+          "title": "auto",
+          "shelf_right": "argon · high",
+          "shelf_bottom_right": "31% context · $0.13",
+          "child": {
+            "text": {
+              "lines": [
+                "› "
+              ],
+              "role": "text"
+            }
+          }
+        }
+      },
+      {
+        "h": 1,
+        "text": {
+          "lines": [
+            "tab accept   ·   shift+tab mode   ·   /  commands   ·   ctrl+c stop"
+          ],
+          "role": "text-dim"
+        }
+      }
+    ]
+  }
+}

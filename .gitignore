@@ -1,0 +1,13 @@
+# build output
+/gty
+/dist/
+*.test
+*.out
+.DS_Store
+# go
+/vendor/
+
+# local agent config + goal state (settings.local.json holds the Stop hook)
+/.claude/
+# third-party UI reference screenshots (design inspo, not ours to redistribute)
+/docs/design/tui/refs/

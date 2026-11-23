@@ -1,0 +1,86 @@
+<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reading .env and secret files in the workspace</title><style>:root{--navy:#0A1733;--royal:#1F3FA6;--ink:#141B2D;--ink-2:#3D4A66;--muted:#6B7590;--rule:#DDE2EC;--wash:#F1F3F7;--surface:#FFFFFF;--ok:#127A4B;--ok-soft:#E5F4EC;--warn:#8A5A00;--warn-soft:#FBF1DC;--bad:#B3261E;--bad-soft:#FBE7E5;--accent-soft:#E9EDF8}
+*{box-sizing:border-box}
+body{margin:0;background:var(--wash);color:var(--ink);font:16px/1.6 "Schibsted Grotesk",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+::selection{background:var(--accent-soft)}
+header.top{background:var(--navy);color:#fff;padding:56px 16px 48px}
+.wrap{max-width:1040px;margin:0 auto;padding:0 16px}
+header.top .kick{font:500 13px/1 ui-monospace,"IBM Plex Mono",monospace;letter-spacing:.08em;text-transform:uppercase;color:#9DB7FF;margin:0 0 16px}
+header.top h1{font-size:clamp(32px,5vw,52px);line-height:1.08;letter-spacing:-.025em;margin:0 0 16px;max-width:22ch;font-weight:600}
+header.top p{color:#DCE4FA;max-width:64ch;margin:0}
+main{padding:40px 0 80px}
+section{margin:0 0 48px}
+h2{font-size:28px;line-height:1.2;letter-spacing:-.015em;margin:0 0 8px;font-weight:600}
+h2 + p.lead{color:var(--ink-2);margin:0 0 20px;max-width:70ch}
+h3{font-size:18px;line-height:1.35;margin:0 0 6px;font-weight:600}
+.card{background:var(--surface);border:1px solid var(--rule);border-radius:10px;padding:20px 24px;margin:0 0 12px;box-shadow:0 1px 2px rgba(10,23,51,.06)}
+.card p{margin:6px 0;color:var(--ink-2)}
+.meta{font:500 12.5px/1.4 ui-monospace,"IBM Plex Mono",monospace;color:var(--muted)}
+.chip{display:inline-block;font:600 12px/1 ui-sans-serif,system-ui,sans-serif;padding:5px 8px;border-radius:999px;margin:0 6px 6px 0;letter-spacing:.01em;line-height:1.3;max-width:100%}
+.c-ok{background:var(--ok-soft);color:var(--ok)}.c-warn{background:var(--warn-soft);color:var(--warn)}.c-bad{background:var(--bad-soft);color:var(--bad)}.c-info{background:var(--accent-soft);color:var(--royal)}.c-mute{background:var(--wash);color:var(--ink-2);border:1px solid var(--rule)}
+.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:0 0 40px}
+.stat{background:var(--surface);border:1px solid var(--rule);border-radius:10px;padding:16px 20px}
+.stat b{display:block;font-size:30px;letter-spacing:-.02em;color:var(--navy);font-variant-numeric:tabular-nums}
+.stat span{color:var(--ink-2);font-size:14px}
+table{width:100%;border-collapse:collapse;background:var(--surface);border:1px solid var(--rule);border-radius:10px;overflow:hidden;font-size:14.5px}
+th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{background:var(--wash);font-weight:600;color:var(--ink-2);font-size:13px}
+tr:last-child td{border-bottom:0}
+.tw{overflow-x:auto;-webkit-overflow-scrolling:touch}
+code{font:13px ui-monospace,"IBM Plex Mono",monospace;background:var(--wash);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+details{margin:8px 0 0}
+summary{cursor:pointer;color:var(--royal);font-weight:600;font-size:14px}
+summary:focus-visible,a:focus-visible{outline:2px solid var(--royal);outline-offset:2px;border-radius:2px}
+a{color:var(--royal);text-underline-offset:2px}
+.decision{border:1px solid var(--royal);background:linear-gradient(0deg,var(--surface),var(--surface));}
+.decision .label{font:600 12px/1 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:var(--royal)}
+ul.tight{margin:6px 0;padding-left:20px;color:var(--ink-2)}ul.tight li{margin:3px 0}
+.lane{display:grid;grid-template-columns:120px 1fr;gap:4px 12px;font-size:14.5px;margin:10px 0 0}
+.lane dt{font-weight:600;color:var(--navy)}.lane dd{margin:0;color:var(--ink-2)}
+footer{color:var(--muted);font-size:13px;padding:0 0 40px}
+@media (max-width:600px){header.top{padding:40px 16px 32px}.card{padding:16px}.lane{grid-template-columns:1fr}.lane dt{margin-top:6px}}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+
+fieldset.qf{border:1px solid var(--rule);min-width:0}fieldset.qf legend{padding:0;float:left;width:100%;margin-bottom:4px}fieldset.qf h3{clear:both}
+.opt{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--rule);border-radius:8px;margin:8px 0;cursor:pointer;background:var(--surface)}
+.opt:hover{border-color:var(--royal)}.opt:has(input:checked){border-color:var(--royal);background:var(--accent-soft)}
+.opt input{margin:3px 0 0;width:18px;height:18px;accent-color:var(--royal);flex:none}
+.opt span{display:flex;flex-direction:column;gap:2px}.opt b{font-weight:500;color:var(--ink)}.opt em{font-style:normal;font-size:13.5px;color:var(--muted)}
+.def.rec{color:var(--ok)}.def{font-style:normal;font:600 11px/1 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:var(--royal);margin-top:4px}
+.note{display:flex;flex-direction:column;gap:6px;font-size:14px;color:var(--ink-2);margin:10px 0 0}
+textarea{font:14px/1.5 ui-sans-serif,system-ui,sans-serif;border:1px solid var(--rule);border-radius:8px;padding:8px 10px;width:100%;resize:vertical;color:var(--ink);background:var(--surface)}
+textarea:focus-visible,.opt input:focus-visible,.btn:focus-visible{outline:2px solid var(--royal);outline-offset:2px}
+#out{font:12.5px/1.45 ui-monospace,monospace;background:var(--wash)}
+.btns{display:flex;flex-wrap:wrap;gap:10px}
+.btn{font:600 15px/1 ui-sans-serif,system-ui,sans-serif;min-height:44px;padding:0 18px;border-radius:8px;border:1px solid var(--rule);background:var(--surface);color:var(--navy);cursor:pointer;transition:background .2s ease,border-color .2s ease}
+.btn:hover{border-color:var(--royal)}.btn.primary{background:var(--royal);border-color:var(--royal);color:#fff}.btn.primary:hover{background:#16307F}
+.btn:active{transform:translateY(1px)}
+.exp{box-shadow:0 1px 2px rgba(10,23,51,.06)}
+@media (max-width:600px){.exp{position:static}}
+
+.toc{margin:0 0 40px}.toc ol{columns:2;column-gap:32px}@media (max-width:600px){.toc ol{columns:1}}
+h3.sub{font-size:20px;margin:28px 0 10px}
+table.pts td:nth-child(1){font-variant-numeric:tabular-nums;color:var(--muted)}
+#jsonbox{margin-top:10px}#jsonbox textarea{margin-top:8px}
+.exp{padding:14px 20px}.exp p.meta{margin:8px 0 0}
+.part{border-top:2px solid var(--navy);padding-top:24px;margin-top:56px}
+.why{background:var(--wash);border-radius:8px;padding:10px 14px;color:var(--ink-2);margin:8px 0 10px}.how{margin:10px 0 4px;border-top:1px solid var(--rule);padding-top:10px}.how .lane{margin-top:8px}
+.how summary{padding:4px 0}
+.hw{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.hw-top{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.hw-top .chip{margin:0}
+.hw-who{font-size:14px;color:var(--ink-2);font-weight:600}
+.hw-l{font:600 12px/1.2 ui-monospace,"IBM Plex Mono",monospace;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:14px 0 6px!important}
+.hw-dec{background:var(--accent-soft);border:1px solid #C9D3F0;border-radius:8px;padding:12px 16px}
+.hw-dec .hw-l{margin:0 0 4px!important;color:var(--royal)}.hw-dec p{margin:0;color:var(--ink)}.hw-dec.pb{margin:4px 0 8px}
+.hw-rest p{margin:6px 0;color:var(--ink-2)}
+.hw-models{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.hw-m{border:1px solid var(--rule);border-radius:8px;padding:10px 12px;background:var(--surface)}
+.hw-m.c-ok{border-color:#BFE0CE}.hw-m.c-warn{border-color:#EBD3A1;background:#FFFCF5}
+.hw-mh{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}.hw-mh b{color:var(--navy)}.hw-mh .chip{margin:0}
+.hw-m p{margin:0;font-size:14px;color:var(--ink-2)}
+.hw-dis{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
+.hw-dis li{position:relative;padding:8px 12px 8px 30px;background:var(--wash);border-radius:8px;font-size:14px;color:var(--ink-2)}
+.hw-dis li::before{content:"\2715";position:absolute;left:11px;top:8px;color:var(--muted);font-size:12px}
+.hw-design{border:1px solid var(--royal);border-radius:8px;padding:10px 14px}.hw-design .hw-l{margin:0 0 4px!important;color:var(--royal)}.hw-design p{margin:0;color:var(--ink-2)}
+.hw-ev{margin:0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:6px}.hw-ev code{display:inline-block;padding:3px 7px}
+@media (max-width:760px){.hw-models{grid-template-columns:1fr}}
+.intro{margin:0 0 40px}.kick-d{font:500 13px/1 ui-monospace,"IBM Plex Mono",monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--royal);margin:0 0 12px}.intro h1{font-size:clamp(28px,4vw,40px);line-height:1.12;letter-spacing:-.02em;margin:0 0 20px;color:var(--navy);font-weight:600;max-width:24ch}h2.sm{font-size:18px;margin:0 0 6px}.intro .card p{margin:10px 0 0}main{padding-top:48px}</style></head><body><header class="top"><div class="wrap"><p class="kick">Gravity harness · decision · 23 November 2026</p><h1>Reading .env and secret files in the workspace</h1><span class="chip c-warn">Decided, with dissent</span></div></header><main><div class="wrap"><section><div class="card decision"><p class="label">The decision</p><h2>Redact-and-read as the universal default in every mode. The agent sees a secret file&#x27;s keys, structure and typed placeholders (KEY=&lt;redacted:secret&gt;), never the values; the values never enter model context, the log, a trace or an outbound tool call. Raw values are opt-in only: a one-time per-file confirm in interactive/ask mode, or a per-repo policy rule / --allow-secrets naming files or keys in headless; plan mode never. This overturns the PRD&#x27;s prior confirm-in-interactive default (option A).</h2><p class="meta">4 of 4 for redact-and-read (3 C + 1 N that is the same hybrid) · confidence high</p></div></section><section><h2 class="sm">Why</h2><p>The constraint names three sinks and log redaction covers only two: a value in context is already sent to the model provider every turn and reachable by an outbound shell or fetch, which is exactly what an injection attempts. Option A&#x27;s one-time confirm authorises the read but does not contain the value afterwards; option B turns the most common .env tasks into flag-hunting and then hands over raw values with A&#x27;s weaknesses. Most legitimate work — adding a variable, wiring a service, debugging config — needs key names and structure, not secret values, which redact-and-read supplies in every mode with no prompt and no withheld-file dead end. Wonder&#x27;s N is C as the universal default with a narrow raw-reveal exception, which is the same hybrid the other three proposed, so the four converge.</p></section><section><h2 class="sm">What happens next</h2><ul class="tight"><li>Rewrite WS-6 to redact-and-read by default in all modes; raw values only via interactive per-file confirm or a per-repo policy rule / --allow-secrets; plan mode never.</li><li>Fail closed: in a file classified as secret-bearing, redact every value except plainly benign primitives (booleans, small integers, ports, localhost URLs), not only pattern matches.</li><li>Value-preserving edits: edits to these files patch by key against the real file on disk, or rehydrate unchanged placeholders, so a placeholder is never written over a real value.</li><li>Same redaction on every read path: cat, grep, printenv and tool output all go through it or the sandbox denies them, else the rule is decorative.</li><li>Add a use-without-seeing path: the agent can run a command with the env loaded by the sandbox and the output redacted, covering cases where the value is needed at runtime but not in context.</li></ul></section><section><h2 class="sm">The options</h2><div class="tw"><table><thead><tr><th>Option</th><th>Outcome</th><th>Chosen by</th><th>Reason</th></tr></thead><tbody><tr><td><b>Redact-and-read (default everywhere)</b></td><td><span class="chip c-ok">chosen</span></td><td>Fable, Argon, Carbon</td><td>The only option that keeps values out of context, log and outbound calls by construction, while unblocking routine .env work in every mode.</td></tr><tr><td><b>Redact-and-read + narrow raw exception</b></td><td><span class="chip c-info">kept open</span></td><td>Wonder</td><td>Substantively C with an explicit escalation path; folded into the decision&#x27;s next steps.</td></tr><tr><td><b>Confirm in interactive, withhold otherwise</b></td><td><span class="chip c-mute">dismissed</span></td><td>none</td><td>Once confirmed the raw value is in context and only log redaction stands behind it; blocks auto/headless by default. The prior default, now overturned.</td></tr><tr><td><b>Refuse by default everywhere</b></td><td><span class="chip c-mute">dismissed</span></td><td>none</td><td>Blocks routine .env work until reconfigured, and the override reintroduces A&#x27;s context leak.</td></tr></tbody></table></div></section><section><h2 class="sm">How each model landed</h2><div class="hw-models"><div class="hw-m c-ok"><div class="hw-mh"><b>Fable</b><span class="chip c-ok">chose</span></div><p class="meta">claude-fable-5-2</p><p>A value that never enters context cannot reach the log, trace or a tool call; conditions: fail closed, value-preserving edits, same redaction on every read path. Same family as the session.</p></div><div class="hw-m c-ok"><div class="hw-mh"><b>Argon</b><span class="chip c-ok">chose</span></div><p class="meta">gemini-4-argon-medium</p><p>Routine tasks need keys and structure, not raw tokens; pair with key-level edits or placeholder rehydration so edits do not clobber real secrets.</p></div><div class="hw-m c-ok"><div class="hw-mh"><b>Carbon</b><span class="chip c-ok">chose</span></div><p class="meta">gemini-4-carbon-medium</p><p>Only option satisfying every constraint at once; redact all values except safe primitives and guard placeholder write-back.</p></div><div class="hw-m c-warn"><div class="hw-mh"><b>Wonder</b><span class="chip c-warn">differed</span></div><p class="meta">muse-wonder-full-1.0</p><p>C as universal default, redacting every parsed value except allowlisted non-secret keys, exposing metadata (key name, length, type, format validity); raw only via interactive confirm or headless policy, scoped to one file and session.</p><p class=meta>Its N is substantively C; adopted as the escalation path in the decision.</p></div></div></section><section><h2 class="sm">Dissent</h2><ul class="hw-dis"><li>Wonder framed it as a new option N, but it is C with an explicit raw-reveal exception, which the other three also proposed; no substantive dissent. Live caution from all lanes: redaction must be fail-closed, or C offers a false guarantee and honest refusal (B) would be better.</li></ul></section><section><h2 class="sm">Evidence</h2><ul class="hw-ev"><li><code>Home-dir creds already denied (SBX-3); repo .env is inside the readable workspace</code></li><li><code>Real tasks need .env (add a var, wire a service)</code></li><li><code>Tool/file content is untrusted and an injection/leak vector (SEC-3)</code></li><li><code>Log/trace redaction exists but does not cover model context or outbound calls (SEC-2)</code></li><li><code>Headless decides by policy and never prompts (POL-2); per-repo tightening (POL-1)</code></li></ul></section><section><h2 class="sm">How this was decided</h2><ul class="tight"><li>Four lanes, three families; all four chose redact-and-read, Wonder labelling it N.</li><li>Argon and Carbon are Google models; Fable shares the session&#x27;s family.</li><li>The panel overturned the PRD&#x27;s prior confirm-in-interactive default (option A).</li></ul></section></div></main><footer><div class="wrap">decision-panel run, 23 November 2026</div></footer></body></html>

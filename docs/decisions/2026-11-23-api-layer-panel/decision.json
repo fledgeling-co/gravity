@@ -1,0 +1,97 @@
+{
+  "lang": "en-AU",
+  "title": "Which Gemini API should Gravity's model layer use?",
+  "kicker": "Gravity harness · decision · 23 November 2026",
+  "status": "decided",
+  "decision": {
+    "option": "A",
+    "summary": "Build one generateContent / streamGenerateContent transport for every backend. Keep Gravity's canonical history in generateContent's content/part shape behind a narrow backend interface, so a stateless Interactions adapter can be added later without touching masking or compaction.",
+    "confidence": "high",
+    "tally": "4 of 4 models that answered (Astra not run: quota until 28 Nov)"
+  },
+  "why": "The subscription path, which is the owner's default daily auth, speaks only Cloud Code's streamGenerateContent and does not expose the Interactions API, so a generateContent transport and its caller-owned thought-signature rules must be built under either option. Interactions' two advantages do not help here: its automatic signature handling saves nothing once generateContent is already implemented, and its server-held state goes unused because Gravity resends the full history each turn for its own masking and compaction. The api-key and Vertex backends also speak generateContent, and diolog-swe-bench routes through a generateContent-shaped gateway, so one transport exercises the daily path, the metered backends and the benchmarks on the same code. Choosing Interactions for the metered backends would add a second wire format and streaming parser that daily subscription use never exercises, which is where a solo maintainer's split-brain bugs hide.",
+  "next": [
+    {
+      "action": "Revise PRD §8.1: generateContent/streamGenerateContent is the canonical transport (MODEL-1); the subscription backend calls v1internal:streamGenerateContent raw, api-key and Vertex use the Go SDK's GenerateContentStream.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Keep the canonical history in content/part shape behind the backend interface, so backends differ only in auth and envelope, not in history or signature logic.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Record a stateless Interactions adapter (store=false) as deferred work, to add only if Google deprecates generateContent on api-key/Vertex or gates a needed capability behind Interactions.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Implement the generateContent signature rules once, centrally: the first functionCall of each step carries its signature; parallel calls are returned all-calls-then-all-results; history rewriting preserves placement.",
+      "needs_confirmation": false
+    }
+  ],
+  "options": [
+    {
+      "id": "A",
+      "label": "One generateContent transport",
+      "outcome": "chosen",
+      "votes": ["Fable", "Argon", "Carbon", "Wonder"],
+      "reason": "The subscription path forces a generateContent implementation anyway, so a second transport adds cost without removing any; one history model, one signature regime, one streaming parser across all backends."
+    },
+    {
+      "id": "B",
+      "label": "Interactions for metered + legacy for subscription",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Follows Google's stated direction, but its benefits are ones Gravity cannot use (server state) or must build regardless (signatures), and it leaves the metered path untested during daily subscription work."
+    }
+  ],
+  "models": [
+    {
+      "name": "Fable",
+      "model": "claude-fable-5-2",
+      "verdict": "chose",
+      "option": "A",
+      "position": "Interactions' automatic signature handling saves nothing once generateContent is forced, and its server state is unusable because Gravity resends history for masking. Same family as the session running the panel."
+    },
+    {
+      "name": "Argon",
+      "model": "gemini-4-argon-medium",
+      "verdict": "chose",
+      "option": "A",
+      "position": "One canonical turn serializer, one streaming parser and one signature invariant, tested continuously during daily use; Interactions would deliver zero reduction in generateContent code."
+    },
+    {
+      "name": "Carbon",
+      "model": "gemini-4-carbon-medium",
+      "verdict": "chose",
+      "option": "A",
+      "position": "Option B leaves the metered Interactions path untested during daily subscription work, creating avoidable split-brain bugs for a solo maintainer."
+    },
+    {
+      "name": "Wonder",
+      "model": "muse-wonder-full-1.0",
+      "verdict": "chose",
+      "option": "A",
+      "position": "The mandatory transport already covers every backend, so it is the only transport that needs building; Interactions would be purely additional work for backends that do not require it."
+    },
+    {
+      "name": "Astra",
+      "model": "gpt-6.2-astra",
+      "verdict": "failed",
+      "position": "Not run: ChatGPT usage limit until 28 November 2026, from the earlier panels the same day. Casts no vote."
+    }
+  ],
+  "dissent": [],
+  "evidence": [
+    "The subscription path calls cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse, the generateContent body in an Antigravity envelope, not the Interactions API (research/perch-agy-auth.md P7)",
+    "Google documents the Interactions API as the default and generateContent as legacy (research/gemini-mechanics-and-google-conventions.md)",
+    "On generateContent the caller owns the signature rules: first functionCall of each step carries its signature; parallel = all calls then all results (research/gemini-mechanics)",
+    "Gravity does its own masking and compaction, so it resends the full history each turn and cannot use server-held state (PRD §13)",
+    "The Go SDK ships both client.Interactions and client.Models.GenerateContentStream; diolog-swe-bench routes Gemini through a generateContent-shaped gateway (SDK; PRD EVAL-3)"
+  ],
+  "made": [
+    "Four lanes from three families got one brief with the options in A-B order for three lanes and B-A for one; all four chose A with high confidence, so no second round ran.",
+    "Argon and Carbon are both Google models; Fable shares a family with the session that ran the panel.",
+    "The fork was surfaced by reading Perch's Cloud Code transport the same day: the subscription path speaks only streamGenerateContent, which the PRD's choice of the Interactions API had not accounted for."
+  ],
+  "source": "decision-panel run, 23 November 2026"
+}

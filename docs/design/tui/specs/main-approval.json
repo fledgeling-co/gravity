@@ -1,0 +1,176 @@
+{
+  "schema": "tui-design/spec/1",
+  "title": "gravity",
+  "size": {
+    "cols": 100,
+    "rows": 32
+  },
+  "theme": "dark",
+  "roles": {
+    "surface": {
+      "bg": "#1A1D24"
+    },
+    "text": {
+      "fg": "#9AA0A6"
+    },
+    "text-strong": {
+      "fg": "#C7CBD1"
+    },
+    "text-dim": {
+      "fg": "#767C84"
+    },
+    "border": {
+      "fg": "#6B7079"
+    },
+    "accent": {
+      "fg": "#8AB4F8"
+    },
+    "border-focus": {
+      "fg": "#8AB4F8"
+    },
+    "ok": {
+      "fg": "#81C995"
+    },
+    "warn": {
+      "fg": "#F6C445"
+    },
+    "danger": {
+      "fg": "#F28B82"
+    },
+    "diff-add": {
+      "fg": "#81C995",
+      "bg": "#18331F"
+    },
+    "diff-del": {
+      "fg": "#F28B82",
+      "bg": "#3F2420"
+    }
+  },
+  "alt_screen": true,
+  "root": {
+    "dir": "col",
+    "gap": 0,
+    "children": [
+      {
+        "flex": 1,
+        "dir": "col",
+        "gap": 0,
+        "children": [
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "The migration must run before the test. I'd run:"
+              ],
+              "role": "text"
+            }
+          },
+          {
+            "h": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  npm run db:migrate -- --env test"
+              ],
+              "role": "text-strong"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  reviewer · reversible · local · writes ./.tmp only"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "Do you want to run this command?"
+              ],
+              "role": "text"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  1. Yes"
+              ],
+              "role": "text"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  2. Yes, and don't ask again this session"
+              ],
+              "role": "text"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  3. Yes, and add an allow rule to policy"
+              ],
+              "role": "text"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "❯ 4. No, tell gravity what to do differently"
+              ],
+              "role": "accent"
+            }
+          },
+          {
+            "flex": 1,
+            "blank": {}
+          }
+        ]
+      },
+      {
+        "h": 3,
+        "panel": {
+          "border": "round",
+          "border_role": "border-focus",
+          "focus": true,
+          "pad": 0,
+          "title": "ask",
+          "shelf_right": "argon · high",
+          "shelf_bottom_right": "22% context · $0.04",
+          "child": {
+            "text": {
+              "lines": [
+                "› "
+              ],
+              "role": "text"
+            }
+          }
+        }
+      },
+      {
+        "h": 1,
+        "text": {
+          "lines": [
+            "tab accept   ·   shift+tab mode   ·   /  commands   ·   ctrl+c stop"
+          ],
+          "role": "text-dim"
+        }
+      }
+    ]
+  }
+}

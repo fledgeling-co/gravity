@@ -1,0 +1,30 @@
+{
+  "lang":"en-AU",
+  "title":"On Linux with no sandbox available, what should Gravity do?",
+  "kicker":"Gravity harness · decision · 23 November 2026",
+  "status":"decided_split",
+  "decision":{"option":"A","summary":"Fail closed by default, and add what both camps agreed on: a Landlock+seccomp partial tier when bubblewrap or user namespaces are missing (a real filesystem boundary that needs no namespace), two explicit recorded overrides — --no-sandbox (accept unsandboxed) and --host-is-sandboxed (declare external isolation) — and the sandbox state (bwrap, partial, host-declared, none) recorded on every run. Detection only ever suggests a flag; it never authorizes a downgrade. Headless never downgrades on detection.","confidence":"high","tally":"2 A / 2 C, tie-broken on the evidence all four shared"},
+  "why":"All four lanes agreed on the core and rejected automatic downgrade: a human approving the fortieth command will not catch an injected one, so approval is no substitute for a kernel boundary, and an automatic fallback is a surprise downgrade that also hides a sandbox prerequisite dying across a fleet. The only real disagreement was whether the explicit override is one flag or two, and a Google lane that chose A explicitly endorsed adding the narrowed --host-is-sandboxed flag for audit distinction. Fable's refinement is decisive and grounded: Landlock and seccomp need no user namespace, so a partial tier keeps a real filesystem boundary on most hosts where the full sandbox fails, making the refuse-or-declare path rare rather than common.",
+  "next":[
+    {"action":"Keep fail-closed as the default (SBX-5): no model-issued command runs without a sandbox unless an explicit, recorded flag says so.","needs_confirmation":false},
+    {"action":"Add a partial tier: when bubblewrap/user namespaces are unavailable, apply Landlock + seccomp (no namespace needed) and record the run as sandbox=partial, noting the lost network restriction.","needs_confirmation":false},
+    {"action":"Add two explicit, recorded overrides: --no-sandbox (I accept no boundary) and --host-is-sandboxed (an external boundary exists, run natively, recorded as delegated). Detection only suggests the flag in the refusal message.","needs_confirmation":false},
+    {"action":"Record the sandbox state (bwrap / partial / host-declared / none) on every run and in the headless result, so an eval shows the rate of non-sandboxed runs rather than absorbing it.","needs_confirmation":false},
+    {"action":"Headless never prompts or downgrades on detection; it refuses with sandbox_unavailable unless a flag or policy already declares the host sandboxed.","needs_confirmation":false}
+  ],
+  "options":[
+    {"id":"A","label":"Fail closed, explicit flag only","outcome":"chosen","votes":["Argon","Carbon"],"reason":"Upholds explicit-only downgrade and the kernel boundary with the least maintenance; the partial tier and the second flag are additive refinements both camps accepted."},
+    {"id":"C","label":"Fail closed + declare external isolation","outcome":"kept_open","votes":["Fable","Wonder"],"reason":"Adds a recorded --host-is-sandboxed path so a container user is not trained to reach for --no-sandbox; adopted, minus auto-detection, which both C voters also rejected as an authorizer."},
+    {"id":"B","label":"Auto-degrade to ask mode","outcome":"dismissed","votes":[],"reason":"An automatic downgrade is a surprise downgrade, human review is not a kernel boundary, and it cannot work headless."}
+  ],
+  "models":[
+    {"name":"Argon","model":"gemini-4-argon-medium","verdict":"chose","option":"A","position":"Fail closed with one explicit override is cheapest and safe; auto-detection is a footgun because devcontainers mount home, SSH keys and the Docker socket."},
+    {"name":"Carbon","model":"gemini-4-carbon-medium","verdict":"chose","option":"A","position":"Would adopt a narrowed C — explicit --host-is-sandboxed, zero auto-detection — for audit distinction; auto-detection violates explicit-only downgrade."},
+    {"name":"Fable","model":"claude-fable-5-2","verdict":"differed","option":"C","position":"Separate 'I have a boundary elsewhere' from 'I accept none' so the log stays meaningful; and fall back to Landlock+seccomp (partial) when namespaces are missing. Detection suggests, never grants. Same family as the session.","changed":"Held; its partial-tier and two-flag refinements are adopted into the decision."},
+    {"name":"Wonder","model":"muse-wonder-full-1.0","verdict":"differed","option":"C","position":"An outer isolation boundary is legitimate and should be a recorded first-class config, not a generic security-off flag; detection is evidence, the declaration authorizes.","changed":"Held; adopted as the --host-is-sandboxed flag without auto-detection."}
+  ],
+  "dissent":["The A/C split was on one flag versus two; resolved by adopting both flags plus the partial tier, which no lane objected to. The live caution from the C camp: if users pass --host-is-sandboxed on bare laptops as freely as --no-sandbox, the distinction collapses and the honest choice is pure A."],
+  "evidence":["Gravity sandboxes shell commands by default and refuses unsandboxed execution without an explicit recorded flag (PRD SBX-1, SBX-5)","Landlock and seccomp need no user namespace (Linux kernel; Fable's refinement)","A reviewer and approval are not a kernel boundary (PRD POL-3, POL-4, SEC-3)","Headless decides by policy and never prompts (PRD POL-2)","diolog-swe-bench already runs in isolated container VMs (PRD EVAL-5)"],
+  "made":["Four lanes, three families; a genuine 2-2 A/C tie, tie-broken on the evidence all four shared rather than by count.","Argon and Carbon (both Google) chose A; Fable (the session's family) and Wonder chose C; the merge satisfies every lane's stated core.","The winning option is A, which two valid lanes chose; the C refinements both camps accepted are folded into the next steps."],
+  "source":"decision-panel run, 23 November 2026"
+}

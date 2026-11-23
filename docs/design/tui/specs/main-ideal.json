@@ -1,0 +1,284 @@
+{
+  "schema": "tui-design/spec/1",
+  "title": "gravity",
+  "size": {
+    "cols": 100,
+    "rows": 32
+  },
+  "theme": "dark",
+  "roles": {
+    "surface": {
+      "bg": "#1A1D24"
+    },
+    "text": {
+      "fg": "#9AA0A6"
+    },
+    "text-strong": {
+      "fg": "#C7CBD1"
+    },
+    "text-dim": {
+      "fg": "#767C84"
+    },
+    "border": {
+      "fg": "#6B7079"
+    },
+    "accent": {
+      "fg": "#8AB4F8"
+    },
+    "border-focus": {
+      "fg": "#8AB4F8"
+    },
+    "ok": {
+      "fg": "#81C995"
+    },
+    "warn": {
+      "fg": "#F6C445"
+    },
+    "danger": {
+      "fg": "#F28B82"
+    },
+    "diff-add": {
+      "fg": "#81C995",
+      "bg": "#18331F"
+    },
+    "diff-del": {
+      "fg": "#F28B82",
+      "bg": "#3F2420"
+    }
+  },
+  "alt_screen": true,
+  "root": {
+    "dir": "col",
+    "gap": 0,
+    "children": [
+      {
+        "flex": 1,
+        "dir": "col",
+        "gap": 0,
+        "children": [
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "› add a rate limiter to the login route and cover it with a test"
+              ],
+              "role": "text-strong"
+            }
+          },
+          {
+            "h": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "I'll add a token-bucket limiter to POST /login, then a test that trips it."
+              ],
+              "role": "text"
+            }
+          },
+          {
+            "h": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "⏺ Grep(\"login\")"
+              ],
+              "role": "accent"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  ⎿ 4 matches"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "⏺ Read(routes/auth.ts)"
+              ],
+              "role": "accent"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  ⎿ 80 lines"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "⏺ Update(routes/auth.ts)"
+              ],
+              "role": "accent"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  ⎿ +18 −0   ctrl+o to expand"
+              ],
+              "role": "ok"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "⏺ Update(routes/auth.test.ts)"
+              ],
+              "role": "accent"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  ⎿ +24 −0"
+              ],
+              "role": "ok"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "⏺ Update Todos"
+              ],
+              "role": "accent"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "  ⎿ ☒ read the route and its tests"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "     ☒ add the token-bucket limiter"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "     ☒ write the test"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "     ◐ run the test"
+              ],
+              "role": "text"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "     ☐ commit"
+              ],
+              "role": "text-dim"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "⏺ Bash(npm test -- auth)"
+              ],
+              "role": "accent"
+            }
+          },
+          {
+            "flex": 1,
+            "blank": {}
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "Tests pass (14/14). The limiter allows 5 attempts per minute per IP, then"
+              ],
+              "role": "text"
+            }
+          },
+          {
+            "h": 1,
+            "text": {
+              "lines": [
+                "returns 429 with a Retry-After header. Want me to commit this?"
+              ],
+              "role": "text"
+            }
+          }
+        ]
+      },
+      {
+        "h": 1,
+        "text": {
+          "lines": [
+            "⏺ running npm test -- auth … 12s   ·   esc to interrupt"
+          ],
+          "role": "accent"
+        }
+      },
+      {
+        "h": 3,
+        "panel": {
+          "border": "round",
+          "border_role": "border-focus",
+          "focus": true,
+          "pad": 0,
+          "title": "accept edits",
+          "shelf_right": "argon · high",
+          "shelf_bottom_right": "24% context · $0.04",
+          "child": {
+            "text": {
+              "lines": [
+                "› "
+              ],
+              "role": "text"
+            }
+          }
+        }
+      },
+      {
+        "h": 1,
+        "text": {
+          "lines": [
+            "tab accept   ·   shift+tab mode   ·   /  commands   ·   ctrl+c stop"
+          ],
+          "role": "text-dim"
+        }
+      }
+    ]
+  }
+}
