@@ -27,6 +27,18 @@ func ValidMode(m PermissionMode) bool {
 	return false
 }
 
+// AllowsExternalTools reports whether the mode may declare the Gemini built-in
+// web tools (google_search, url_context). Those execute server-side at Google,
+// outside Gravity's permission gate and network sandbox, so plan mode — which is
+// read-only and runs no edits or commands — does not get them: a plan-only run
+// should make no outbound call the sandbox cannot see. The other modes may, since
+// the user has accepted that a run acts (TOOL-3). This does not remove the
+// injection-exfiltration residual of url_context; the tools.web_search setting
+// turns it off entirely.
+func (m PermissionMode) AllowsExternalTools() bool {
+	return m != ModePlan
+}
+
 // Verdict is the gate's decision for one tool call.
 type Verdict int
 

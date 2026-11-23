@@ -43,7 +43,7 @@ func Label(name string) string {
 var SlashCommands = []string{
 	"/plan", "/mode", "/model", "/think", "/jobs", "/agents", "/rewind", "/fork",
 	"/compact", "/cost", "/usage", "/account", "/research", "/image", "/tts",
-	"/video", "/analyze", "/transcribe", "/files", "/mcp", "/policy", "/help",
+	"/video", "/analyze", "/transcribe", "/files", "/mcp", "/plugins", "/skills", "/policy", "/help",
 }
 
 // IsSlashCommand reports whether s is a built-in slash command (TUI-14).

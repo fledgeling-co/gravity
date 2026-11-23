@@ -29,6 +29,7 @@ type phase int
 const (
 	phaseSplash phase = iota
 	phaseFirstRun
+	phasePlugins
 )
 
 type tickMsg struct{}
@@ -83,6 +84,11 @@ type Model struct {
 	running          bool
 	cancel           context.CancelFunc
 	evCh             <-chan SessionEvent
+
+	// extension management panel (§15.2)
+	ext       ExtensionManager
+	extSnap   ExtensionSnapshot
+	extStatus string
 }
 
 // Option configures the model.
@@ -170,6 +176,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.phase = phaseFirstRun // any key skips the splash
 		return m, nil
 	}
+	if m.phase == phasePlugins {
+		return m.handlePluginsKey(msg)
+	}
 	if m.running {
 		return m, nil // keystrokes are ignored while a turn runs, except Esc/ctrl+c
 	}
@@ -196,7 +205,16 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // send dispatches the typed prompt to the runner and begins streaming events.
 func (m Model) send() (tea.Model, tea.Cmd) {
 	prompt := strings.TrimSpace(m.input)
-	if prompt == "" || m.runner == nil {
+	if prompt == "" {
+		return m, nil
+	}
+	// A management slash command opens a panel instead of a model turn (§15.2).
+	switch prompt {
+	case "/plugins", "/skills", "/marketplaces":
+		m.input = ""
+		return m.enterPlugins()
+	}
+	if m.runner == nil {
 		return m, nil
 	}
 	m.transcript = append(m.transcript, m.st.Accent.Render("› ")+prompt)
@@ -258,6 +276,9 @@ func waitForEvent(ch <-chan SessionEvent) tea.Cmd {
 func (m Model) View() string {
 	if m.phase == phaseSplash {
 		return center(m.anim.RenderANSI(m.frame, m.caps), splashW, splashH, m.w, m.h)
+	}
+	if m.phase == phasePlugins {
+		return m.viewPlugins()
 	}
 	cw := m.w - 2
 	if cw < 20 {

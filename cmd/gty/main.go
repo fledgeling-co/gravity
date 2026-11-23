@@ -104,14 +104,18 @@ func tuiOptions() []tui.Option {
 	if m := os.Getenv("GRAVITY_MODEL_DEFAULT"); m != "" {
 		modelID = m
 	}
-	opts := []tui.Option{tui.WithContext(modelID, "ask", cwd)}
+	opts := []tui.Option{
+		tui.WithContext(modelID, "ask", cwd),
+		tui.WithExtensions(newExtManager(cwd)), // /plugins panel, independent of the loop
+	}
 
 	apiKey := resolveAPIKey()
 	if apiKey == "" {
-		return opts // no runner; the TUI shows the first-run screen
+		return opts // no runner; the TUI shows the first-run screen (and /plugins still works)
 	}
 	mcpEnv := buildEnvironment(cwd)
-	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearchEnabled(), allModelDecls(mcpEnv)...)
+	webSearch := webSearchEnabled() && runtime.ModeAsk.AllowsExternalTools()
+	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearch, allModelDecls(mcpEnv)...)
 	if err != nil {
 		return opts
 	}
@@ -169,7 +173,8 @@ func runHeadless(promptText, format, permission string) int {
 	}
 	mcpEnv := buildEnvironment(cwd)
 	defer mcpEnv.Close()
-	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearchEnabled(), allModelDecls(mcpEnv)...)
+	webSearch := webSearchEnabled() && mode.AllowsExternalTools()
+	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearch, allModelDecls(mcpEnv)...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitError
