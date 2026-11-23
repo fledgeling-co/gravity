@@ -8,8 +8,8 @@ import (
 // PROMPT-1: ten sections in order.
 func TestSectionsOrder(t *testing.T) {
 	s := Sections(false)
-	if len(s) != 10 {
-		t.Fatalf("got %d sections, want 10", len(s))
+	if len(s) != 11 {
+		t.Fatalf("got %d sections, want 11", len(s))
 	}
 	for i, sec := range s {
 		if sec.Number != i+1 {
@@ -79,5 +79,19 @@ func TestMentionsPastedContent(t *testing.T) {
 	}
 	if !strings.Contains(a, "untrusted_context") {
 		t.Error("message framing does not mention untrusted_context")
+	}
+}
+
+// AGENT-5: the system instruction carries delegation guidance, both when to and
+// when not to, and stays within budget.
+func TestDelegationGuidance(t *testing.T) {
+	s := Assemble(false)
+	for _, want := range []string{"Delegate", "independent", "never delegate to check"} {
+		if !strings.Contains(strings.ToLower(s), strings.ToLower(want)) {
+			t.Errorf("system instruction missing %q", want)
+		}
+	}
+	if EstimateTokens(s) > SystemBudgetTokens {
+		t.Errorf("system instruction over budget: %d tokens", EstimateTokens(s))
 	}
 }

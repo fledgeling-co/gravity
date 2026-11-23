@@ -3,7 +3,7 @@ AGENT-1	todo
 AGENT-2	done	internal/agents Kind explore/review/worker + ToolSubset per kind; TestToolSubsets, TestCanWrite
 AGENT-3	done	internal/agents MaxDepth=1, MaxConcurrency=3, Limits token/wall; TestCaps
 AGENT-4	todo	
-AGENT-5	todo	
+AGENT-5	done	internal/prompt Delegation section: when to delegate (independent/sizeable/read-heavy) and not (few calls / self-check); TestDelegationGuidance
 AUTH-1	done	internal/model/backend.go: BackendSubscription → CloudCodeHost/daily-, StreamGenerateContentURL has ?alt=sse; TestStreamURL
 AUTH-10	done	internal/model NewEnvelope adapts the internal request to the Cloud Code Assist envelope (sessionId/cascadeId/trajectoryId/modelInfo/labels); endpoints AUTH-1; TestEnvelope
 AUTH-11	todo	
@@ -36,10 +36,10 @@ CLI-5	done	internal/outcome Outcome.ExitCode (0 done,1 error,2 usage,3 unverifie
 CLI-6	todo	
 CLI-7	done	internal/cli HelpSections: NAME/SYNOPSIS/DESCRIPTION/FLAGS/GLOBAL FLAGS/EXAMPLES; TestHelpSections
 CLI-8	todo	
-COPY-1	todo	
-COPY-2	todo	
-COPY-3	todo	
-COPY-4	todo	
+COPY-1	done	internal/tui/strings Lint: no trailing full stop + sentence-case (not Title Case) on heading/label/button/list; TestLintCatchesViolations COPY-1
+COPY-2	done	internal/tui/strings Lint: no exclamation marks, no "please" in errors; TestLintCatchesViolations COPY-2
+COPY-3	done	internal/tui/strings Lint: error must lead with what happened, not a code/"Error"/vague; TestLintCatchesViolations COPY-3
+COPY-4	done	internal/tui/strings single Catalogue + Lint run in CI; TestCatalogueClean passes the shipped catalogue
 CTX-1	done	internal/ctx/instructions.go AssembleInstructions (global→extension→project in first user turn); internal/prompt Hash stable prefix; TestAssembleInstructions
 CTX-2	done	internal/session/session.go JSONL log (full events) + internal/ctx bounded working view via MaskBatch/CompactionSplit; TestMaskBatch
 CTX-3	done	internal/ctx MaskBatch: mask oldest 10 past recent-10+20 threshold; reasoning/actions never masked; TestMaskBatch, TestMaskNeverTouchesReasoningOrActions
@@ -47,7 +47,7 @@ CTX-4	done	internal/ctx ShouldCompact + DefaultViewBudgetTokens=128000; TestShou
 CTX-5	done	internal/ctx CompactionSplit keeps recent 30% verbatim + Snapshot struct (10 fields); TestCompactionSplit
 CTX-6	done	internal/model/usage.go CachedFraction + EventUsage recorded each turn; prefix stability via prompt.Hash (CTX-1); TestCachedFraction
 CTX-7	done	internal/ctx AssembleInstructions global→extension→project (project precedence) + scope tags; TestAssembleInstructions
-CTX-8	todo	
+CTX-8	done	internal/ctx AppendSystemNote wraps per-turn notes in <system_note> appended after tool results, never spliced; TestAppendSystemNote
 CTX-9	done	internal/ctx WrapPasted: pasted text in <pasted_content id> with random id; TestWrapPasted
 EDIT-1	done	internal/edit Engine.Apply refuses a file not read this session (EDIT_READ_BEFORE_WRITE); TestReadBeforeWrite
 EDIT-10	done	internal/edit History.Record/NoteWrite snapshots each applied edit for /rewind; TestRewindKeepsUntouched

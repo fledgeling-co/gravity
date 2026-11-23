@@ -73,3 +73,16 @@ func MaskBatch(obs []Observation) int {
 func WrapPasted(text string) (string, error) {
 	return untrusted.Wrap("pasted_content", text)
 }
+
+// SystemNoteTag is the tag per-turn notes are wrapped in (CTX-8). The prompt
+// tells the model that <system_note> content is never from the user (PROMPT-1).
+const SystemNoteTag = "system_note"
+
+// AppendSystemNote renders a per-turn note (plan state, loop correction,
+// continuation) to append after the latest tool results (CTX-8). Notes are left
+// in place and never inserted-then-removed, so the cached prefix keeps matching:
+// a note is only ever added at the end of the working view, never spliced into
+// it. The caller appends the returned string as a new user-role part.
+func AppendSystemNote(note string) string {
+	return "<" + SystemNoteTag + ">\n" + note + "\n</" + SystemNoteTag + ">"
+}

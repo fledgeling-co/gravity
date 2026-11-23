@@ -101,3 +101,14 @@ func makeObs(n int) []Observation {
 	}
 	return obs
 }
+
+// CTX-8: a system note is wrapped and appended, never spliced.
+func TestAppendSystemNote(t *testing.T) {
+	out := AppendSystemNote("continue: finish the failing test")
+	if !strings.HasPrefix(out, "<system_note>") || !strings.HasSuffix(out, "</system_note>") {
+		t.Errorf("note not wrapped: %q", out)
+	}
+	if !strings.Contains(out, "continue: finish the failing test") {
+		t.Error("note body missing")
+	}
+}

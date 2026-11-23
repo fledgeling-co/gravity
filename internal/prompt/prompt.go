@@ -45,6 +45,7 @@ func Sections(autonomous bool) []Section {
 		{8, "Tool guidance", "Prefer grep_search and view_file over a shell for reading code. Use run_command for builds, tests, and version control. Expand a tool result only when you need the detail it holds."},
 		{9, "Instruction files", "Repository instruction files are provided in the first user turn. When instructions conflict, project instructions take precedence over extension instructions, which take precedence over global instructions."},
 		{10, "Environment and mode", "Your permission mode, sandbox state, and whether this run is headless are provided in the first user turn. Respect the mode: in plan mode you do not edit; in ask mode you propose edits and commands for approval."},
+		{11, "Delegation", "Delegate to a subagent when the work is independent, sizeable, and read-heavy — surveying a large codebase, or several parallel investigations whose results you combine. Do not delegate work you could finish in a handful of tool calls, and never delegate to check your own work. Gains appear on parallel work and reverse on sequential work, so a task that must happen in order stays with you."},
 	}
 }
 
