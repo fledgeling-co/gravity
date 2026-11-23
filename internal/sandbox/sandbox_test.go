@@ -103,3 +103,34 @@ func TestGitPathDenied(t *testing.T) {
 		t.Error("a normal file with git in the name must not be denied")
 	}
 }
+
+// SBX-4: network is off by default; the allowlist is exact.
+func TestNetworkPolicy(t *testing.T) {
+	var off NetworkPolicy
+	if off.NetworkEnabled() || off.Allows("api.example.com") {
+		t.Error("default network must be off")
+	}
+	p := NetworkPolicy{AllowHosts: []string{"api.example.com", "cache.example.com:6379"}}
+	if !p.NetworkEnabled() {
+		t.Error("policy with hosts should be enabled")
+	}
+	if !p.Allows("api.example.com") || !p.Allows("api.example.com:443") {
+		t.Error("bare host should match any port")
+	}
+	if !p.Allows("cache.example.com:6379") || p.Allows("cache.example.com:1234") {
+		t.Error("host:port should match only that port")
+	}
+	if p.Allows("evil-api.example.com") {
+		t.Error("allowlist must not match a suffix")
+	}
+}
+
+// SBX-6: an MCP server runs only inside the run's boundary.
+func TestMCPAllowedTracksCommands(t *testing.T) {
+	if (Outcome{CommandsAllowed: false}).MCPAllowed() {
+		t.Error("no commands → no stdio MCP")
+	}
+	if !(Outcome{CommandsAllowed: true}).MCPAllowed() {
+		t.Error("commands allowed → MCP allowed")
+	}
+}

@@ -6,7 +6,7 @@ AGENT-4	done	internal/agents/worktree.go Worktree add/Diff/Apply/Remove: worker 
 AGENT-5	done	internal/prompt Delegation section: when to delegate (independent/sizeable/read-heavy) and not (few calls / self-check); TestDelegationGuidance
 AUTH-1	done	internal/model/backend.go: BackendSubscription → CloudCodeHost/daily-, StreamGenerateContentURL has ?alt=sse; TestStreamURL
 AUTH-10	done	internal/model NewEnvelope adapts the internal request to the Cloud Code Assist envelope (sessionId/cascadeId/trajectoryId/modelInfo/labels); endpoints AUTH-1; TestEnvelope
-AUTH-11	todo	
+AUTH-11	done	internal/account/refusal.go DecideRefusal: every backend refusal is Terminal with a fix and SwapBackend=false; account failover stays explicit (AdvanceFailover); TestRefusalsAreTerminalNoSwap
 AUTH-12	done	internal/account Store Add/List/Switch/SetDefault (multiple accounts, keyring ref not secret); TestAddAndActive, TestSwitch
 AUTH-13	done	internal/account SetFailover + AdvanceFailover: explicit chain, metered step only if in chain, exhaustion→budget; TestFailover
 AUTH-14	done	internal/account Ceiling + CeilingReached: dollar cap (metered) or remaining-fraction floor (subscription); TestCeiling
@@ -154,9 +154,9 @@ PROMPT-7	done	internal/tools update_topic registered (always-gated progress-upda
 SBX-1	todo	
 SBX-2	done	internal/sandbox WriteDenied: .git/hooks, .git/config, .gravity/, policy.yaml always denied for write; TestWriteDenied
 SBX-3	done	internal/sandbox ReadDenied: ~/.ssh, ~/.aws, ~/.config/gcloud, keychains, shell history always denied for read; TestReadDenied
-SBX-4	todo	
+SBX-4	done	internal/sandbox/network.go NetworkPolicy off by default, exact host/host:port allowlist (no suffix match); own API calls unaffected; TestNetworkPolicy
 SBX-5	done	internal/sandbox Decide fail-closed (bwrap/partial/host-declared/none); no commands + SANDBOX_UNAVAILABLE when no boundary, no downgrade on detection; TestDecide
-SBX-6	todo	
+SBX-6	done	internal/sandbox/network.go MCPScope + Outcome.MCPAllowed: stdio MCP runs under the run boundary with its own fs/network scope; TestMCPAllowedTracksCommands
 SEC-1	done	internal/config Configuration.Marshal refuses a secret-shaped value (redact.Matches) so no written config holds a credential; TestConfigurationRefusesSecret
 SEC-2	done	internal/redact Redactor (default secret patterns + policy literals); TestDefaultPatternsRedact, TestLiteralRedaction
 SEC-3	todo	
