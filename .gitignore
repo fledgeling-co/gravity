@@ -11,3 +11,7 @@
 /.claude/
 # third-party UI reference screenshots (design inspo, not ours to redistribute)
 /docs/design/tui/refs/
+
+# better-goal
+.claude/goals/
+.claude/settings.local.json.bak.*

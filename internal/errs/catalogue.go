@@ -1,0 +1,82 @@
+package errs
+
+// The reason catalogue (ERR-3, ERR-5): one entry per reason, mapping it to a
+// stable canonical code, a human meaning, and the fix the TUI shows (ERR-4).
+// docs/errors.md is generated from this map and audited against it in CI; a
+// reason the code emits but the doc omits, or the reverse, fails the build.
+//
+// This is the PRD's starting set (ERR-5). New reasons are added here with their
+// code, meaning and fix, and docs/errors.md is regenerated (see TestErrorsDoc).
+
+const (
+	ReasonSandboxUnavailable    Reason = "SANDBOX_UNAVAILABLE"
+	ReasonPathOutsideWorkspace  Reason = "PATH_OUTSIDE_WORKSPACE"
+	ReasonEditTargetNotUnique   Reason = "EDIT_TARGET_NOT_UNIQUE"
+	ReasonModelRateLimited      Reason = "MODEL_RATE_LIMITED"
+	ReasonPolicyApprovalRequired Reason = "POLICY_APPROVAL_REQUIRED"
+	ReasonUnsupportedClient     Reason = "UNSUPPORTED_CLIENT"
+	ReasonSubscriptionAuthExpired Reason = "SUBSCRIPTION_AUTH_EXPIRED"
+	ReasonBudgetExhausted       Reason = "BUDGET_EXHAUSTED"
+	ReasonSchemaTooNew          Reason = "SCHEMA_TOO_NEW"
+)
+
+// entry is one catalogue row.
+type entry struct {
+	Code    Code
+	Meaning string
+	Fix     string
+}
+
+var catalogue = map[Reason]entry{
+	ReasonSandboxUnavailable: {
+		Code:    CodeFailedPrecondition,
+		Meaning: "the sandbox Gravity requires is not available on this host",
+		Fix:     "install bubblewrap (Linux) or allow the Seatbelt profile (macOS), or run with --sandbox=none to accept host execution",
+	},
+	ReasonPathOutsideWorkspace: {
+		Code:    CodePermissionDenied,
+		Meaning: "a tool tried to read or write a path outside the workspace root",
+		Fix:     "keep file operations within the workspace, or widen it with --workspace",
+	},
+	ReasonEditTargetNotUnique: {
+		Code:    CodeFailedPrecondition,
+		Meaning: "the text an edit anchors on appears zero or more than once in the file",
+		Fix:     "give more surrounding context so the anchor matches exactly one location",
+	},
+	ReasonModelRateLimited: {
+		Code:    CodeResourceExhausted,
+		Meaning: "the model backend returned a rate-limit response",
+		Fix:     "wait for the backoff to retry, lower the concurrency cap, or switch to another account",
+	},
+	ReasonPolicyApprovalRequired: {
+		Code:    CodePermissionDenied,
+		Meaning: "the action needs approval under the current permission mode",
+		Fix:     "approve the action, add an allow rule to the policy, or switch to a less strict mode",
+	},
+	ReasonUnsupportedClient: {
+		Code:    CodeFailedPrecondition,
+		Meaning: "the model backend rejected the client identity",
+		Fix:     "update the agy binary Gravity derives its identity from, or switch to the api-key backend",
+	},
+	ReasonSubscriptionAuthExpired: {
+		Code:    CodeUnauthenticated,
+		Meaning: "the subscription sign-in has expired and could not be refreshed",
+		Fix:     "run gty auth login to sign in again, or switch to a metered key with gty auth switch",
+	},
+	ReasonBudgetExhausted: {
+		Code:    CodeResourceExhausted,
+		Meaning: "the run reached its configured token or dollar budget",
+		Fix:     "raise the budget in config, or start a new run",
+	},
+	ReasonSchemaTooNew: {
+		Code:    CodeFailedPrecondition,
+		Meaning: "a stored artifact was written by a newer schema than this build understands",
+		Fix:     "upgrade gty to a build that supports the artifact's schema version",
+	},
+}
+
+// Catalogue returns a copy of one reason's catalogue entry for docs/tooling.
+func Catalogue(r Reason) (code Code, meaning, fix string, ok bool) {
+	e, ok := catalogue[r]
+	return e.Code, e.Meaning, e.Fix, ok
+}

@@ -1,0 +1,22 @@
+# Gravity error reasons
+
+Every error Gravity surfaces carries a stable `reason` (PRD ERR-2/ERR-3). This is
+the catalogue (ERR-5): one row per reason, with its canonical code, what it means,
+and the fix. It is the source `internal/errs/catalogue.go` mirrors, and
+`TestErrorsDocMatchesCatalogue` fails the build if the two disagree — a reason the
+code emits but this file omits, or the reverse.
+
+Reasons are `UPPER_SNAKE_CASE`, at most 63 characters, matching
+`[A-Z][A-Z0-9_]+[A-Z0-9]`. The domain is always `gravity`.
+
+| Reason | Code | Meaning | Fix |
+|---|---|---|---|
+| `SANDBOX_UNAVAILABLE` | `FAILED_PRECONDITION` | the sandbox Gravity requires is not available on this host | install bubblewrap (Linux) or allow the Seatbelt profile (macOS), or run with `--sandbox=none` to accept host execution |
+| `PATH_OUTSIDE_WORKSPACE` | `PERMISSION_DENIED` | a tool tried to read or write a path outside the workspace root | keep file operations within the workspace, or widen it with `--workspace` |
+| `EDIT_TARGET_NOT_UNIQUE` | `FAILED_PRECONDITION` | the text an edit anchors on appears zero or more than once in the file | give more surrounding context so the anchor matches exactly one location |
+| `MODEL_RATE_LIMITED` | `RESOURCE_EXHAUSTED` | the model backend returned a rate-limit response | wait for the backoff to retry, lower the concurrency cap, or switch to another account |
+| `POLICY_APPROVAL_REQUIRED` | `PERMISSION_DENIED` | the action needs approval under the current permission mode | approve the action, add an allow rule to the policy, or switch to a less strict mode |
+| `UNSUPPORTED_CLIENT` | `FAILED_PRECONDITION` | the model backend rejected the client identity | update the agy binary Gravity derives its identity from, or switch to the api-key backend |
+| `SUBSCRIPTION_AUTH_EXPIRED` | `UNAUTHENTICATED` | the subscription sign-in has expired and could not be refreshed | run `gty auth login` to sign in again, or switch to a metered key with `gty auth switch` |
+| `BUDGET_EXHAUSTED` | `RESOURCE_EXHAUSTED` | the run reached its configured token or dollar budget | raise the budget in config, or start a new run |
+| `SCHEMA_TOO_NEW` | `FAILED_PRECONDITION` | a stored artifact was written by a newer schema than this build understands | upgrade `gty` to a build that supports the artifact's schema version |

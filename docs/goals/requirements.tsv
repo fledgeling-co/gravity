@@ -66,11 +66,11 @@ ENG-4	todo
 ENG-5	todo	
 ENG-6	todo	
 ENG-7	todo	
-ERR-1	todo	
-ERR-2	todo	
-ERR-3	todo	
-ERR-4	todo	
-ERR-5	todo	
+ERR-1	done	internal/errs/errs.go MarshalJSON (AIP-193 envelope); TestAIPEnvelope
+ERR-2	done	internal/errs ValidReason/ValidMetadataKey; TestReasonAndCodeShape, TestMetadataKeyValidation
+ERR-3	done	internal/errs/catalogue.go reason→code map; TestReasonCodeStable
+ERR-4	done	internal/errs Error.Render/RenderLine; TestRender
+ERR-5	done	docs/errors.md + TestErrorsDocMatchesCatalogue audit
 EVAL-1	todo	
 EVAL-2	todo	
 EVAL-3	todo	
