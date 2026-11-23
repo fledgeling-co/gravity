@@ -166,3 +166,43 @@ func TestDenyRuleNotBypassable(t *testing.T) {
 		t.Error("deny wrongly matched github-cli")
 	}
 }
+
+// Round-2 hardening: wrappers, path binaries, flag variants.
+func TestWrapperAndFlagBypassesClosed(t *testing.T) {
+	destructive := []string{
+		`sh -c "rm -rf /"`,
+		"bash -lc 'rm -rf /tmp/x'",
+		"xargs rm -rf",
+		"nice -n 10 rm -rf /x",
+		"timeout 5 rm -rf /x",
+		"git push --force-with-lease",
+		"git push origin :release", // delete refspec
+		"git branch -d merged",
+		"kill 1234", // any kill
+		"killall node",
+	}
+	for _, c := range destructive {
+		if ok, _ := IsDestructive(c); !ok {
+			t.Errorf("%q should be destructive", c)
+		}
+	}
+	// read-only must reject path-specified binaries and dangerous flags
+	notRO := []string{
+		"/bin/ls",
+		"./ls",
+		"git log --output=/etc/passwd",
+		"git diff --ext-diff",
+		"sudo ls",
+	}
+	for _, c := range notRO {
+		if IsReadOnly(c) {
+			t.Errorf("%q should not be read-only", c)
+		}
+	}
+	// plain safe commands still read-only
+	for _, c := range []string{"ls", "git status", "cat x"} {
+		if !IsReadOnly(c) {
+			t.Errorf("%q should be read-only", c)
+		}
+	}
+}

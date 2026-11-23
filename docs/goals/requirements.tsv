@@ -175,11 +175,11 @@ SHELL-4	todo
 SHELL-5	done	internal/shell output capture + ShapeOutput head/tail with omitted count; TestShapeOutput
 SHELL-6	done	internal/shell Cancel SIGTERM + WaitDelay force-kill within ~1s grace; TestRunTimeout
 SHELL-7	done	internal/shell Setpgid + process-group SIGTERM on cancel (no orphans); TestRunTimeout
-TOOL-1	todo	
-TOOL-2	todo	
+TOOL-1	done	internal/tools Core() the 14 core tools with §9.0 gating; TestCoreRegistry
+TOOL-2	done	internal/tools Registry.Declarations fixed registration order, sent every turn; TestFixedOrder, TestDeferredLoad
 TOOL-3	todo	
-TOOL-4	todo	
-TOOL-5	todo	
+TOOL-4	done	internal/tools CapOutput 32KB cap → head+tail+size+artifact note; TestCapOutput
+TOOL-5	done	internal/errs actionable errors: what happened + Fix() (e.g. EDIT_TARGET_NOT_UNIQUE carries count + 'add surrounding lines or set AllowMultiple'); TestRender, TestAIPEnvelope
 TOOL-6	todo	
 TOOL-7	todo	
 TUI-1	todo	

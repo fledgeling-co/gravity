@@ -72,15 +72,17 @@ var writeDenyFragments = []string{
 	".git/hooks", ".git/config", ".gravity/", "/gravity/policy.yaml", "/gravity/config",
 }
 
-// WriteDenied reports whether writing to path is always denied (SBX-2).
+// WriteDenied reports whether writing to path is always denied (SBX-2). The
+// comparison is case-folded, because a case-insensitive filesystem (macOS) would
+// otherwise let `.GIT/hooks` slip past a `.git/hooks` check.
 func WriteDenied(path string) bool {
-	p := filepath.ToSlash(filepath.Clean(path))
+	p := strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
 	for _, frag := range writeDenyFragments {
-		if strings.Contains(p, frag) || strings.HasSuffix(p, strings.TrimSuffix(frag, "/")) {
+		f := strings.ToLower(frag)
+		if strings.Contains(p, f) || strings.HasSuffix(p, strings.TrimSuffix(f, "/")) {
 			return true
 		}
 	}
-	// policy.yaml / policy file at any gravity config location
 	if strings.HasSuffix(p, "policy.yaml") {
 		return true
 	}
@@ -89,17 +91,21 @@ func WriteDenied(path string) bool {
 
 // ReadDenied reports whether reading absPath is always denied (SBX-3): SSH, AWS
 // and gcloud credentials, OS keychains and shell history, under the given home.
+// The comparison is case-folded for the same reason as WriteDenied. The caller
+// passes a symlink-resolved absolute path (workspace.Resolve) so a symlink cannot
+// point a benign-looking name at a denied location.
 func ReadDenied(absPath, home string) bool {
-	p := filepath.Clean(absPath)
+	p := strings.ToLower(filepath.Clean(absPath))
+	h := strings.ToLower(home)
 	denied := []string{
-		filepath.Join(home, ".ssh"),
-		filepath.Join(home, ".aws"),
-		filepath.Join(home, ".config", "gcloud"),
-		filepath.Join(home, ".bash_history"),
-		filepath.Join(home, ".zsh_history"),
-		filepath.Join(home, ".config", "fish", "fish_history"),
-		filepath.Join(home, "Library", "Keychains"),
-		"/Library/Keychains",
+		filepath.Join(h, ".ssh"),
+		filepath.Join(h, ".aws"),
+		filepath.Join(h, ".config", "gcloud"),
+		filepath.Join(h, ".bash_history"),
+		filepath.Join(h, ".zsh_history"),
+		filepath.Join(h, ".config", "fish", "fish_history"),
+		filepath.Join(h, "library", "keychains"),
+		"/library/keychains",
 	}
 	for _, d := range denied {
 		if p == d || strings.HasPrefix(p, d+string(filepath.Separator)) {

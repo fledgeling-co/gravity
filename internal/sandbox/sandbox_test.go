@@ -81,3 +81,13 @@ func TestReadDenied(t *testing.T) {
 		}
 	}
 }
+
+// case-insensitive filesystems must not let a case variant slip past the deny.
+func TestCaseInsensitiveDeny(t *testing.T) {
+	if !WriteDenied("repo/.GIT/hooks/pre-commit") {
+		t.Error(".GIT/hooks not caught case-insensitively")
+	}
+	if !ReadDenied("/home/u/.SSH/id_rsa", "/home/u") {
+		t.Error(".SSH not caught case-insensitively")
+	}
+}

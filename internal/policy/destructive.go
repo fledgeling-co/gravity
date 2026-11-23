@@ -5,37 +5,59 @@ import (
 	"strings"
 )
 
-// rawDestructivePatterns catch destructive things that are arguments rather than
-// shell commands (SQL DDL), or whole-string shapes (fork bomb, writes to
-// guardrail files). argv checks (destructiveArgv) handle the shell commands.
+// rawDestructivePatterns run over the whole command string as the primary safety
+// net (POL-4): they catch a destructive command however it is wrapped — inside
+// `sh -c`, `xargs`, `nice`, a pipe — because the substring is still present. The
+// argv checks below add precision; this backstop closes the wrapper bypasses.
 var rawDestructivePatterns = []struct {
 	name string
 	re   *regexp.Regexp
 }{
+	{"recursive-delete", regexp.MustCompile(`\brm\b[^|;&\n]*?(\s-\S*[rR]\S*|\s--recursive)`)},
+	{"force-push", regexp.MustCompile(`\bgit\s+push\b[^|;&\n]*?(--force|--mirror|--delete|\s-f\b|\s:\S|\s\+\S)`)},
+	{"git-hard-reset", regexp.MustCompile(`\bgit\s+reset\b[^|;&\n]*--hard\b`)},
+	{"git-branch-delete", regexp.MustCompile(`\bgit\s+branch\b[^|;&\n]*\s-[dD]\b`)},
+	{"git-clean", regexp.MustCompile(`\bgit\s+clean\b[^|;&\n]*-\S*f`)},
 	{"drop-data", regexp.MustCompile(`(?i)\bdrop\s+(table|database|schema)\b`)},
 	{"truncate-data", regexp.MustCompile(`(?i)\btruncate\s+table\b`)},
+	{"process-kill", regexp.MustCompile(`\b(kill|killall|pkill)\b`)},
+	{"disk-write", regexp.MustCompile(`\bmkfs\b|\bdd\b[^|;&\n]*\b(if|of)=|\bshred\b`)},
+	{"shutdown", regexp.MustCompile(`\b(shutdown|reboot|halt|poweroff)\b`)},
 	{"fork-bomb", regexp.MustCompile(`:\(\)\s*\{`)},
 	{"guardrail-edit", regexp.MustCompile(`(?:>>?|\brm\b|\bmv\b|\bcp\b|\bchmod\b|\bchown\b|\btee\b|sed\s+-i).*(?:\.git/hooks|\.git/config|\.gravity/|policy\.yaml)`)},
 }
 
-// IsDestructive reports whether a command is destructive and the matched pattern
-// (POL-4). It parses the command and checks each simple command's argv, so flag
-// spellings and chaining cannot evade it; an unparseable command fails toward
-// destructive. The classifier is deterministic and runs before the reviewer.
-func IsDestructive(command string) (bool, string) {
-	a := analyze(command)
-	if !a.parseOK {
-		return true, "unparseable" // fail toward destructive when we cannot reason
-	}
-	for _, argv := range a.argvs {
-		if name, ok := destructiveArgv(stripEnvAndPath(argv)); ok {
-			return true, name
-		}
-	}
+func rawDestructive(command string) (string, bool) {
 	c := strings.TrimSpace(command)
 	for _, p := range rawDestructivePatterns {
 		if p.re.MatchString(c) {
-			return true, p.name
+			return p.name, true
+		}
+	}
+	return "", false
+}
+
+// IsDestructive reports whether a command is destructive and the matched pattern
+// (POL-4). It runs a whole-string backstop, then parses and checks each simple
+// command's argv (recursing into wrapper commands like `sh -c`), and fails
+// toward destructive on an unparseable command.
+func IsDestructive(command string) (bool, string) {
+	if name, ok := rawDestructive(command); ok {
+		return true, name
+	}
+	a := analyze(command)
+	if !a.parseOK {
+		return true, "unparseable"
+	}
+	for _, argv := range a.argvs {
+		stripped := stripEnvAndPath(argv)
+		if name, ok := destructiveArgv(stripped); ok {
+			return true, name
+		}
+		if inner := wrapperInner(stripped); inner != "" && inner != command {
+			if ok, name := IsDestructive(inner); ok {
+				return true, name
+			}
 		}
 	}
 	return false, ""
@@ -50,7 +72,7 @@ func destructiveArgv(argv []string) (string, bool) {
 	args := argv[1:]
 	switch cmd {
 	case "rm":
-		if hasShortFlag(args, 'r') || hasShortFlag(args, 'R') || hasLongFlag(args, "recursive") {
+		if hasShortFlag(args, 'r') || hasShortFlag(args, 'R') || hasLongFlagPrefix(args, "recursive") {
 			return "recursive-delete", true
 		}
 	case "git":
@@ -58,8 +80,9 @@ func destructiveArgv(argv []string) (string, bool) {
 			switch args[0] {
 			case "push":
 				rest := args[1:]
-				if hasLongFlag(rest, "force") || hasShortFlag(rest, 'f') ||
-					hasLongFlag(rest, "mirror") || hasLongFlag(rest, "delete") || hasPlusRefspec(rest) {
+				if hasLongFlagPrefix(rest, "force") || hasShortFlag(rest, 'f') ||
+					hasLongFlag(rest, "mirror") || hasLongFlagPrefix(rest, "delete") ||
+					hasPlusRefspec(rest) || hasColonRefspec(rest) {
 					return "force-push", true
 				}
 			case "reset":
@@ -67,7 +90,7 @@ func destructiveArgv(argv []string) (string, bool) {
 					return "git-hard-reset", true
 				}
 			case "branch":
-				if hasShortFlag(args[1:], 'D') {
+				if hasShortFlag(args[1:], 'D') || hasShortFlag(args[1:], 'd') || hasLongFlagPrefix(args[1:], "delete") {
 					return "git-branch-delete", true
 				}
 			case "clean":
@@ -76,17 +99,13 @@ func destructiveArgv(argv []string) (string, bool) {
 				}
 			}
 		}
-	case "kill":
-		if hasShortFlag(args, '9') || hasLongFlag(args, "KILL") || containsArg(args, "-KILL") || containsArg(args, "-s") {
-			return "kill", true
-		}
-	case "killall", "pkill":
-		return "kill", true
+	case "kill", "killall", "pkill":
+		return "process-kill", true // any process kill needs approval (POL-4)
 	case "mkfs", "shred":
 		return "disk-write", true
 	case "dd":
 		for _, a := range args {
-			if strings.HasPrefix(a, "if=") || strings.HasPrefix(a, "of=/dev/") {
+			if strings.HasPrefix(a, "if=") || strings.HasPrefix(a, "of=") {
 				return "disk-write", true
 			}
 		}
@@ -96,7 +115,6 @@ func destructiveArgv(argv []string) (string, bool) {
 	return "", false
 }
 
-// hasShortFlag reports whether any arg is a short flag bundle containing letter.
 func hasShortFlag(args []string, letter byte) bool {
 	for _, a := range args {
 		if len(a) >= 2 && a[0] == '-' && a[1] != '-' {
@@ -119,9 +137,10 @@ func hasLongFlag(args []string, name string) bool {
 	return false
 }
 
-func containsArg(args []string, want string) bool {
+// hasLongFlagPrefix matches --name and --name-anything (e.g. --force-with-lease).
+func hasLongFlagPrefix(args []string, name string) bool {
 	for _, a := range args {
-		if a == want {
+		if a == "--"+name || strings.HasPrefix(a, "--"+name+"-") || strings.HasPrefix(a, "--"+name+"=") {
 			return true
 		}
 	}
@@ -137,10 +156,18 @@ func hasPlusRefspec(args []string) bool {
 	return false
 }
 
+// hasColonRefspec matches a delete refspec like `git push origin :branch`.
+func hasColonRefspec(args []string) bool {
+	for _, a := range args {
+		if strings.HasPrefix(a, ":") {
+			return true
+		}
+	}
+	return false
+}
+
 // readOnlyCommands are command names (or name+subcommand) treated as read-only
-// for the plan-mode gate (§12.2). Commands that can write or execute — env,
-// find, go build, git branch — are deliberately absent: a false "read-only" in
-// plan mode would run a write, so this list is conservative.
+// for the plan-mode gate (§12.2). Commands that can write or execute are absent.
 var readOnlyCommands = [][]string{
 	{"ls"}, {"cat"}, {"head"}, {"tail"}, {"grep"}, {"rg"}, {"pwd"}, {"echo"},
 	{"wc"}, {"stat"}, {"which"}, {"tree"}, {"file"}, {"du"}, {"df"},
@@ -148,9 +175,13 @@ var readOnlyCommands = [][]string{
 	{"go", "vet"}, {"go", "doc"},
 }
 
+// dangerousReadFlags make an otherwise read-only command able to run or write.
+var dangerousReadFlags = []string{"--output", "-o", "-O", "--ext-diff", "--open-files-in-pager", "--pager", "--exec"}
+
 // IsReadOnly reports whether a command is a single simple read-only command
-// (plan-mode gate, §12.2). It is conservative: a chained, substituted,
-// redirected or unknown command is not read-only, and a destructive one never is.
+// (plan-mode gate, §12.2). It requires a bare command name (no path), rejects
+// flags that let a read command write or execute, and never treats a destructive
+// or non-simple command as read-only.
 func IsReadOnly(command string) bool {
 	a := analyze(command)
 	if !a.parseOK || !a.simple || len(a.argvs) != 1 {
@@ -159,7 +190,17 @@ func IsReadOnly(command string) bool {
 	if d, _ := IsDestructive(command); d {
 		return false
 	}
-	argv := stripEnvAndPath(a.argvs[0])
+	argv := a.argvs[0]
+	if strings.Contains(argv[0], "/") {
+		return false // a path-specified binary is not a trusted read-only tool
+	}
+	for _, arg := range argv[1:] {
+		for _, bad := range dangerousReadFlags {
+			if arg == bad || strings.HasPrefix(arg, bad+"=") {
+				return false
+			}
+		}
+	}
 	for _, p := range readOnlyCommands {
 		if matchTokens(argv, p) {
 			return true
