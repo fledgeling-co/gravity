@@ -28,6 +28,16 @@ Last reviewed: 2026-11-24.
   server (`TestLoopMCPToolCallable`).
 - Instruction files (CTX-7): GEMINI.md / AGENTS.md / CLAUDE.md at global and
   project scope are read into the first user turn.
+- MCP deferral (EXT-3): above 20 MCP tools the model is given tool_search +
+  mcp_invoke instead of the full set, which move to a searchable index, so the
+  declared surface stays small and stable (EXT-4); tool_search ranks by intent
+  and mcp_invoke routes by name (TestApplyMCPDeferral, TestToolSearchAndInvoke).
+- Backend selection (decision 2026-11-24, option N): the active account's mode
+  selects subscription vs api-key (resolveBackend), --backend overrides, and a
+  subscription account latched for a ToS violation is blocked before any network
+  call (AUTH-13a); wired into runHeadless. The subscription transport is composed
+  from the agy token + identity + loadCodeAssist bootstrap. Live generation stays
+  BLOCKED on a non-banned account (M1 exit).
 - Web search (TOOL-3): the api-key request declares the Gemini built-in
   `google_search` and `url_context` tool blocks alongside the function
   declarations, gated by the `tools.web_search` setting (default on). A model
@@ -51,7 +61,7 @@ These are genuine gaps, not owner-gated by credentials:
 
 | Requirement | Component | What is missing |
 |---|---|---|
-| EXT-2/3 | `internal/mcp` Manager (idle-stop, defer threshold) | MCP tools are dialed and callable (above), but the idle-stop lifecycle and the `tool_search` deferral above the threshold are not applied in the loop: every server tool is declared up front. |
+| EXT-2 | `internal/mcp` Manager idle-stop | Tools are dialed and callable, and EXT-3 deferral is now applied (below); the per-server lazy-start / idle-stop lifecycle still runs at assembly rather than on first use. |
 | GAPI-1/GAPI-2 | `internal/gemapi` native + media/research clients | The media/research tools are not registered as callable agent tools or TUI slash commands inside the loop. Execution is also billing-gated (AUTH-16), but the in-loop wiring is the missing part. |
 
 ## Owner-gated (built, needs a credential/endpoint to exercise — not a wiring gap)
