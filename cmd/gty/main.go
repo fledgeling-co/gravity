@@ -103,7 +103,7 @@ func tuiOptions() []tui.Option {
 	}
 	opts := []tui.Option{tui.WithContext(modelID, "ask", cwd)}
 
-	apiKey := os.Getenv("GEMINI_API_KEY")
+	apiKey := resolveAPIKey()
 	if apiKey == "" {
 		return opts // no runner; the TUI shows the first-run screen
 	}
@@ -143,7 +143,7 @@ func runHeadless(promptText, format string) int {
 		fmt.Fprintf(os.Stderr, "gty: unknown --output-format %q (use text, json or stream-json)\n", format)
 		return outcome.ExitUsage
 	}
-	apiKey := os.Getenv("GEMINI_API_KEY")
+	apiKey := resolveAPIKey()
 	if apiKey == "" {
 		fmt.Fprintln(os.Stderr, "gty: headless runs need an api-key account; run gty auth login and select one, or set GEMINI_API_KEY")
 		return outcome.ExitError

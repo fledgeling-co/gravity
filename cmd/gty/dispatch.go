@@ -113,12 +113,12 @@ func standardChecks() []diag.Check {
 			return diag.CheckResult{Name: "config-dir", Pass: true, Detail: dir}
 		}},
 		{Name: "api-key", Run: func() diag.CheckResult {
-			if os.Getenv("GEMINI_API_KEY") == "" {
+			if resolveAPIKey() == "" {
 				return diag.CheckResult{Name: "api-key", Pass: false,
-					Detail: "no GEMINI_API_KEY in the environment",
+					Detail: "no api key in the environment or keychain",
 					Fix:    "run gty auth login and select an api-key account, or set GEMINI_API_KEY"}
 			}
-			return diag.CheckResult{Name: "api-key", Pass: true, Detail: "GEMINI_API_KEY is set"}
+			return diag.CheckResult{Name: "api-key", Pass: true, Detail: "found (env or keychain)"}
 		}},
 		{Name: "agy-binary", Run: func() diag.CheckResult {
 			if p, err := exec.LookPath("agy"); err == nil {
