@@ -23,7 +23,7 @@ AUTH-7	todo
 AUTH-8	todo	
 AUTH-9	done	internal/agyauth/oauth.go RefreshForm (oauth2.googleapis.com/token); errs ReasonSubscriptionAuthExpired; TestRefreshForm
 CFG-1	done	internal/config Resolver.Resolve precedence flag>env>repo>user>default; TestPrecedence, TestRepoBeatsUserBeatsDefault
-CFG-2	todo	
+CFG-2	done	internal/config/store.go+configurations.go: named profiles (create/activate/list, ApplyTo for --config) naming default account+model; TestConfigurationsLifecycle/RoundTrip
 CFG-3	done	internal/config/config.go repoStricter + Sensitive keys; policy.Merge repo-narrows-user; TestMergeRepoNarrows
 CFG-4	done	internal/config unknown-key error + List source tracking; TestUnknownKey, TestListCoversEverything
 CFG-5	done	internal/config Set LooksLikeSecret rejection with SECRET_IN_CONFIG; TestSecretRejected
@@ -35,7 +35,7 @@ CLI-4	todo
 CLI-5	done	internal/outcome Outcome.ExitCode (0 done,1 error,2 usage,3 unverified,4 blocked,5 approval,6 budget,7 stalled,130 interrupted); TestExitCodes, TestUsageAndInterruptCodes
 CLI-6	done	internal/protocol stream-json: 8 closed event types, every object carries schema+type+turn, newline-delimited, concurrency-safe Writer; docs/protocol.md field table; TestEmitOnePerLine
 CLI-7	done	internal/cli HelpSections: NAME/SYNOPSIS/DESCRIPTION/FLAGS/GLOBAL FLAGS/EXAMPLES; TestHelpSections
-CLI-8	todo	
+CLI-8	done	internal/config ConfigDir honours XDG_CONFIG_HOME → ~/.config/gravity, configurations/<name>.yaml + RepoOverrideDir .gravity; TestConfigDirXDG
 COPY-1	done	internal/tui/strings Lint: no trailing full stop + sentence-case (not Title Case) on heading/label/button/list; TestLintCatchesViolations COPY-1
 COPY-2	done	internal/tui/strings Lint: no exclamation marks, no "please" in errors; TestLintCatchesViolations COPY-2
 COPY-3	done	internal/tui/strings Lint: error must lead with what happened, not a code/"Error"/vague; TestLintCatchesViolations COPY-3
@@ -157,7 +157,7 @@ SBX-3	done	internal/sandbox ReadDenied: ~/.ssh, ~/.aws, ~/.config/gcloud, keycha
 SBX-4	todo	
 SBX-5	done	internal/sandbox Decide fail-closed (bwrap/partial/host-declared/none); no commands + SANDBOX_UNAVAILABLE when no boundary, no downgrade on detection; TestDecide
 SBX-6	todo	
-SEC-1	todo	
+SEC-1	done	internal/config Configuration.Marshal refuses a secret-shaped value (redact.Matches) so no written config holds a credential; TestConfigurationRefusesSecret
 SEC-2	done	internal/redact Redactor (default secret patterns + policy literals); TestDefaultPatternsRedact, TestLiteralRedaction
 SEC-3	todo	
 SEC-4	done	internal/config telemetry key default false, Enum true/false; TestTelemetryDefaultOff

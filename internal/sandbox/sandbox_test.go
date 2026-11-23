@@ -91,3 +91,15 @@ func TestCaseInsensitiveDeny(t *testing.T) {
 		t.Error(".SSH not caught case-insensitively")
 	}
 }
+
+// SBX-2: any .git path component is write-denied.
+func TestGitPathDenied(t *testing.T) {
+	for _, p := range []string{"foo/.git/config", ".git/HEAD", "a/.GIT/x", "sub/.git"} {
+		if !WriteDenied(p) {
+			t.Errorf("%q should be write-denied", p)
+		}
+	}
+	if WriteDenied("src/gitutil.go") {
+		t.Error("a normal file with git in the name must not be denied")
+	}
+}

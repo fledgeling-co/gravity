@@ -74,9 +74,17 @@ var writeDenyFragments = []string{
 
 // WriteDenied reports whether writing to path is always denied (SBX-2). The
 // comparison is case-folded, because a case-insensitive filesystem (macOS) would
-// otherwise let `.GIT/hooks` slip past a `.git/hooks` check.
+// otherwise let `.GIT/hooks` slip past a `.git/hooks` check. Any path component
+// equal to `.git` is denied outright: a worker that could write inside a `.git`
+// directory (config, hooks, worktree admin) could turn a later git command into
+// code execution.
 func WriteDenied(path string) bool {
 	p := strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".git" {
+			return true
+		}
+	}
 	for _, frag := range writeDenyFragments {
 		f := strings.ToLower(frag)
 		if strings.Contains(p, f) || strings.HasSuffix(p, strings.TrimSuffix(f, "/")) {
