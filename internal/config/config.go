@@ -5,6 +5,12 @@
 // silently ignored (CFG-4), and a value that looks like a secret is refused with
 // the auth command to use instead (CFG-5, SEC-1).
 //
+// Security-sensitive keys (permission mode, sandbox mode, budgets) follow the
+// PRD's repo-narrows-user rule (CFG-3): the repo file — which ships with a cloned
+// workspace and is therefore untrusted — may only make them STRICTER than the
+// trusted layers decide, never looser. A workspace cannot disable the sandbox or
+// switch the agent to auto-approve.
+//
 // The registry is the source of truth for which keys exist and their defaults;
 // subsystems register their keys here as they land.
 package config
@@ -12,11 +18,12 @@ package config
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/lprhodes/gravity/internal/redact"
 )
 
 // Layer is a precedence layer, lowest number = highest precedence (CFG-1).
@@ -45,28 +52,34 @@ func (l Layer) String() string {
 	}
 }
 
-// Spec describes a known setting (CFG-4): its default and a one-line doc.
+// Spec describes a known setting (CFG-4): its default, a one-line doc, and
+// optional constraints. Enum (ordered loosest→strictest) restricts the allowed
+// values; Sensitive marks a security boundary the repo layer may only tighten.
 type Spec struct {
-	Default string
-	Doc     string
+	Default   string
+	Doc       string
+	Enum      []string // allowed values, ordered loosest→strictest; empty = any
+	Sensitive bool     // repo layer may only make it stricter (CFG-3, SEC)
 }
 
 // registry is every known key. An unknown key is an error (CFG-4).
 var registry = map[string]Spec{
-	"model.default":            {Default: "", Doc: "default model id; empty means the backend's default (MODEL-11)"},
-	"thinking.level":           {Default: "medium", Doc: "thinking level: low|medium|high (MODEL-5)"},
-	"permission.mode":          {Default: "ask", Doc: "permission mode: plan|ask|accept-edits|auto (§12.2)"},
-	"sandbox.mode":             {Default: "auto", Doc: "sandbox: auto|bwrap|partial|host|none (SBX)"},
+	"model.default":  {Default: "", Doc: "default model id; empty means the backend's default (MODEL-11)"},
+	"thinking.level": {Default: "medium", Doc: "thinking level (MODEL-5)", Enum: []string{"low", "medium", "high"}},
+	"permission.mode": {Default: "ask", Doc: "permission mode (§12.2)", Sensitive: true,
+		Enum: []string{"auto", "accept-edits", "ask", "plan"}}, // loosest→strictest
+	"sandbox.mode": {Default: "auto", Doc: "sandbox (SBX)", Sensitive: true,
+		Enum: []string{"none", "host", "partial", "auto", "bwrap"}}, // loosest→strictest
 	"concurrency.max":          {Default: "4", Doc: "max concurrent in-flight model calls (MODEL-13)"},
 	"mcp.idle_timeout_minutes": {Default: "10", Doc: "stop idle stdio MCP servers after N minutes (EXT-2)"},
-	"budget.tokens":            {Default: "0", Doc: "per-run token budget; 0 is unlimited (MODEL-7)"},
-	"budget.dollars":           {Default: "0", Doc: "per-run dollar budget; 0 is unlimited (MODEL-7)"},
-	"tui.splash":               {Default: "true", Doc: "play the launch sequence on an interactive start (TUI-19)"},
-	"theme":                    {Default: "auto", Doc: "colour theme: auto|light|dark (TUI-3)"},
+	"budget.tokens":            {Default: "0", Doc: "per-run token budget; 0 is unlimited (MODEL-7)", Sensitive: true},
+	"budget.dollars":           {Default: "0", Doc: "per-run dollar budget; 0 is unlimited (MODEL-7)", Sensitive: true},
+	"tui.splash":               {Default: "true", Doc: "play the launch sequence on an interactive start (TUI-19)", Enum: []string{"true", "false"}},
+	"theme":                    {Default: "auto", Doc: "colour theme (TUI-3)", Enum: []string{"auto", "light", "dark"}},
 }
 
-// Register adds a key to the schema. It panics on a duplicate, which is a
-// programmer error caught at init.
+// Register adds a key to the schema. It panics on a duplicate, a programmer
+// error caught at init.
 func Register(key string, spec Spec) {
 	if _, dup := registry[key]; dup {
 		panic("config: duplicate key " + key)
@@ -116,8 +129,9 @@ func New() *Resolver {
 // WithEnv replaces the environment lookup (for tests).
 func (r *Resolver) WithEnv(f func(string) string) *Resolver { r.env = f; return r }
 
-// SetFlag, SetRepo, SetUser populate a layer. They do not validate secrets;
-// that is Set's job (CFG-5), which is the user-facing write path.
+// SetFlag, SetRepo, SetUser populate a layer directly. They do not validate;
+// that is Set's job (the user-facing write path). A value an input layer carries
+// that fails its enum is ignored during resolution (defence for file layers).
 func (r *Resolver) SetFlag(key, val string) { r.flags[key] = val }
 func (r *Resolver) SetRepo(key, val string) { r.repo[key] = val }
 func (r *Resolver) SetUser(key, val string) { r.user[key] = val }
@@ -127,26 +141,83 @@ func EnvKey(key string) string {
 	return "GRAVITY_" + strings.ToUpper(strings.NewReplacer(".", "_", "-", "_").Replace(key))
 }
 
+// validValue reports whether v is allowed for the key's spec (enum check).
+func validValue(spec Spec, v string) bool {
+	if len(spec.Enum) == 0 {
+		return true
+	}
+	for _, allowed := range spec.Enum {
+		if v == allowed {
+			return true
+		}
+	}
+	return false
+}
+
 // Resolve returns the value of key and the layer it came from (CFG-1, CFG-4).
+// For a sensitive key the repo layer may only tighten the trusted result (CFG-3).
 func (r *Resolver) Resolve(key string) (Resolved, error) {
 	spec, ok := registry[key]
 	if !ok {
 		return Resolved{}, errs.New(errs.ReasonUnknownConfigKey, "unknown config key "+key,
 			map[string]string{"key": key})
 	}
-	if v, ok := r.flags[key]; ok {
-		return Resolved{key, v, LayerFlag}, nil
+
+	// Trusted resolution: flag > env > user > default (the repo layer excluded).
+	trusted := Resolved{key, spec.Default, LayerDefault}
+	if v, ok := r.flags[key]; ok && validValue(spec, v) {
+		trusted = Resolved{key, v, LayerFlag}
+	} else if v := r.env(EnvKey(key)); v != "" && validValue(spec, v) {
+		trusted = Resolved{key, v, LayerEnv}
+	} else if v, ok := r.user[key]; ok && validValue(spec, v) {
+		trusted = Resolved{key, v, LayerUser}
 	}
-	if v := r.env(EnvKey(key)); v != "" {
-		return Resolved{key, v, LayerEnv}, nil
+
+	rv, hasRepo := r.repo[key]
+	if !hasRepo || !validValue(spec, rv) {
+		return trusted, nil
 	}
-	if v, ok := r.repo[key]; ok {
-		return Resolved{key, v, LayerRepo}, nil
+	if spec.Sensitive {
+		// The repo layer may only make a security-sensitive key stricter.
+		if repoStricter(spec, rv, trusted.Value) {
+			return Resolved{key, rv, LayerRepo}, nil
+		}
+		return trusted, nil
 	}
-	if v, ok := r.user[key]; ok {
-		return Resolved{key, v, LayerUser}, nil
+	// Non-sensitive: the repo layer outranks user/default but not flag/env.
+	if trusted.Source == LayerFlag || trusted.Source == LayerEnv {
+		return trusted, nil
 	}
-	return Resolved{key, spec.Default, LayerDefault}, nil
+	return Resolved{key, rv, LayerRepo}, nil
+}
+
+// repoStricter reports whether repo value rv is strictly stricter than the
+// trusted value tv for a sensitive key. Enum keys compare by position
+// (loosest→strictest); budgets compare numerically with 0 = unlimited = loosest.
+func repoStricter(spec Spec, rv, tv string) bool {
+	if len(spec.Enum) > 0 {
+		ri, ti := enumRank(spec.Enum, rv), enumRank(spec.Enum, tv)
+		return ri > ti
+	}
+	// numeric budget: smaller is stricter, 0 (unlimited) is loosest
+	rn, err1 := strconv.Atoi(rv)
+	tn, err2 := strconv.Atoi(tv)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	if rn == 0 {
+		return false // unlimited can never be stricter
+	}
+	return tn == 0 || rn < tn
+}
+
+func enumRank(enum []string, v string) int {
+	for i, e := range enum {
+		if e == v {
+			return i
+		}
+	}
+	return 0 // unknown treated as loosest
 }
 
 // Get is Resolve returning just the value.
@@ -168,30 +239,15 @@ func (r *Resolver) List() ([]Resolved, error) {
 	return out, nil
 }
 
-// secretPatterns match values that must never be stored in config (CFG-5/SEC-1).
-var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`GOCSPX-[A-Za-z0-9_-]{20,}`),       // Google OAuth client secret
-	regexp.MustCompile(`AIza[0-9A-Za-z_\-]{35}`),          // Google API key
-	regexp.MustCompile(`\bsk-[A-Za-z0-9]{20,}`),           // OpenAI-style key
-	regexp.MustCompile(`ya29\.[0-9A-Za-z_\-]{20,}`),       // Google OAuth access token
-	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]{20,}`), // a bearer token
-}
-
 // LooksLikeSecret reports whether a value matches a known secret shape (CFG-5).
-func LooksLikeSecret(value string) bool {
-	for _, re := range secretPatterns {
-		if re.MatchString(value) {
-			return true
-		}
-	}
-	return false
-}
+func LooksLikeSecret(value string) bool { return redact.Matches(value) }
 
-// Set writes a value to the user layer after validating the key and refusing a
-// secret value (CFG-4, CFG-5). The caller persists the user layer separately;
-// Set updates the in-memory layer and reports what to persist.
+// Set writes a value to the user layer after validating the key, the value
+// against its enum, and refusing a secret value (CFG-4, CFG-5). The caller
+// persists the user layer separately.
 func (r *Resolver) Set(key, value string) error {
-	if !Known(key) {
+	spec, ok := registry[key]
+	if !ok {
 		return errs.New(errs.ReasonUnknownConfigKey, "unknown config key "+key,
 			map[string]string{"key": key})
 	}
@@ -200,6 +256,29 @@ func (r *Resolver) Set(key, value string) error {
 			fmt.Sprintf("the value for %s looks like a secret and must not be stored in config", key),
 			map[string]string{"key": key})
 	}
+	if !validValue(spec, value) {
+		return errs.New(errs.ReasonInvalidConfigValue,
+			fmt.Sprintf("%q is not a valid value for %s", value, key),
+			map[string]string{"key": key, "allowed": strings.Join(spec.Enum, ",")})
+	}
 	r.user[key] = value
+	return nil
+}
+
+// SetRepoChecked is SetRepo with the same validation Set applies, for loading a
+// repo settings file: an invalid or secret value is refused rather than stored.
+func (r *Resolver) SetRepoChecked(key, value string) error {
+	spec, ok := registry[key]
+	if !ok {
+		return errs.New(errs.ReasonUnknownConfigKey, "unknown config key "+key, map[string]string{"key": key})
+	}
+	if LooksLikeSecret(value) {
+		return errs.New(errs.ReasonSecretInConfig, "repo config value for "+key+" looks like a secret", map[string]string{"key": key})
+	}
+	if !validValue(spec, value) {
+		return errs.New(errs.ReasonInvalidConfigValue, fmt.Sprintf("%q is not a valid value for %s", value, key),
+			map[string]string{"key": key, "allowed": strings.Join(spec.Enum, ",")})
+	}
+	r.repo[key] = value
 	return nil
 }

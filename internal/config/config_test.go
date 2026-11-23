@@ -121,6 +121,84 @@ func TestListCoversEverything(t *testing.T) {
 	}
 }
 
+// CFG-3 / SEC: the repo layer may only make a sensitive key stricter.
+func TestRepoCannotLoosenSensitiveKeys(t *testing.T) {
+	// permission.mode default is "ask"; a repo trying to loosen to "auto" is ignored.
+	r := New().WithEnv(noEnv)
+	r.SetRepo("permission.mode", "auto")
+	res, _ := r.Resolve("permission.mode")
+	if res.Value != "ask" || res.Source == LayerRepo {
+		t.Errorf("repo loosened permission.mode to %q/%s; want ask from a trusted layer", res.Value, res.Source)
+	}
+	// sandbox.mode default is "auto"; a repo trying to disable it is ignored.
+	r = New().WithEnv(noEnv)
+	r.SetRepo("sandbox.mode", "none")
+	res, _ = r.Resolve("sandbox.mode")
+	if res.Value == "none" {
+		t.Error("repo disabled the sandbox via sandbox.mode=none")
+	}
+}
+
+func TestRepoCanTightenSensitiveKeys(t *testing.T) {
+	r := New().WithEnv(noEnv)
+	r.SetRepo("permission.mode", "plan") // stricter than default "ask"
+	res, _ := r.Resolve("permission.mode")
+	if res.Value != "plan" || res.Source != LayerRepo {
+		t.Errorf("repo could not tighten permission.mode: got %q/%s, want plan/repo", res.Value, res.Source)
+	}
+	r = New().WithEnv(noEnv)
+	r.SetRepo("sandbox.mode", "bwrap") // stricter than default "auto"
+	res, _ = r.Resolve("sandbox.mode")
+	if res.Value != "bwrap" || res.Source != LayerRepo {
+		t.Errorf("repo could not tighten sandbox.mode: got %q/%s, want bwrap/repo", res.Value, res.Source)
+	}
+}
+
+func TestSensitiveBudgetRepoOnlyLowers(t *testing.T) {
+	// default budget.tokens is 0 (unlimited); a repo may impose a limit (stricter).
+	r := New().WithEnv(noEnv)
+	r.SetRepo("budget.tokens", "1000")
+	res, _ := r.Resolve("budget.tokens")
+	if res.Value != "1000" || res.Source != LayerRepo {
+		t.Errorf("repo could not lower budget: %q/%s, want 1000/repo", res.Value, res.Source)
+	}
+	// user sets 500 (stricter); a repo of 1000 is looser than the user limit, so ignored.
+	r = New().WithEnv(noEnv)
+	r.SetUser("budget.tokens", "500")
+	r.SetRepo("budget.tokens", "1000")
+	res, _ = r.Resolve("budget.tokens")
+	if res.Value != "500" {
+		t.Errorf("repo raised the user budget: got %q, want 500", res.Value)
+	}
+	// repo may not lift a user limit back to unlimited (0).
+	r = New().WithEnv(noEnv)
+	r.SetUser("budget.tokens", "500")
+	r.SetRepo("budget.tokens", "0")
+	res, _ = r.Resolve("budget.tokens")
+	if res.Value == "0" {
+		t.Error("repo lifted the user budget to unlimited")
+	}
+}
+
+func TestEnumValidation(t *testing.T) {
+	r := New().WithEnv(noEnv)
+	if err := r.Set("thinking.level", "ludicrous"); err == nil {
+		t.Error("Set accepted an out-of-enum value")
+	} else {
+		assertReason(t, err, errs.ReasonInvalidConfigValue)
+	}
+	if err := r.Set("thinking.level", "high"); err != nil {
+		t.Errorf("Set rejected a valid enum value: %v", err)
+	}
+	// an invalid value in a file layer is ignored at resolution, not fatal.
+	r = New().WithEnv(noEnv)
+	r.SetRepo("permission.mode", "bogus")
+	res, _ := r.Resolve("permission.mode")
+	if res.Value != "ask" {
+		t.Errorf("invalid repo value not ignored: got %q, want ask", res.Value)
+	}
+}
+
 func assertReason(t *testing.T, err error, want errs.Reason) {
 	t.Helper()
 	if err == nil {

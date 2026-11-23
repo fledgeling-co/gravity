@@ -20,6 +20,7 @@ const (
 	ReasonSchemaTooNew          Reason = "SCHEMA_TOO_NEW"
 	ReasonUnknownConfigKey      Reason = "UNKNOWN_CONFIG_KEY"
 	ReasonSecretInConfig        Reason = "SECRET_IN_CONFIG"
+	ReasonInvalidConfigValue    Reason = "INVALID_CONFIG_VALUE"
 )
 
 // entry is one catalogue row.
@@ -84,6 +85,11 @@ var catalogue = map[Reason]entry{
 		Code:    CodeInvalidArgument,
 		Meaning: "a config value looks like a secret, which must not be stored in config",
 		Fix:     "store it with gty auth instead of gty config set; config references a keyring entry, not the value",
+	},
+	ReasonInvalidConfigValue: {
+		Code:    CodeInvalidArgument,
+		Meaning: "a config value is not allowed for its key",
+		Fix:     "use one of the key's allowed values; gty config describe <key> lists them",
 	},
 }
 

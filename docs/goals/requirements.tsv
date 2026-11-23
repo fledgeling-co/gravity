@@ -32,7 +32,7 @@ CLI-1	todo
 CLI-2	todo	
 CLI-3	todo	
 CLI-4	todo	
-CLI-5	todo	
+CLI-5	done	internal/outcome Outcome.ExitCode (0 done,1 error,2 usage,3 unverified,4 blocked,5 approval,6 budget,7 stalled,130 interrupted); TestExitCodes, TestUsageAndInterruptCodes
 CLI-6	todo	
 CLI-7	todo	
 CLI-8	todo	
@@ -98,8 +98,8 @@ GIT-1	todo
 GIT-2	todo	
 GIT-3	todo	
 GIT-4	todo	
-LOG-1	todo	
-LOG-2	todo	
+LOG-1	done	internal/diag Logger JSON-line diagnostics with verbosity levels; TestLevelFiltering, TestNoneDisables, TestParseLevel
+LOG-2	done	internal/diag redacts msg+fields via internal/redact; TestRedactionInLog
 LOG-3	todo	
 LOG-4	todo	
 LOOP-1	todo	
@@ -158,7 +158,7 @@ SBX-4	todo
 SBX-5	todo	
 SBX-6	todo	
 SEC-1	todo	
-SEC-2	todo	
+SEC-2	done	internal/redact Redactor (default secret patterns + policy literals); TestDefaultPatternsRedact, TestLiteralRedaction
 SEC-3	todo	
 SEC-4	todo	
 SEC-5	todo	

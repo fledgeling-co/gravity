@@ -22,3 +22,4 @@ Reasons are `UPPER_SNAKE_CASE`, at most 63 characters, matching
 | `SCHEMA_TOO_NEW` | `FAILED_PRECONDITION` | a stored artifact was written by a newer schema than this build understands | upgrade `gty` to a build that supports the artifact's schema version |
 | `UNKNOWN_CONFIG_KEY` | `INVALID_ARGUMENT` | a config key is not in the schema | check the key name; `gty config list` shows every known key |
 | `SECRET_IN_CONFIG` | `INVALID_ARGUMENT` | a config value looks like a secret, which must not be stored in config | store it with `gty auth` instead of `gty config set`; config references a keyring entry, not the value |
+| `INVALID_CONFIG_VALUE` | `INVALID_ARGUMENT` | a config value is not allowed for its key | use one of the key's allowed values; `gty config describe <key>` lists them |

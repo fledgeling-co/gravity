@@ -1,0 +1,114 @@
+// Package diag is Gravity's structured diagnostic log (LOG-1): JSON lines for
+// debugging Gravity itself, separate from the session event log. Every line is
+// scrubbed by the same redactor as the session log and traces (LOG-2, SEC-2), so
+// a credential never reaches the log. The verbosity level (CLI-2) filters what is
+// written; `none` disables it.
+package diag
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+
+	"github.com/lprhodes/gravity/internal/redact"
+)
+
+// Level is a diagnostic verbosity (CLI-2).
+type Level int
+
+const (
+	LevelDebug Level = iota
+	LevelInfo
+	LevelWarning
+	LevelError
+	LevelNone
+)
+
+// ParseLevel parses a --verbosity value.
+func ParseLevel(s string) (Level, error) {
+	switch s {
+	case "debug":
+		return LevelDebug, nil
+	case "info":
+		return LevelInfo, nil
+	case "warning":
+		return LevelWarning, nil
+	case "error":
+		return LevelError, nil
+	case "none":
+		return LevelNone, nil
+	default:
+		return LevelInfo, fmt.Errorf("unknown verbosity %q (want debug|info|warning|error|none)", s)
+	}
+}
+
+func (l Level) String() string {
+	switch l {
+	case LevelDebug:
+		return "debug"
+	case LevelInfo:
+		return "info"
+	case LevelWarning:
+		return "warning"
+	case LevelError:
+		return "error"
+	default:
+		return "none"
+	}
+}
+
+// Logger writes redacted JSON-line diagnostics at or above its level.
+type Logger struct {
+	mu    sync.Mutex
+	w     io.Writer
+	level Level
+	red   *redact.Redactor
+	now   func() time.Time
+}
+
+// New builds a logger. A nil redactor uses the defaults; a nil writer discards.
+func New(w io.Writer, level Level, red *redact.Redactor) *Logger {
+	if red == nil {
+		red = redact.New()
+	}
+	if w == nil {
+		w = io.Discard
+	}
+	return &Logger{w: w, level: level, red: red, now: time.Now}
+}
+
+// SetNow overrides the clock (for tests).
+func (l *Logger) SetNow(f func() time.Time) { l.now = f }
+
+// Level returns the configured level.
+func (l *Logger) Level() Level { return l.level }
+
+func (l *Logger) log(level Level, msg string, fields map[string]string) {
+	if l.level == LevelNone || level < l.level {
+		return
+	}
+	rec := make(map[string]string, len(fields)+3)
+	for k, v := range fields {
+		rec[k] = l.red.Redact(v)
+	}
+	rec["ts"] = l.now().UTC().Format(time.RFC3339Nano)
+	rec["level"] = level.String()
+	rec["msg"] = l.red.Redact(msg)
+
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.w.Write(b)
+	l.w.Write([]byte{'\n'})
+}
+
+// Debug, Info, Warn, Error write at their level. fields may be nil.
+func (l *Logger) Debug(msg string, fields map[string]string) { l.log(LevelDebug, msg, fields) }
+func (l *Logger) Info(msg string, fields map[string]string)  { l.log(LevelInfo, msg, fields) }
+func (l *Logger) Warn(msg string, fields map[string]string)  { l.log(LevelWarning, msg, fields) }
+func (l *Logger) Error(msg string, fields map[string]string) { l.log(LevelError, msg, fields) }
