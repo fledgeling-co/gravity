@@ -11,6 +11,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/lprhodes/gravity/internal/perf"
 	"github.com/lprhodes/gravity/internal/theme"
 	"github.com/lprhodes/gravity/internal/tui"
 	"github.com/lprhodes/gravity/internal/tui/splash"
@@ -19,6 +20,8 @@ import (
 const version = "0.0.0-dev"
 
 func main() {
+	// bound GC headroom, the one memory cost inherent to Go (PERF-8)
+	perf.ApplyMemLimit(perf.DefaultGoMemLimitBytes)
 	args := os.Args[1:]
 	noSplash := false
 	rest := args[:0]

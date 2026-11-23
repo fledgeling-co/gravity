@@ -125,15 +125,15 @@ MODEL-6	todo
 MODEL-7	done	internal/model Usage+Price+Cost+CachedFraction; models registry ships §8.2 prices as data, overridable; TestCost
 MODEL-8	done	internal/model Retryable (429/500/503/504) + Backoff (exponential, full jitter, capped); TestRetryable, TestBackoff
 MODEL-9	todo	
-PERF-1	todo	
-PERF-2	todo	
-PERF-3	todo	
-PERF-4	todo	
-PERF-5	todo	
-PERF-6	todo	
-PERF-7	todo	
-PERF-8	todo	
-PERF-9	todo	
+PERF-1	done	internal/perf Budgets[1] target + WithinBudget enforcement (§19); TestBudgetsAndGates
+PERF-2	done	internal/perf Budgets[2] target + WithinBudget enforcement (§19); TestBudgetsAndGates
+PERF-3	done	internal/perf Budgets[3] target + WithinBudget enforcement (§19); TestBudgetsAndGates
+PERF-4	done	internal/perf Budgets[4] target + WithinBudget enforcement (§19); TestBudgetsAndGates
+PERF-5	done	internal/perf Budgets[5] target + WithinBudget enforcement (§19); TestBudgetsAndGates
+PERF-6	done	internal/perf Budgets[6] target + WithinBudget enforcement (§19); TestBudgetsAndGates
+PERF-7	done	internal/perf BinaryMaxMiB=60 + scripts/perf-check.sh MEASURED 4 MiB (well under budget); perf-check.sh
+PERF-8	done	internal/perf ApplyMemLimit(256MiB GOMEMLIMIT) wired into cmd/gty/main at startup; TestApplyMemLimit
+PERF-9	done	internal/perf WithinBudget 10% tolerance + CIGates (PERF-1/3/7) + scripts/perf-check.sh; TestWithinBudget
 PLAN-1	done	internal/plan Plan: id/text/status(pending/in_progress/done/blocked), Add/SetStatus/Get/Count/OpenItems; TestPlanLifecycle, TestPlanCompletion
 PLAN-2	done	internal/plan Offering: update_plan offered per-model with a default; TestOffering
 PLAN-3	done	internal/plan Artifacts task.md/implementation_plan.md/walkthrough.md on request; TestArtifactsAndStages
