@@ -194,7 +194,7 @@ func TestBwrapHardening(t *testing.T) {
 
 func TestSeatbeltProfileDenies(t *testing.T) {
 	p := SeatbeltProfile("/ws", "/home/u", NetworkPolicy{})
-	// SBX-4: network denied at the OS layer regardless of the allowlist.
+	// SBX-4: network denied at the OS layer, with no hole even under an allowlist.
 	if !strings.Contains(p, "(deny network*)") {
 		t.Error("profile must deny network")
 	}
@@ -209,10 +209,12 @@ func TestSeatbeltProfileDenies(t *testing.T) {
 	if !strings.Contains(p, ".gravity") || !strings.Contains(p, `\.git`) {
 		t.Error("workspace write-deny rules missing")
 	}
-	// With an allowlist, only localhost/unix egress is permitted (for a proxy).
+	// An allowlist does not punch an OS-level hole (localhost/unix-socket egress
+	// would reach the Docker socket and every local service); the proxy enforces
+	// it instead.
 	withNet := SeatbeltProfile("/ws", "/home/u", NetworkPolicy{AllowHosts: []string{"x"}})
-	if !strings.Contains(withNet, "localhost") || strings.Contains(withNet, "(allow network*)") {
-		t.Error("allowlist should permit only a loopback proxy, not general egress")
+	if strings.Contains(withNet, "network-outbound") || strings.Contains(withNet, "(allow network*)") {
+		t.Error("an allowlist must not open OS network egress; the proxy enforces it")
 	}
 }
 

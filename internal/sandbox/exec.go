@@ -38,13 +38,14 @@ func SeatbeltProfile(workspace, home string, net NetworkPolicy) string {
 	b.WriteString(fmt.Sprintf("(deny file-write* (subpath %q))\n", filepath.Join(workspace, ".gravity")))
 	b.WriteString(fmt.Sprintf("(deny file-write* (subpath %q))\n", filepath.Join(workspace, ".git")))
 
-	// SBX-4: OS network off. A host allowlist runs through a loopback proxy, so
-	// the profile permits only localhost, never general egress.
+	// SBX-4: OS network is denied outright. A host allowlist is enforced by a
+	// loopback proxy, which — when it exists — the run binds explicitly by its own
+	// exact socket path or port. The OS profile never punches a general hole: a
+	// blanket localhost or unix-socket allow would reach the Docker socket and
+	// every other local service, which is a wider grant than the allowlist asks
+	// for. So an allowlist does not change the profile; it changes what the proxy
+	// forwards.
 	b.WriteString("(deny network*)\n")
-	if net.NetworkEnabled() {
-		b.WriteString("(allow network-outbound (remote ip \"localhost:*\"))\n")
-		b.WriteString("(allow network-outbound (remote unix-socket))\n")
-	}
 	return b.String()
 }
 
@@ -67,7 +68,12 @@ func BwrapArgs(workspace, home string, net NetworkPolicy) []string {
 		"--dev", "/dev",
 		"--tmpfs", "/tmp",
 		"--bind", workspace, workspace,
-		// SBX-2: the guardrail paths within the workspace are read-only.
+		// SBX-2: when the guardrail paths exist they are rebound read-only, so a
+		// sandboxed command cannot rewrite .git or .gravity. When one is absent,
+		// ro-bind-try skips it and the authoritative guard is the in-process
+		// WriteDenied check (any .git path component, .gravity, policy.yaml), which
+		// the edit engine applies regardless of the sandbox and which blocks
+		// *creating* the path, not just writing an existing one.
 		"--ro-bind-try", filepath.Join(workspace, ".git"), filepath.Join(workspace, ".git"),
 		"--ro-bind-try", filepath.Join(workspace, ".gravity"), filepath.Join(workspace, ".gravity"),
 		"--chdir", workspace,
