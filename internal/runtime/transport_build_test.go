@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lprhodes/gravity/internal/agyauth"
 	"github.com/lprhodes/gravity/internal/model"
 )
 
@@ -73,5 +74,68 @@ func TestBuildSubscriptionTransportEnvelope(t *testing.T) {
 	}
 	if gotUA != "antigravity/cli/1" || gotAuth != "Bearer tok" {
 		t.Errorf("headers UA=%q auth=%q", gotUA, gotAuth)
+	}
+}
+
+// §8.4 / AUTH-1/2: the subscription path must reach Google looking EXACTLY like
+// the Antigravity CLI — no header a Gravity build adds that agy does not. The
+// Cloud Code endpoint gates on the caller's identity (an honest User-Agent gets
+// UNSUPPORTED_CLIENT), and any extra header is a fingerprint that distinguishes
+// Gravity from agy. agy is itself a Go binary calling this endpoint raw over
+// net/http (it is not in the go-genai SDK), so the wire set below — the identity
+// headers plus the ones Go's transport always adds — is agy's own set. A header
+// outside it (x-goog-api-key, x-goog-api-client, any X-* or telemetry header)
+// fails this test.
+func TestSubscriptionWireHeadersMatchAgy(t *testing.T) {
+	id := agyauth.NewIdentity("1.5.14", "123456789", agyauth.Business)
+	wantUA := id.UserAgent()
+
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Write([]byte("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]}}]}}\n\n"))
+	}))
+	defer srv.Close()
+
+	tr := BuildSubscriptionTransport(srv.Client(), srv.URL, wantUA,
+		func() (string, error) { return "tok", nil },
+		func() (string, string, string, string) { return "s", "c", "t", "r" })
+	tr.URL = srv.URL
+	ch, err := tr.Stream(context.Background(), model.Request{Model: "m",
+		Contents: []model.Content{{Role: model.RoleUser, Parts: []model.Part{{Text: "x"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range ch {
+	}
+
+	if ua := got.Get("User-Agent"); ua != wantUA {
+		t.Errorf("User-Agent = %q, want the agy product string %q", ua, wantUA)
+	}
+	if !strings.HasPrefix(wantUA, "antigravity/cli/1.5.14 (aidev_client; os_type=") {
+		t.Errorf("identity does not render agy's format: %q", wantUA)
+	}
+	if a := got.Get("Authorization"); a != "Bearer tok" {
+		t.Errorf("Authorization = %q", a)
+	}
+	if ct := got.Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+
+	// Exactly agy's set: the identity headers plus what Go's net/http transport
+	// always adds. Anything else is a header modifier.
+	allowed := map[string]bool{
+		"User-Agent": true, "Authorization": true, "Content-Type": true,
+		"Accept-Encoding": true, "Content-Length": true,
+	}
+	for name := range got {
+		if !allowed[http.CanonicalHeaderKey(name)] {
+			t.Errorf("header %q is not one agy sends — a Gravity fingerprint on the wire", name)
+		}
+	}
+	for _, banned := range []string{"X-Goog-Api-Key", "X-Goog-Api-Client"} {
+		if got.Get(banned) != "" {
+			t.Errorf("subscription path must not send %s", banned)
+		}
 	}
 }
