@@ -5,7 +5,7 @@ AGENT-3	done	internal/agents MaxDepth=1, MaxConcurrency=3, Limits token/wall; Te
 AGENT-4	todo	
 AGENT-5	todo	
 AUTH-1	todo	
-AUTH-10	todo	
+AUTH-10	done	internal/model NewEnvelope adapts the internal request to the Cloud Code Assist envelope (sessionId/cascadeId/trajectoryId/modelInfo/labels); endpoints AUTH-1; TestEnvelope
 AUTH-11	todo	
 AUTH-12	done	internal/account Store Add/List/Switch/SetDefault (multiple accounts, keyring ref not secret); TestAddAndActive, TestSwitch
 AUTH-13	done	internal/account SetFailover + AdvanceFailover: explicit chain, metered step only if in chain, exhaustion→budget; TestFailover
@@ -104,24 +104,24 @@ LOG-3	todo
 LOG-4	todo	
 LOOP-1	todo	
 LOOP-10	done	internal/verify Checklist (completion check behind a flag, off by default); TestChecklist
-LOOP-2	todo	
+LOOP-2	done	internal/loop TurnSteps + PartitionCalls (independent reads concurrent, writes in emission order, results returned together); TestTurnStepsAndPartition
 LOOP-3	done	internal/loop DeterministicNextSpeaker (tool-result/empty→model, question→user, else ambiguous) + MaxAutoContinuations=2; TestDeterministicNextSpeaker
 LOOP-4	done	internal/loop Budget.Exceeded (turns/tokens/dollars/wall), zero=unlimited; TestBudgetExceeded
 LOOP-5	done	internal/loop IdenticalCalls(5), RepeatedChunk(50,10), IdleLimit=3; TestIdenticalCalls, TestRepeatedChunk
 LOOP-6	done	internal/loop Gate: finish done only if verification ran since last edit; TestCompletionGate
-LOOP-7	todo	
-LOOP-8	todo	
-LOOP-9	todo	
-MODEL-1	todo	
+LOOP-7	done	internal/loop EnvSnapshotCommand (pwd/ls-20/git/versions/pkg-mgrs/mem) capped at EnvSnapshotTimeout=15s, fails silently; TestEnvSnapshot
+LOOP-8	done	internal/loop DefaultPhaseThinking: plan/verify high, act medium; TestPhaseThinking
+LOOP-9	done	internal/loop TimeSignal elapsed/budget, off by default; TestTimeSignal
+MODEL-1	done	internal/model BackendKind (subscription/api-key/vertex/gateway/acp) + v1internal endpoints + content/part canonical history behind one interface; TestEndpointURLs, TestEnvelope
 MODEL-10	todo	
 MODEL-11	done	internal/model Registry: model ids as data (Gemini 4 family), Default + Register override; TestRegistry
 MODEL-12	todo	
 MODEL-13	done	internal/model Limiter: concurrency cap across loop/subagents/helpers; Acquire waits; TestLimiter
-MODEL-2	todo	
+MODEL-2	done	internal/model Request.Contents is full history resent each turn; Envelope.Contents carries it byte-identical (ThoughtSignature preserved); TestEnvelope
 MODEL-3	done	internal/model ValidateSignatures (first call carries signature) + ValidateNoInterleave (all calls then all results); TestValidateSignatures, TestValidateNoInterleave
 MODEL-4	done	internal/model Request.Validate (no trailing model turn; GenerationConfig has no temperature/top_p/top_k fields); TestRequestValidate
 MODEL-5	done	internal/model ThinkingLevel low/medium/high + subscription-only xhigh→'100'; TestThinkingLevel
-MODEL-6	todo	
+MODEL-6	done	internal/model HTTPTimeout≥15min + NeedsBackgroundDecode(>65536) for long decode; DefaultMaxOutputTokens 32768; TestModel6
 MODEL-7	done	internal/model Usage+Price+Cost+CachedFraction; models registry ships §8.2 prices as data, overridable; TestCost
 MODEL-8	done	internal/model Retryable (429/500/503/504) + Backoff (exponential, full jitter, capped); TestRetryable, TestBackoff
 MODEL-9	todo	
