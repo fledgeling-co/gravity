@@ -166,3 +166,18 @@ func TestExecutorAllowedTools(t *testing.T) {
 		t.Errorf("a tool outside the subset must be refused (AGENT-2): %+v", r)
 	}
 }
+
+// EDIT-8: diagnose routes by extension and is a no-op without a matching server.
+func TestDiagnoseRouting(t *testing.T) {
+	e, dir := newExec(t)
+	os.WriteFile(filepath.Join(dir, "a.go"), []byte("package main\n"), 0o644)
+	// no servers configured → no diagnostics
+	if d := e.diagnose("a.go"); d != "" {
+		t.Errorf("no LSP configured should yield no diagnostics, got %q", d)
+	}
+	// a server for a different extension → no diagnostics for a .go file
+	e.LSP = []edit.LSPServer{{Langs: []string{".py"}, Command: "/nonexistent-lsp", LanguageID: "python"}}
+	if d := e.diagnose("a.go"); d != "" {
+		t.Errorf("a .py server should not diagnose a .go file, got %q", d)
+	}
+}

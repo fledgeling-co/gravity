@@ -57,7 +57,7 @@ EDIT-4	done	internal/edit atomicWrite temp+fsync+rename, mode preserved; TestApp
 EDIT-5	done	internal/edit/dialect.go ApplyLineEdits (replace_file_content: StartLine/EndLine/TargetContent); Dialect one-per-session; TestApplyLineEdits*
 EDIT-6	done	internal/edit/repair.go locate ladder exact→normalized→anchored, ApplyEditsRepair returns rung per edit; TestRepair*
 EDIT-7	done	internal/edit/syntax.go CheckSyntax: go/parser + json checkers, newly-broken only with line:col; registry extensible; TestSyntaxGate*
-EDIT-8	done	internal/edit/lsp.go LSPServer.Diagnose: JSON-RPC over stdio (initialize/didOpen/publishDiagnostics/shutdown), capped at DefaultDiagnosticsCap, missing-server errors not hangs; TestLSPDiagnose with a fake server
+EDIT-8	done	internal/edit LSPServer.Diagnose WIRED: after a successful edit/write the executor runs the configured language server for the file's extension and appends capped diagnostics to the result (Executor.diagnose + Executor.LSP); cmd lspServers configures gopls for .go when present; TestDiagnoseRouting (no-op without a matching server)
 EDIT-9	done	internal/edit Engine.AutoRevertOnSyntaxError (off by default) reverts a syntax-breaking edit; TestAutoRevertOnSyntaxError
 ENG-1	done	Go gofmt+go vet clean (fmt gate + CI), errors map to internal/errs reasons at the boundary; CONTRIBUTING.md at repo root
 ENG-2	done	design docs in docs/design/ + ADR dir docs/design/decisions/; docs/design/tui design of record

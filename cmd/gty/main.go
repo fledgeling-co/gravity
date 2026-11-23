@@ -173,7 +173,8 @@ func tuiOptions() []tui.Option {
 			return ch
 		}
 		l.Session, l.SessionID = tuiSession, tuiSessionID
-		l.EnvSnapshot = tuiEnv // turn-0 environment context (LOOP-7)
+		l.EnvSnapshot = tuiEnv    // turn-0 environment context (LOOP-7)
+		l.Exec.LSP = lspServers() // EDIT-8
 		mcpEnv.ApplyTo(l)
 		if delegationEnabled() {
 			l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks) // AGENT-1/2/4

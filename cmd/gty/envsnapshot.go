@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"os/exec"
 	"time"
 
+	"github.com/lprhodes/gravity/internal/edit"
 	gloop "github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/shell"
 )
@@ -21,6 +23,17 @@ func envSnapshot(cwd string) string {
 	const cap = 4000
 	if len(out) > cap {
 		out = out[:cap] + "…"
+	}
+	return out
+}
+
+// lspServers returns the language servers to diagnose edits with (EDIT-8),
+// configured from what is present on PATH. gopls (for .go) is included when
+// installed; the list is empty otherwise, so EDIT-8 is a no-op without a server.
+func lspServers() []edit.LSPServer {
+	var out []edit.LSPServer
+	if p, err := exec.LookPath("gopls"); err == nil {
+		out = append(out, edit.LSPServer{Langs: []string{".go"}, Command: p, LanguageID: "go"})
 	}
 	return out
 }

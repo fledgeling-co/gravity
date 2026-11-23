@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/lprhodes/gravity/internal/edit"
 	"github.com/lprhodes/gravity/internal/model"
@@ -64,6 +65,47 @@ type Executor struct {
 	// (AGENT-2): a subagent gets only its kind's subset, so a read-only subagent
 	// cannot write. nil means every tool is allowed (the primary agent).
 	AllowedTools map[string]bool
+	// LSP is the configured language servers (EDIT-8); after a successful edit the
+	// file is diagnosed with the matching server and the findings are appended to
+	// the tool result. Empty means no diagnostics.
+	LSP []edit.LSPServer
+}
+
+// diagnose runs the configured LSP for path's language over the file's current
+// contents and returns the rendered, capped diagnostics (EDIT-8), or "" when no
+// server serves the language, none is configured, or the server reports nothing.
+func (e *Executor) diagnose(path string) string {
+	if len(e.LSP) == 0 {
+		return ""
+	}
+	ext := filepath.Ext(path)
+	var srv *edit.LSPServer
+	for i := range e.LSP {
+		for _, lg := range e.LSP[i].Langs {
+			if lg == ext {
+				srv = &e.LSP[i]
+				break
+			}
+		}
+	}
+	if srv == nil {
+		return ""
+	}
+	abs := filepath.Join(e.WS.Root, path)
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return ""
+	}
+	ds, err := srv.Diagnose(context.Background(), "file://"+abs, string(data), 10*time.Second)
+	if err != nil || len(ds) == 0 {
+		return ""
+	}
+	out := edit.RenderDiagnostics(path, ds)
+	const cap = 8000 // TOOL-4: bound what reaches the model
+	if len(out) > cap {
+		out = out[:cap] + "\n…(diagnostics truncated)"
+	}
+	return out
 }
 
 // outputCap bounds a tool result's text (TOOL-4); CapOutput shapes the overflow.
@@ -371,6 +413,11 @@ func (e *Executor) applyEdit(args map[string]any) ToolResult {
 			msg += "\nwarning: " + res.Syntax.Report(path)
 		}
 	}
+	if !res.Reverted {
+		if d := e.diagnose(path); d != "" {
+			msg += "\n--- diagnostics ---\n" + d
+		}
+	}
 	return ToolResult{Output: msg, IsError: res.Reverted}
 }
 
@@ -383,7 +430,11 @@ func (e *Executor) writeFile(args map[string]any) ToolResult {
 	if err := e.Edit.Write(path, []byte(content)); err != nil {
 		return errResult("%v", err)
 	}
-	return ToolResult{Output: fmt.Sprintf("wrote %s (%d bytes)", path, len(content))}
+	msg := fmt.Sprintf("wrote %s (%d bytes)", path, len(content))
+	if d := e.diagnose(path); d != "" {
+		msg += "\n--- diagnostics ---\n" + d
+	}
+	return ToolResult{Output: msg}
 }
 
 func (e *Executor) runCommand(ctx context.Context, args map[string]any) ToolResult {

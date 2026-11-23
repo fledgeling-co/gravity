@@ -77,6 +77,7 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 	}
 	l.Mode = mode
 	l.EnvSnapshot = envSnapshot(cwd) // LOOP-7
+	l.Exec.LSP = lspServers()        // EDIT-8
 	mcpEnv.ApplyTo(l)
 	if delegationEnabled() {
 		l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks) // AGENT-1/2/4
