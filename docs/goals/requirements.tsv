@@ -151,7 +151,7 @@ PROMPT-4	done	internal/prompt Lint forbids reasoning-in-reply ('think step by st
 PROMPT-5	done	internal/prompt Lint forbids Google-authorship claims; TestLintCleanPrompt, TestLintCatches
 PROMPT-6	done	internal/prompt Hash sha256 recorded per run; versioned section bodies; TestStableAndMode
 PROMPT-7	done	internal/tools update_topic registered (always-gated progress-update tool); §6 section 3 names its cadence
-SBX-1	todo	
+SBX-1	done	internal/sandbox/exec.go WrapCommand: Seatbelt profile via sandbox-exec (macOS) / bwrap argv (Linux) by default, partial→in-process Landlock, none/host pass-through, network off = deny/unshare-net; TestWrapCommand/BwrapNetworkToggle/SeatbeltProfileNetwork
 SBX-2	done	internal/sandbox WriteDenied: .git/hooks, .git/config, .gravity/, policy.yaml always denied for write; TestWriteDenied
 SBX-3	done	internal/sandbox ReadDenied: ~/.ssh, ~/.aws, ~/.config/gcloud, keychains, shell history always denied for read; TestReadDenied
 SBX-4	done	internal/sandbox/network.go NetworkPolicy off by default, exact host/host:port allowlist (no suffix match); own API calls unaffected; TestNetworkPolicy
@@ -159,7 +159,7 @@ SBX-5	done	internal/sandbox Decide fail-closed (bwrap/partial/host-declared/none
 SBX-6	done	internal/sandbox/network.go MCPScope + Outcome.MCPAllowed: stdio MCP runs under the run boundary with its own fs/network scope; TestMCPAllowedTracksCommands
 SEC-1	done	internal/config Configuration.Marshal refuses a secret-shaped value (redact.Matches) so no written config holds a credential; TestConfigurationRefusesSecret
 SEC-2	done	internal/redact Redactor (default secret patterns + policy literals); TestDefaultPatternsRedact, TestLiteralRedaction
-SEC-3	todo	
+SEC-3	done	internal/untrusted/injection.go injection corpus (file/web/mcp planted instructions), framing neutralisation + HiddenByteCount provenance, EvaluateCorpus 100%; docs/security-injection.md published rate asserted in CI; TestInjectionCorpus/PublishedPassRateMatches
 SEC-4	done	internal/config telemetry key default false, Enum true/false; TestTelemetryDefaultOff
 SEC-5	blocked	macOS Developer ID signing + notarization + spctl/stapler gate need owner signing cert; owner-gated
 SESS-1	done	internal/session Session: dir with events.jsonl + meta.json; TestCreateAppendAndRead, TestResumeContinuesSeq

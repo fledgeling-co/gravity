@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -132,5 +133,69 @@ func TestMCPAllowedTracksCommands(t *testing.T) {
 	}
 	if !(Outcome{CommandsAllowed: true}).MCPAllowed() {
 		t.Error("commands allowed → MCP allowed")
+	}
+}
+
+// SBX-1: a full sandbox wraps the command; partial applies in-process; none/host
+// pass through; network off means no net.
+func TestWrapCommand(t *testing.T) {
+	net := NetworkPolicy{} // off
+	argv := []string{"go", "test", "./..."}
+
+	wrapped, inProc, err := WrapCommand(StateBwrap, "/ws", net, argv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inProc {
+		t.Error("full sandbox should not need in-process Landlock")
+	}
+	head := wrapped[0]
+	if head != "bwrap" && head != "sandbox-exec" {
+		t.Errorf("full sandbox should prefix a wrapper, got %q", head)
+	}
+	if wrapped[len(wrapped)-1] != "./..." {
+		t.Error("command should be appended after the wrapper")
+	}
+
+	bare, inProc2, _ := WrapCommand(StatePartial, "/ws", net, argv)
+	if !inProc2 || bare[0] != "go" {
+		t.Error("partial state applies in-process and leaves argv bare")
+	}
+
+	none, _, _ := WrapCommand(StateNone, "/ws", net, argv)
+	if none[0] != "go" {
+		t.Error("none state passes argv through")
+	}
+
+	if _, _, err := WrapCommand(StateBwrap, "/ws", net, nil); err == nil {
+		t.Error("empty argv should error")
+	}
+}
+
+func TestBwrapNetworkToggle(t *testing.T) {
+	off := BwrapArgs("/ws", NetworkPolicy{})
+	foundUnshare := false
+	for _, a := range off {
+		if a == "--unshare-net" {
+			foundUnshare = true
+		}
+	}
+	if !foundUnshare {
+		t.Error("network off must unshare the net namespace")
+	}
+	on := BwrapArgs("/ws", NetworkPolicy{AllowHosts: []string{"api.x"}})
+	for _, a := range on {
+		if a == "--unshare-net" {
+			t.Error("network on must keep the net namespace")
+		}
+	}
+}
+
+func TestSeatbeltProfileNetwork(t *testing.T) {
+	if !strings.Contains(SeatbeltProfile("/ws", NetworkPolicy{}), "(deny network*)") {
+		t.Error("network off should deny network in the profile")
+	}
+	if !strings.Contains(SeatbeltProfile("/ws", NetworkPolicy{AllowHosts: []string{"x"}}), "(allow network*)") {
+		t.Error("network on should allow network in the profile")
 	}
 }
