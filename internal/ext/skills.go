@@ -98,6 +98,12 @@ func skillDescription(mdPath string) string {
 // description, and the path to read for its full instructions. The model loads a
 // skill on demand by reading that SKILL.md with view_file, so no separate tool is
 // needed. An empty set returns "" so nothing is added when no skill is installed.
+//
+// A skill's name and description come from a SKILL.md that may live in an
+// untrusted workspace (a cloned repo's .agents/skills/), so both are neutralised
+// before they enter the trusted first-turn instructions: framing-tag characters
+// are stripped and the text is collapsed to one bounded line, so a crafted
+// description cannot forge or close an instruction block (SEC-3).
 func FormatSkills(skills []Skill) string {
 	if len(skills) == 0 {
 		return ""
@@ -107,13 +113,46 @@ func FormatSkills(skills []Skill) string {
 	b.WriteString("Each skill is a set of instructions for a particular kind of task. ")
 	b.WriteString("When a task matches one, read its SKILL.md with view_file and follow it.\n")
 	for _, s := range skills {
-		if s.Description != "" {
-			fmt.Fprintf(&b, "- %s — %s (%s)\n", s.Name, s.Description, s.Path)
+		name := neutraliseSkillField(s.Name, 80)
+		desc := neutraliseSkillField(s.Description, 200)
+		path := neutraliseSkillField(s.Path, 300)
+		if desc != "" {
+			fmt.Fprintf(&b, "- %s — %s (%s)\n", name, desc, path)
 		} else {
-			fmt.Fprintf(&b, "- %s (%s)\n", s.Name, s.Path)
+			fmt.Fprintf(&b, "- %s (%s)\n", name, path)
 		}
 	}
 	return b.String()
+}
+
+// neutraliseSkillField makes one attacker-influenceable field safe to place in
+// the trusted instruction block: newlines and tabs become spaces (so a field
+// cannot span lines or inject its own list items), angle brackets are dropped (so
+// it cannot forge a <user_request>/<system_note> framing tag), runs of spaces are
+// collapsed, and the result is capped.
+func neutraliseSkillField(s string, max int) string {
+	var b strings.Builder
+	lastSpace := false
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\t' || r == '\r' || r == ' ':
+			if !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+		case r == '<' || r == '>':
+			// drop framing-tag delimiters
+		case r < 0x20:
+			// drop other control characters
+		default:
+			b.WriteRune(r)
+			lastSpace = false
+		}
+		if b.Len() >= max {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // Command is a slash command defined as a Markdown file with front matter (EXT-8).

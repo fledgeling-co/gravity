@@ -81,6 +81,7 @@ func ReadPluginManifest(root string) (PluginManifest, error) {
 
 // Contribution is what an installed plugin adds to a run (§15.2).
 type Contribution struct {
+	Root        string   // absolute plugin root, used to resolve relative hook commands
 	SkillDirs   []string // absolute skill directories
 	CommandDirs []string // absolute command directories
 	HooksFile   string   // absolute hooks.json path, or "" if none
@@ -95,7 +96,11 @@ func Resolve(root string) (Contribution, error) {
 	if err != nil {
 		return Contribution{}, err
 	}
-	var c Contribution
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return Contribution{}, err
+	}
+	c := Contribution{Root: abs}
 	for _, d := range p.Skills {
 		if abs := existingDir(root, d); abs != "" {
 			c.SkillDirs = append(c.SkillDirs, abs)

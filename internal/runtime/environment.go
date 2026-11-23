@@ -66,10 +66,11 @@ func AssembleEnvironment(cctx context.Context, cwd, mcpCfgPath string, store *pl
 	env.Skills = ext.DiscoverSkills(skillDirs)
 	env.SkillsText = ext.FormatSkills(env.Skills)
 
-	// Hooks: each plugin's hook file, registered into one set.
+	// Hooks: each plugin's hook file, registered into one set. A relative hook
+	// command is resolved against the plugin's own root (not the user's cwd).
 	for _, c := range contribs {
 		if c.HooksFile != "" {
-			_ = ext.LoadHooksInto(env.Hooks, c.HooksFile)
+			_ = ext.LoadHooksInto(env.Hooks, c.HooksFile, c.Root)
 		}
 	}
 	return env
