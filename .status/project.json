@@ -5,9 +5,9 @@
     "token": "done",
     "number": "211 of 211",
     "unit": "requirements built",
-    "headline": "All requirements implemented and tested; live runs need the owner's Google access + signing cert.",
-    "run_label": "PRD implementation run",
-    "head_sha": "fad13b1"
+    "headline": "All requirements built and tested; the macOS release is signed, notarized and stapled.",
+    "run_label": "PRD implementation + signing",
+    "head_sha": "HEAD"
   },
   "gates": [
     { "name": "Everything compiles", "command": "go build ./...", "exit_code": 0, "counts": "36/36", "state": "done", "kind": "build" },
@@ -15,19 +15,18 @@
     { "name": "Formatting is clean", "command": "test -z \"$(gofmt -l internal cmd)\"", "exit_code": 0, "counts": "36/36", "state": "done", "kind": "build" },
     { "name": "Unit tests pass", "command": "go test ./...", "exit_code": 0, "counts": "36/36", "state": "done", "kind": "tests" },
     { "name": "Every requirement resolved with evidence", "command": "scripts/prd-gate.sh", "exit_code": 0, "counts": "211/211", "state": "done", "kind": "sign-off" },
-    { "name": "Prompt-injection corpus caught", "command": "go test ./internal/untrusted", "exit_code": 0, "counts": "9/9", "state": "done", "kind": "security" }
+    { "name": "Prompt-injection corpus caught", "command": "go test ./internal/untrusted", "exit_code": 0, "counts": "9/9", "state": "done", "kind": "security" },
+    { "name": "macOS release signed, notarized, stapled", "command": "scripts/release-check.sh", "exit_code": 0, "counts": "1/1", "state": "done", "kind": "security" }
   ],
   "coverage": [
     { "axis": "Requirements built with code + tests", "covered": 211, "denominator": 211 }
   ],
   "not_done": [
-    { "action": "Run the signed, notarized macOS release", "reason": "The pipeline (.goreleaser.yaml + release workflow + SEC-5 check) is built; releasing needs the owner's Apple Developer ID cert as a CI secret.", "what_would_unblock": "A Developer ID cert in the release secrets.", "size": "minutes once the cert exists" },
     { "action": "Run the eval baselines (EVAL-3/4/5)", "reason": "The suites, long-horizon replay and infra-pinning are built; running needs live metered Gemini access.", "what_would_unblock": "The owner's Gemini API/Vertex metered access.", "size": "a day of runs" },
     { "action": "Run Deep Research / media tools (GAPI-3/4)", "reason": "The Interactions-API client and agent plumbing are built; live calls need an api-key account with billing.", "what_would_unblock": "A billed api-key account.", "size": "minutes once billing is on" }
   ],
   "needs_you": [
-    { "ask": "Google metered Gemini access (API key with billing, or Vertex)", "kind": "credential", "waiting_since": "2026-11-23T00:00:00+11:00", "one_line": "Unblocks the eval baselines and the Deep Research / media tools (EVAL-3/4/5, GAPI-3/4)." },
-    { "ask": "Apple Developer ID signing certificate", "kind": "credential", "waiting_since": "2026-11-23T00:00:00+11:00", "one_line": "Unblocks the signed, notarized macOS release (ENG-5, SEC-5)." },
+    { "ask": "Google metered Gemini access (API key with billing, or Vertex)", "kind": "credential", "waiting_since": "2026-11-23T00:00:00+11:00", "one_line": "Unblocks running the eval baselines and the Deep Research / media tools (EVAL-3/4/5, GAPI-3/4)." },
     { "ask": "Name / trademark review for \"Gravity\" (gty)", "kind": "decision", "one_line": "M6 gate before a public release." }
   ],
   "artifacts": [
