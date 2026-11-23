@@ -77,11 +77,50 @@ func ApplyEdits(content string, edits []Edit) (string, error) {
 	return content, nil
 }
 
+// ApplyEditsRepair applies edits climbing EDIT-6's repair ladder per edit. It
+// returns the rung that resolved each edit, in order, so the tool result can say
+// what happened. An edit that matches more than once (ambiguous) or not at all
+// (RepairNone) fails, exactly as the strict path does.
+func ApplyEditsRepair(content string, edits []Edit) (string, []Repair, error) {
+	rungs := make([]Repair, 0, len(edits))
+	for i, e := range edits {
+		if e.Target == "" {
+			return "", rungs, errs.New(errs.ReasonEditTargetNotUnique, "an edit has an empty target",
+				map[string]string{"edit": strconv.Itoa(i)})
+		}
+		if e.AllowMultiple {
+			if strings.Count(content, e.Target) == 0 {
+				return "", rungs, errs.New(errs.ReasonEditTargetNotUnique, "edit target not found",
+					map[string]string{"edit": strconv.Itoa(i), "count": "0"})
+			}
+			content = strings.ReplaceAll(content, e.Target, e.Replacement)
+			rungs = append(rungs, RepairExact)
+			continue
+		}
+		if n := strings.Count(content, e.Target); n > 1 {
+			return "", rungs, errs.New(errs.ReasonEditTargetNotUnique, "edit target matched more than once",
+				map[string]string{"edit": strconv.Itoa(i), "count": strconv.Itoa(n)})
+		}
+		start, end, rung := locate(content, e.Target)
+		if rung == RepairNone {
+			return "", rungs, errs.New(errs.ReasonEditTargetNotUnique, "edit target not found, even after repair",
+				map[string]string{"edit": strconv.Itoa(i), "count": "0"})
+		}
+		content = content[:start] + e.Replacement + content[end:]
+		rungs = append(rungs, rung)
+	}
+	return content, rungs, nil
+}
+
 // Engine applies edits to files under a workspace, with the read/stale/atomic
 // guarantees of §10.
 type Engine struct {
 	ws      *workspace.Workspace
 	tracker *Tracker
+	// AutoRevertOnSyntaxError is EDIT-9: when true, an edit that introduces a
+	// syntax error is rolled back to the pre-edit content and reported, rather
+	// than left for the model to fix. Off by default.
+	AutoRevertOnSyntaxError bool
 }
 
 // NewEngine builds an engine.
@@ -90,6 +129,55 @@ func NewEngine(ws *workspace.Workspace, t *Tracker) *Engine {
 		t = NewTracker()
 	}
 	return &Engine{ws: ws, tracker: t}
+}
+
+// ApplyResult reports how a gated apply resolved (EDIT-6, EDIT-7, EDIT-9).
+type ApplyResult struct {
+	Rungs    []Repair     // the repair rung used per edit, in order
+	Syntax   SyntaxResult // the post-edit syntax-gate finding
+	Reverted bool         // the write was rolled back (EDIT-9)
+}
+
+// ApplyGated applies edits with the repair ladder (EDIT-6) and runs the syntax
+// gate (EDIT-7) on the result, optionally reverting (EDIT-9). It keeps EDIT-1/2/4
+// exactly as Apply does. A newly-introduced syntax error does not fail the call
+// unless AutoRevertOnSyntaxError is set; either way it is reported in the result,
+// so the model sees the error location in the same tool result.
+func (e *Engine) ApplyGated(path string, edits []Edit) (ApplyResult, error) {
+	real, fi, err := e.ws.StatRegular(path)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	if fi.Size() > e.ws.Max() {
+		return ApplyResult{}, errs.New(errs.ReasonFileTooLarge, "file too large to edit whole: "+path,
+			map[string]string{"path": path})
+	}
+	if !e.tracker.WasRead(path) {
+		return ApplyResult{}, errs.New(errs.ReasonEditReadBeforeWrite, "file was not read this session: "+path,
+			map[string]string{"path": path})
+	}
+	cur, err := os.ReadFile(real)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	if !e.tracker.Matches(path, cur) {
+		return ApplyResult{}, errs.New(errs.ReasonEditStaleRead, "file changed since it was read: "+path,
+			map[string]string{"path": path})
+	}
+	next, rungs, err := ApplyEditsRepair(string(cur), edits)
+	if err != nil {
+		return ApplyResult{Rungs: rungs}, err
+	}
+	syn := CheckSyntax(path, cur, []byte(next))
+	if syn.NewlyBroken && e.AutoRevertOnSyntaxError {
+		// leave the file as it was; report the break and the revert
+		return ApplyResult{Rungs: rungs, Syntax: syn, Reverted: true}, nil
+	}
+	if err := atomicWrite(real, []byte(next)); err != nil {
+		return ApplyResult{Rungs: rungs, Syntax: syn}, err
+	}
+	e.tracker.Record(path, []byte(next))
+	return ApplyResult{Rungs: rungs, Syntax: syn}, nil
 }
 
 // Read reads a file and records it so later edits are allowed (EDIT-1). It

@@ -54,11 +54,11 @@ EDIT-10	done	internal/edit History.Record/NoteWrite snapshots each applied edit 
 EDIT-2	done	internal/edit stale-read via content hash → EDIT_STALE_READ; TestStaleRead
 EDIT-3	done	internal/edit ApplyEdits exact unique match, AllowMultiple opt-in → EDIT_TARGET_NOT_UNIQUE with count; TestApplyEdits
 EDIT-4	done	internal/edit atomicWrite temp+fsync+rename, mode preserved; TestApplyAtomic
-EDIT-5	todo	
-EDIT-6	todo	
-EDIT-7	todo	
-EDIT-8	todo	
-EDIT-9	todo	
+EDIT-5	done	internal/edit/dialect.go ApplyLineEdits (replace_file_content: StartLine/EndLine/TargetContent); Dialect one-per-session; TestApplyLineEdits*
+EDIT-6	done	internal/edit/repair.go locate ladder exact→normalized→anchored, ApplyEditsRepair returns rung per edit; TestRepair*
+EDIT-7	done	internal/edit/syntax.go CheckSyntax: go/parser + json checkers, newly-broken only with line:col; registry extensible; TestSyntaxGate*
+EDIT-8	done	internal/edit/lsp.go LSPServer.Diagnose: JSON-RPC over stdio (initialize/didOpen/publishDiagnostics/shutdown), capped at DefaultDiagnosticsCap, missing-server errors not hangs; TestLSPDiagnose with a fake server
+EDIT-9	done	internal/edit Engine.AutoRevertOnSyntaxError (off by default) reverts a syntax-breaking edit; TestAutoRevertOnSyntaxError
 ENG-1	done	Go gofmt+go vet clean (fmt gate + CI), errors map to internal/errs reasons at the boundary; docs/CONTRIBUTING.md
 ENG-2	done	design docs in docs/design/ + ADR dir docs/design/decisions/; docs/design/tui design of record
 ENG-3	done	table-driven unit tests, go test -race clean, no live API (eval-only); CONTRIBUTING.md; the whole internal/* test suite
