@@ -98,6 +98,16 @@ func (e *Executor) viewFile(args map[string]any) ToolResult {
 		return ToolResult{Output: fmt.Sprintf("%s (%d lines, %s)\n--- head ---\n%s\n--- tail ---\n%s",
 			v.Path, v.Lines, v.Note, v.Head, v.Tail)}
 	}
+	// Record the read in the edit engine's tracker so a later edit of this file is
+	// allowed (EDIT-1) and a change on disk since is caught (EDIT-2). Only a whole
+	// text file is recorded; a truncated or binary one cannot be edited anyway.
+	if e.Edit != nil {
+		if real, rerr := e.WS.Resolve(path); rerr == nil {
+			if data, derr := os.ReadFile(real); derr == nil {
+				e.Edit.NoteRead(path, data)
+			}
+		}
+	}
 	return ToolResult{Output: v.Content}
 }
 

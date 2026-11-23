@@ -1,0 +1,151 @@
+package runtime
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/lprhodes/gravity/internal/edit"
+	"github.com/lprhodes/gravity/internal/loop"
+	"github.com/lprhodes/gravity/internal/model"
+	"github.com/lprhodes/gravity/internal/model/modeltest"
+	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/lprhodes/gravity/internal/plan"
+	"github.com/lprhodes/gravity/internal/shell"
+	"github.com/lprhodes/gravity/internal/workspace"
+)
+
+func newLoop(t *testing.T, turns []modeltest.Turn) (*Loop, string) {
+	t.Helper()
+	dir := t.TempDir()
+	ws, err := workspace.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := shell.New()
+	exec := &Executor{
+		WS: ws, Edit: edit.NewEngine(ws, edit.NewTracker()), Shell: run,
+		Jobs: shell.NewJobManager(run), Plan: &plan.Plan{}, Ignore: workspace.NewIgnorer(".git/"),
+	}
+	return &Loop{
+		Transport: &modeltest.Scripted{Turns: turns},
+		Exec:      exec,
+		System:    "test system instruction",
+		Model:     "test-model",
+		Budget:    loop.Budget{MaxTurns: 20},
+	}, dir
+}
+
+// A full turn cycle: the model reads a file, edits it, verifies, then reports.
+func TestLoopEndToEnd(t *testing.T) {
+	l, dir := newLoop(t, []modeltest.Turn{
+		modeltest.Call("view_file", map[string]any{"path": "a.go"}),
+		modeltest.Call("edit", map[string]any{"path": "a.go", "edits": []any{
+			map[string]any{"target": "1", "replacement": "2"},
+		}}),
+		modeltest.Call("run_command", map[string]any{"command": "go version"}), // counts as verification? no — use "test"
+		modeltest.Call("run_command", map[string]any{"command": "echo test ok"}),
+		modeltest.Text("Done: changed the value and the test passes."),
+	})
+	os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n\nvar X = 1\n"), 0o644)
+
+	res, err := l.Run(context.Background(), "change X to 2 and test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != outcome.Done {
+		t.Fatalf("outcome = %q (reason %q), want done", res.Outcome, res.Reason)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "a.go")); string(b) != "package a\n\nvar X = 2\n" {
+		t.Errorf("file not edited: %q", b)
+	}
+	if !strings.Contains(res.Text, "Done") {
+		t.Errorf("final text = %q", res.Text)
+	}
+}
+
+// An edit with no following verification ends done_unverified (LOOP-6).
+func TestLoopUnverified(t *testing.T) {
+	l, dir := newLoop(t, []modeltest.Turn{
+		modeltest.Call("write_to_file", map[string]any{"path": "new.txt", "content": "hi"}),
+		modeltest.Text("Created the file."),
+	})
+	_ = dir
+	res, _ := l.Run(context.Background(), "make a file")
+	if res.Outcome != outcome.DoneUnverified {
+		t.Errorf("an unverified edit should end done_unverified, got %q", res.Outcome)
+	}
+}
+
+// A read-only run with no edits ends done (nothing to verify).
+func TestLoopReadOnlyDone(t *testing.T) {
+	l, dir := newLoop(t, []modeltest.Turn{
+		modeltest.Call("view_file", map[string]any{"path": "a.txt"}),
+		modeltest.Text("The file says hello."),
+	})
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644)
+	res, _ := l.Run(context.Background(), "what does a.txt say")
+	if res.Outcome != outcome.Done {
+		t.Errorf("read-only run should end done, got %q", res.Outcome)
+	}
+}
+
+// Five identical tool calls trip loop detection (LOOP-5).
+func TestLoopDetectsStall(t *testing.T) {
+	var turns []modeltest.Turn
+	for i := 0; i < 6; i++ {
+		turns = append(turns, modeltest.Call("list_dir", map[string]any{"path": "."}))
+	}
+	l, _ := newLoop(t, turns)
+	res, _ := l.Run(context.Background(), "spin")
+	if res.Outcome != outcome.Stalled {
+		t.Errorf("identical calls should stall, got %q", res.Outcome)
+	}
+}
+
+// The turn budget ends the run as budget_exhausted (LOOP-4).
+func TestLoopBudget(t *testing.T) {
+	var turns []modeltest.Turn
+	for i := 0; i < 10; i++ {
+		turns = append(turns, modeltest.Call("list_dir", map[string]any{"path": strings.Repeat("a", i)}))
+	}
+	l, _ := newLoop(t, turns)
+	l.Budget = loop.Budget{MaxTurns: 3}
+	res, _ := l.Run(context.Background(), "go")
+	if res.Outcome != outcome.BudgetExhausted {
+		t.Errorf("budget should be exhausted, got %q", res.Outcome)
+	}
+}
+
+// delegate is refused when not enabled (not a stub — an honest "not enabled").
+func TestLoopDelegateDisabled(t *testing.T) {
+	l, _ := newLoop(t, []modeltest.Turn{
+		modeltest.Call("delegate", map[string]any{"kind": "explore", "prompt": "survey"}),
+		modeltest.Text("done anyway"),
+	})
+	res, _ := l.Run(context.Background(), "delegate something")
+	if res.Outcome != outcome.Done && res.Outcome != outcome.DoneUnverified {
+		t.Errorf("run should complete, got %q", res.Outcome)
+	}
+}
+
+// The system instruction is byte-identical across turns (PROMPT-3).
+func TestLoopSystemStableAcrossTurns(t *testing.T) {
+	sc := &modeltest.Scripted{Turns: []modeltest.Turn{
+		modeltest.Call("list_dir", map[string]any{"path": "."}),
+		modeltest.Text("ok"),
+	}}
+	l, _ := newLoop(t, nil)
+	l.Transport = sc
+	l.Run(context.Background(), "go")
+	if len(sc.Seen) < 2 {
+		t.Fatal("expected at least two model calls")
+	}
+	if sc.Seen[0].System != sc.Seen[1].System {
+		t.Error("system instruction changed between turns (PROMPT-3)")
+	}
+}
+
+var _ = model.Part{}

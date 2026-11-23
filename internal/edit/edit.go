@@ -293,3 +293,11 @@ func (e *Engine) Write(path string, content []byte) error {
 	e.tracker.Record(path, content)
 	return nil
 }
+
+// NoteRead records that path was read this session with the given content, so a
+// later edit of it is allowed (EDIT-1) and a stale read is detected (EDIT-2).
+// view_file uses this to share the edit engine's read-tracking: a file the model
+// viewed is editable, and one changed on disk since is caught.
+func (e *Engine) NoteRead(path string, content []byte) {
+	e.tracker.Record(path, content)
+}

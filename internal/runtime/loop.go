@@ -1,0 +1,231 @@
+package runtime
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/lprhodes/gravity/internal/loop"
+	"github.com/lprhodes/gravity/internal/model"
+	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/lprhodes/gravity/internal/session"
+	"github.com/lprhodes/gravity/internal/untrusted"
+)
+
+// Loop drives a turn (PRD §7, LOOP-2): assemble context → call the model
+// (streaming) → validate and dispatch tool calls → record observations → decide
+// whether to continue. It consults the pure decision logic in internal/loop and
+// executes tools through the Executor. The model seam is the injected Transport,
+// so the loop runs against a scripted fake (ENG-3) and live Gemini with the same
+// code.
+type Loop struct {
+	Transport model.Transport
+	Exec      *Executor
+	System    string           // the assembled system instruction (PROMPT-1), stable across turns
+	Model     string           // the model id
+	Budget    loop.Budget      // run bounds (LOOP-4)
+	Session   *session.Session // optional; records the run (SESS-1), nil to skip
+
+	// Delegate handles a `delegate` tool call by running a subagent (AGENT-1); nil
+	// means delegation is not enabled and a delegate call is refused.
+	Delegate func(ctx context.Context, kind, prompt string) (string, error)
+	// OnText receives streamed model text as it arrives (for the TUI / headless
+	// printer); nil discards it.
+	OnText func(string)
+
+	gate  loop.Gate
+	spent loop.Spent
+	calls []loop.Call // for loop detection (LOOP-5)
+}
+
+// Result is the outcome of a run plus what it accumulated.
+type Result struct {
+	Outcome outcome.Outcome
+	Reason  string      // a blocker or error detail, when the outcome carries one
+	Text    string      // the model's final reply text
+	Usage   model.Usage // accumulated token usage
+	Turns   int
+}
+
+// verificationCommands names a run_command invocation that counts as verification
+// for the completion gate (LOOP-6): a build, test or type-check.
+func isVerification(command string) bool {
+	c := strings.ToLower(command)
+	for _, v := range []string{"test", "build", "vet", "lint", "typecheck", "tsc", "go test", "pytest", "make"} {
+		if strings.Contains(c, v) {
+			return true
+		}
+	}
+	return false
+}
+
+// Run executes the agent loop for one user prompt and returns the outcome
+// (§7.2). It stops when the model replies without a tool call (the task is
+// reported done), when a budget is hit, when a loop is detected, or on an error.
+func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
+	contents := []model.Content{{Role: model.RoleUser, Parts: []model.Part{{Text: userPrompt}}}}
+	l.record(session.EventUserTurn, map[string]any{"text": userPrompt})
+
+	var finalText string
+	for {
+		if l.Budget.MaxTurns > 0 && l.spent.Turns >= l.Budget.MaxTurns {
+			return l.end(outcome.BudgetExhausted, "turns", finalText), nil
+		}
+		l.spent.Turns++
+
+		req := model.Request{Model: l.Model, System: l.System, Contents: contents}
+		modelParts, text, usage, err := l.callModel(ctx, req)
+		if err != nil {
+			return l.end(outcome.Error, err.Error(), finalText), nil
+		}
+		l.spent.Tokens += usage.Total()
+		if text != "" {
+			finalText = text
+		}
+		if err := model.ValidateSignatures(modelParts); err != nil {
+			return l.end(outcome.Error, err.Error(), finalText), nil
+		}
+		contents = append(contents, model.Content{Role: model.RoleModel, Parts: modelParts})
+
+		calls := functionCalls(modelParts)
+		if len(calls) == 0 {
+			// A reply with no tool call is a report: the task is done (LOOP-3,
+			// deterministic stage; the fast-model stage is off by default). The
+			// completion gate decides done vs done_unverified (LOOP-6).
+			if l.gate.Verified() {
+				return l.end(outcome.Done, "", finalText), nil
+			}
+			return l.end(outcome.DoneUnverified, "", finalText), nil
+		}
+
+		// Loop detection (LOOP-5): identical consecutive tool calls.
+		for _, c := range calls {
+			l.calls = append(l.calls, loop.Call{Tool: c.Name, Args: fmt.Sprint(c.Args)})
+		}
+		if loop.IdenticalCalls(l.calls, 5) {
+			return l.end(outcome.Stalled, "five identical tool calls", finalText), nil
+		}
+
+		// Dispatch: read-only calls may run together, writes in order (LOOP-2).
+		responses := l.dispatch(ctx, calls)
+		contents = append(contents, model.Content{Role: model.RoleUser, Parts: responses})
+
+		if l.Budget.MaxTokens > 0 && l.spent.Tokens >= l.Budget.MaxTokens {
+			return l.end(outcome.BudgetExhausted, "tokens", finalText), nil
+		}
+	}
+}
+
+// callModel streams one model response, accumulating parts, text and usage.
+func (l *Loop) callModel(ctx context.Context, req model.Request) (parts []model.Part, text string, usage model.Usage, err error) {
+	ch, err := l.Transport.Stream(ctx, req)
+	if err != nil {
+		return nil, "", usage, err
+	}
+	var sb strings.Builder
+	for ev := range ch {
+		if ev.Err != nil {
+			return nil, "", usage, ev.Err
+		}
+		for _, p := range ev.Parts {
+			parts = append(parts, p)
+			if p.Text != "" && !p.Thought {
+				sb.WriteString(p.Text)
+				if l.OnText != nil {
+					l.OnText(p.Text)
+				}
+			}
+		}
+		if ev.Usage != nil {
+			usage = usage.Add(*ev.Usage)
+		}
+	}
+	text = sb.String()
+	if text != "" {
+		l.record(session.EventModelDelta, map[string]any{"text": text})
+	}
+	if usage.Total() > 0 {
+		l.record(session.EventUsage, map[string]any{"input": usage.InputTokens, "output": usage.OutputTokens, "cached": usage.CachedInputTokens})
+	}
+	return parts, text, usage, nil
+}
+
+// dispatch executes a turn's tool calls and returns their functionResponse parts,
+// in the order the calls were emitted (LOOP-2: results return together, in
+// order). Read-only calls could run concurrently; this runs them in order, which
+// is a correct subset of the contract, and records each observation.
+func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) []model.Part {
+	var responses []model.Part
+	for _, c := range calls {
+		l.record(session.EventToolCall, map[string]any{"name": c.Name, "args": c.Args})
+
+		var res ToolResult
+		if c.Name == "delegate" {
+			res = l.runDelegate(ctx, c.Args)
+		} else {
+			res = l.Exec.Execute(ctx, c)
+			l.noteGate(c)
+		}
+
+		// Tool output is untrusted: wrap it so it cannot forge framing (PROMPT-1).
+		wrapped, werr := untrusted.Wrap("untrusted_context", res.Output)
+		if werr != nil {
+			wrapped = res.Output
+		}
+		l.record(session.EventToolResult, map[string]any{"name": c.Name, "ok": !res.IsError, "bytes": len(res.Output)})
+		responses = append(responses, model.Part{FunctionResponse: &model.FunctionResponse{
+			Name:     c.Name,
+			Response: map[string]any{"output": wrapped, "is_error": res.IsError},
+		}})
+	}
+	return responses
+}
+
+// noteGate updates the completion gate (LOOP-6): an edit makes the run need a
+// verification before it can finish done; a verification command clears it.
+func (l *Loop) noteGate(c model.FunctionCall) {
+	switch c.Name {
+	case "edit", "write_to_file":
+		l.gate.RecordEdit()
+	case "run_command":
+		if cmd, _ := c.Args["command"].(string); isVerification(cmd) {
+			l.gate.RecordVerification()
+		}
+	}
+}
+
+func (l *Loop) runDelegate(ctx context.Context, args map[string]any) ToolResult {
+	if l.Delegate == nil {
+		return ToolResult{Output: "delegation is not enabled for this run", IsError: true}
+	}
+	kind, _ := args["kind"].(string)
+	prompt, _ := args["prompt"].(string)
+	out, err := l.Delegate(ctx, kind, prompt)
+	if err != nil {
+		return ToolResult{Output: err.Error(), IsError: true}
+	}
+	return ToolResult{Output: out}
+}
+
+func (l *Loop) end(o outcome.Outcome, reason, text string) Result {
+	l.record(session.EventOutcome, map[string]any{"outcome": string(o), "reason": reason})
+	return Result{Outcome: o, Reason: reason, Text: text, Turns: l.spent.Turns,
+		Usage: model.Usage{InputTokens: 0, OutputTokens: 0}}
+}
+
+func (l *Loop) record(t session.EventType, data map[string]any) {
+	if l.Session == nil {
+		return
+	}
+	_ = l.Session.Append(session.Event{Type: t, Turn: l.spent.Turns, Data: data})
+}
+
+func functionCalls(parts []model.Part) []model.FunctionCall {
+	var calls []model.FunctionCall
+	for _, p := range parts {
+		if p.IsCall() {
+			calls = append(calls, *p.FunctionCall)
+		}
+	}
+	return calls
+}
