@@ -50,6 +50,10 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 		return true, cmdPolicyCheck(inv, w)
 	case "sessions":
 		return true, cmdSessions(inv, w)
+	case "auth":
+		return true, cmdAuth(inv, w)
+	case "usage":
+		return true, cmdUsage(inv, w)
 	default:
 		// a known group whose live path is not wired into this binary slice
 		fmt.Fprintf(os.Stderr, "gty %s: not available in this build yet\n", inv.Group)

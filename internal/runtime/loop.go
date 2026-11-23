@@ -48,6 +48,12 @@ type Loop struct {
 	// Approve is asked before a call that needs approval (interactive). nil means no
 	// one can approve (headless): such a call ends the run as needs_approval.
 	Approve func(call model.FunctionCall) bool
+	// Failover handles a model-call error (AUTH-11/13). It returns a replacement
+	// transport to retry with (advancing to the next account within the SAME
+	// backend) on a retryable refusal such as rate-limit or quota; a non-empty
+	// terminal reason to end the run without swapping backend; or neither to end
+	// as a plain error. nil means no failover: any model error ends the run.
+	Failover func(err error) (next model.Transport, terminalReason string)
 
 	gate  loop.Gate
 	spent loop.Spent
@@ -92,6 +98,18 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 		req := model.Request{Model: l.Model, System: l.System, Contents: contents}
 		modelParts, text, usage, err := l.callModel(ctx, req)
 		if err != nil {
+			if l.Failover != nil {
+				next, terminal := l.Failover(err)
+				if terminal != "" {
+					return l.end(outcome.Error, terminal, finalText), nil
+				}
+				if next != nil {
+					l.Transport = next // advance to the next account and retry this turn
+					l.spent.Turns--
+					l.record(session.EventUsage, map[string]any{"failover": true})
+					continue
+				}
+			}
 			return l.end(outcome.Error, err.Error(), finalText), nil
 		}
 		l.spent.Tokens += usage.Total()

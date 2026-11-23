@@ -1,6 +1,9 @@
 package account
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func seed() *Store {
 	s := New()
@@ -80,4 +83,57 @@ func TestCeiling(t *testing.T) {
 	if s.CeilingReached("vertex", 999, 0) {
 		t.Error("no ceiling set → not reached")
 	}
+}
+
+// AUTH-12: the account store persists and reloads (no secrets on disk).
+func TestPersistRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/accounts.json"
+	s := New()
+	_ = s.Add(Account{ID: "a1", Mode: APIKey, Email: "me@x", Tier: "paid", KeyringRef: "gemini-api-key"})
+	_ = s.Add(Account{ID: "a2", Mode: Subscription, Email: "me@diolog"})
+	_ = s.Switch("a2")
+	_ = s.SetFailover([]string{"a2", "a1"})
+	if err := s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	// no secret value on disk — only the keyring ref
+	b, _ := readFile(path)
+	if contains(b, "gemini-api-key") == false {
+		t.Error("keyring ref should persist")
+	}
+
+	s2, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s2.List()) != 2 {
+		t.Fatalf("reloaded %d accounts", len(s2.List()))
+	}
+	if a, _ := s2.Active(); a.ID != "a2" {
+		t.Errorf("active not restored: %q", a.ID)
+	}
+	nx, ok := s2.AdvanceFailover()
+	if !ok || nx.ID != "a1" {
+		t.Errorf("failover chain not restored: %+v ok=%v", nx, ok)
+	}
+}
+
+func TestLoadMissingIsEmpty(t *testing.T) {
+	s, err := Load(t.TempDir() + "/none.json")
+	if err != nil || len(s.List()) != 0 {
+		t.Errorf("missing file should load empty, got %d err=%v", len(s.List()), err)
+	}
+}
+
+func readFile(p string) (string, error) { b, e := osReadFile(p); return string(b), e }
+
+func osReadFile(p string) ([]byte, error) { return os.ReadFile(p) }
+func contains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
 }

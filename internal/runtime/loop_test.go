@@ -238,3 +238,44 @@ func TestGateReadAlwaysAllowed(t *testing.T) {
 		t.Error("an unset mode must default to ask")
 	}
 }
+
+// AUTH-13: a retryable refusal (rate-limit) advances to the next account's
+// transport and the turn retries, completing on the second account.
+func TestLoopFailoverRetries(t *testing.T) {
+	// first transport always errors with a rate-limit; second succeeds
+	bad := &modeltest.Scripted{Turns: []modeltest.Turn{{Err: errRateLimited()}}}
+	good := &modeltest.Scripted{Turns: []modeltest.Turn{modeltest.Text("done on the second account")}}
+	l, _ := newLoop(t, nil)
+	l.Transport = bad
+	swapped := false
+	l.Failover = func(err error) (model.Transport, string) {
+		if swapped {
+			return nil, "" // only one spare account
+		}
+		swapped = true
+		return good, "" // advance to the next account
+	}
+	res, _ := l.Run(context.Background(), "do it")
+	if res.Outcome != outcome.Done {
+		t.Fatalf("expected done after failover, got %q (%s)", res.Outcome, res.Reason)
+	}
+	if !strings.Contains(res.Text, "second account") {
+		t.Errorf("did not run on the failover account: %q", res.Text)
+	}
+}
+
+// AUTH-11: a terminal refusal ends the run with the named reason and never swaps.
+func TestLoopFailoverTerminal(t *testing.T) {
+	bad := &modeltest.Scripted{Turns: []modeltest.Turn{{Err: errRateLimited()}}}
+	l, _ := newLoop(t, nil)
+	l.Transport = bad
+	l.Failover = func(err error) (model.Transport, string) {
+		return nil, "your sign-in expired; run gty auth login"
+	}
+	res, _ := l.Run(context.Background(), "do it")
+	if res.Outcome != outcome.Error || !strings.Contains(res.Reason, "sign-in expired") {
+		t.Errorf("terminal refusal should end with the reason, got %q / %q", res.Outcome, res.Reason)
+	}
+}
+
+func errRateLimited() error { return context.DeadlineExceeded } // any non-nil error drives the path

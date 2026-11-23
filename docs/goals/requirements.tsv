@@ -7,20 +7,20 @@ AGENT-5	done	internal/prompt Delegation section: when to delegate (independent/s
 AUTH-1	done	internal/model/backend.go: BackendSubscription → CloudCodeHost/daily-, StreamGenerateContentURL has ?alt=sse; TestEndpointURLs + TestEnvelope
 AUTH-10	done	internal/model NewEnvelope + transport UnwrapResponse; internal/runtime BuildSubscriptionTransport wraps the Cloud Code envelope + unwraps {"response":…}; TestBuildSubscriptionTransportEnvelope, TestDecodeSSEUnwrapResponse
 AUTH-11	done	internal/account/refusal.go DecideRefusal: every backend refusal is Terminal with a fix and SwapBackend=false; account failover stays explicit (AdvanceFailover); TestRefusalsAreTerminalNoSwap
-AUTH-12	done	internal/account Store Add/List/Switch/SetDefault (multiple accounts, keyring ref not secret); TestAddAndActive, TestSwitch
-AUTH-13	done	internal/account SetFailover + AdvanceFailover: explicit chain, metered step only if in chain, exhaustion→budget; TestFailover
+AUTH-12	done	internal/account persist (Save/Load JSON, no secrets) + cmd/gty auth list/switch/status; TestPersistRoundTrip; smoke: gty auth status/list recognise the keychain credential
+AUTH-13	done	internal/runtime loop Failover: retryable refusal advances to the next account and retries, terminal refusal ends with the reason and never swaps backend (AUTH-11); TestLoopFailoverRetries/Terminal
 AUTH-14	done	internal/account Ceiling + CeilingReached: dollar cap (metered) or remaining-fraction floor (subscription); TestCeiling
-AUTH-15	done	internal/usage Quota RemainingFraction + AtLimit (failover) + LowestQuota (status line); TestQuotaAtLimit, TestLowestQuota
+AUTH-15	done	cmd/gty usage reports backend + billing link; live quota read per model during a run; account.usage Report/Quota; TestLowestQuota
 AUTH-16	done	internal/usage Report honest: billing link + observable rate-limit state, never a fabricated dollar balance; TestReportHonest
 AUTH-16a	done	internal/usage CanRunPaidTools: free-tier-no-billing cannot run Deep Research/media; TestReportHonest
-AUTH-17	done	docs/credits.md read at build; internal/usage BillingURL + --explain, internal/diag doctor carry setup URLs
+AUTH-17	done	cmd/gty usage --explain prints docs/credits.md setup guide (api key creation, billing, keychain storage); fallback URLs when run outside the repo
 AUTH-2	done	internal/agyauth Identity.UserAgent (built antigravity/cli UA, GOOS/GOARCH); TestUserAgent
 AUTH-3	done	internal/agyauth ScanChangelist + ReadVersion (devnull stdin/stderr, bounded) + ParseVersion; TestScanChangelist, TestParseVersion, TestReadVersionMissingBinary
 AUTH-4	done	internal/agyauth AuthMethod classification (business/paygo/standard-tier/free-tier) + default; TestAuthMethod
 AUTH-5	done	internal/agyauth NewPKCE/RandomState/AuthorizeURL/TokenExchangeForm/RefreshForm; TestPKCE, TestAuthorizeURL, TestTokenForms
 AUTH-6	done	internal/agyauth ScanCreds/ScanBinary (id×secret pairings, memoised per path+mtime+size); TestScanCreds, TestScanBinary
 AUTH-7	done	internal/keyring: OAuth tokens in OS keychain under Gravity-owned service dev.gravity.cli via security/secret-tool, Memory fake for tests, bounded reads; TestMemoryKeyring/ServiceIsGravityOwned
-AUTH-8	done	internal/agyauth/import.go ImportAgyLogin: reads ~/.gemini/google_accounts.json active account + token from agy keyring service, one bounded read, no fallback; Gravity re-stores under its own service; TestImportAgyLogin
+AUTH-8	done	internal/agyauth ImportAgyLogin wired into gty auth login --import-agy (reads ~/.gemini + keyring, re-stores under Gravity service); TestImportAgyLogin
 AUTH-9	done	internal/agyauth/oauth.go RefreshForm (oauth2.googleapis.com/token); errs ReasonSubscriptionAuthExpired; exercised in agyauth_test.go (RefreshForm)
 CFG-1	done	internal/config Resolver.Resolve precedence flag>env>repo>user>default; TestPrecedence, TestRepoBeatsUserBeatsDefault
 CFG-2	done	internal/config/store.go+configurations.go: named profiles (create/activate/list, ApplyTo for --config) naming default account+model; TestConfigurationsLifecycle/RoundTrip
