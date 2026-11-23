@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/tools"
@@ -67,13 +68,34 @@ func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string, ext
 	}, nil
 }
 
+// SubscriptionConfig carries the per-conversation identity and the bootstrap
+// facts the agy envelope needs (AUTH-10). The three ids are stable for one
+// conversation, so Google keeps one session and the server-side prompt cache is
+// reached across turns. Project and ModelEnum come from the loadCodeAssist /
+// fetchAvailableModels bootstrap; Tools is the pre-shaped tool block. EpochMs
+// defaults to the wall clock when nil.
+type SubscriptionConfig struct {
+	Host         string
+	UserAgent    string
+	Token        func() (string, error)
+	SessionID    string
+	CascadeID    string
+	TrajectoryID string
+	Project      string
+	ModelEnum    string
+	Tools        any
+	EpochMs      func() int64
+}
+
 // BuildSubscriptionTransport builds the transport for the subscription (Cloud
-// Code) backend presenting as agy (AUTH-1): the request is wrapped in the Cloud
-// Code envelope (AUTH-10), the reply is unwrapped from {"response": …}, and the
-// bearer token and agy User-Agent are set per request. token and userAgent come
-// from the account/keyring and the agy identity (AUTH-2, AUTH-7); the exact
-// envelope wrapper is confirmed against a live capture in M1 (§24 q9).
-func BuildSubscriptionTransport(client *http.Client, host, userAgent string, token func() (string, error), sessionIDs func() (session, cascade, trajectory, request string)) *model.HTTPTransport {
+// Code) backend presenting as agy (AUTH-1): the request is wrapped in the agy
+// envelope (AUTH-10, shape measured 2026-11-22), the reply is unwrapped from
+// {"response": …}, and the bearer token and agy User-Agent are the only identity
+// headers set (nothing else, so the caller looks exactly like agy — AUTH-2). The
+// per-call transcript counters (content count, prior model calls) are derived
+// from the request so requestId and the labels number the way agy's do.
+func BuildSubscriptionTransport(client *http.Client, cfg SubscriptionConfig) *model.HTTPTransport {
+	host := cfg.Host
 	if host == "" {
 		host = model.CloudCodeHost
 	}
@@ -83,17 +105,42 @@ func BuildSubscriptionTransport(client *http.Client, host, userAgent string, tok
 		UnwrapResponse: true,
 		Build: func(r model.Request) ([]byte, error) {
 			r = r.WithDefaults()
-			sid, cid, tid, rid := sessionIDs()
-			env := model.NewEnvelope(sid, cid, tid, rid, r, 0)
+			epoch := time.Now().UnixMilli()
+			if cfg.EpochMs != nil {
+				epoch = cfg.EpochMs()
+			}
+			env := model.NewEnvelope(r, model.EnvelopeParams{
+				Project:         cfg.Project,
+				SessionID:       cfg.SessionID,
+				CascadeID:       cfg.CascadeID,
+				TrajectoryID:    cfg.TrajectoryID,
+				EpochMs:         epoch,
+				ContentCount:    len(r.Contents),
+				PriorModelCalls: priorModelCalls(r.Contents),
+				ModelEnum:       cfg.ModelEnum,
+				Tools:           cfg.Tools,
+			})
 			return json.Marshal(env)
 		},
 		SetHeaders: func(h http.Header) {
-			h.Set("User-Agent", userAgent)
-			if token != nil {
-				if tok, err := token(); err == nil && tok != "" {
+			h.Set("User-Agent", cfg.UserAgent)
+			if cfg.Token != nil {
+				if tok, err := cfg.Token(); err == nil && tok != "" {
 					h.Set("Authorization", "Bearer "+tok)
 				}
 			}
 		},
 	}
+}
+
+// priorModelCalls counts the model turns already in the transcript, which agy
+// uses to number labels.request_id (0, 1, 2 across successive calls).
+func priorModelCalls(contents []model.Content) int {
+	n := 0
+	for _, c := range contents {
+		if c.Role == model.RoleModel {
+			n++
+		}
+	}
+	return n
 }

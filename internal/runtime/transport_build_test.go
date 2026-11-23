@@ -62,15 +62,17 @@ func TestBuildSubscriptionTransportEnvelope(t *testing.T) {
 		w.Write([]byte("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]}}]}}\n\n"))
 	}))
 	defer srv.Close()
-	tr := BuildSubscriptionTransport(srv.Client(), srv.URL, "antigravity/cli/1",
-		func() (string, error) { return "tok", nil },
-		func() (string, string, string, string) { return "s", "c", "t", "r" })
+	tr := BuildSubscriptionTransport(srv.Client(), SubscriptionConfig{
+		Host: srv.URL, UserAgent: "antigravity/cli/1",
+		Token:     func() (string, error) { return "tok", nil },
+		SessionID: "s", CascadeID: "c", TrajectoryID: "t", Project: "p",
+	})
 	tr.URL = srv.URL
 	ch, _ := tr.Stream(context.Background(), model.Request{Model: "m", Contents: []model.Content{{Role: model.RoleUser, Parts: []model.Part{{Text: "x"}}}}})
 	for range ch {
 	}
-	if !strings.Contains(gotBody, "sessionId") {
-		t.Errorf("subscription body should carry the envelope: %s", gotBody)
+	if !strings.Contains(gotBody, "sessionId") || !strings.Contains(gotBody, `"requestType":"agent"`) {
+		t.Errorf("subscription body should carry the agy envelope: %s", gotBody)
 	}
 	if gotUA != "antigravity/cli/1" || gotAuth != "Bearer tok" {
 		t.Errorf("headers UA=%q auth=%q", gotUA, gotAuth)
@@ -97,9 +99,11 @@ func TestSubscriptionWireHeadersMatchAgy(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tr := BuildSubscriptionTransport(srv.Client(), srv.URL, wantUA,
-		func() (string, error) { return "tok", nil },
-		func() (string, string, string, string) { return "s", "c", "t", "r" })
+	tr := BuildSubscriptionTransport(srv.Client(), SubscriptionConfig{
+		Host: srv.URL, UserAgent: wantUA,
+		Token:     func() (string, error) { return "tok", nil },
+		SessionID: "s", CascadeID: "c", TrajectoryID: "t",
+	})
 	tr.URL = srv.URL
 	ch, err := tr.Stream(context.Background(), model.Request{Model: "m",
 		Contents: []model.Content{{Role: model.RoleUser, Parts: []model.Part{{Text: "x"}}}}})

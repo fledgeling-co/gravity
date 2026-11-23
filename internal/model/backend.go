@@ -1,6 +1,11 @@
 package model
 
-import "time"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
 
 // Backends and the Cloud Code Assist envelope (PRD §8.1, §8.4). Backends differ
 // only in auth, endpoint and envelope; the canonical history (content/part) and
@@ -40,42 +45,157 @@ func LoadCodeAssistURL(host string) string { return host + "/v1internal:loadCode
 // FetchAvailableModelsURL is the gated model-list endpoint (P7, AUTH-15).
 func FetchAvailableModelsURL(host string) string { return host + "/v1internal:fetchAvailableModels" }
 
-// ModelInfo is the envelope's model block (AUTH-10, P7).
+// ModelInfo is the model block fetchAvailableModels returns, reduced to the two
+// fields a model call reads (P7).
 type ModelInfo struct {
 	ModelEnum       string `json:"modelEnum"`
 	MaxOutputTokens int    `json:"maxOutputTokens"`
 }
 
-// Envelope wraps a generateContent body for the Cloud Code Assist path (AUTH-10,
-// P7). The api-key and Vertex backends send the body without this envelope.
-type Envelope struct {
-	SessionID    string            `json:"sessionId"`
-	CascadeID    string            `json:"cascadeId"`
-	TrajectoryID string            `json:"trajectoryId"`
-	ModelInfo    ModelInfo         `json:"modelInfo"`
-	EpochMs      int64             `json:"epochMs"`
-	Labels       map[string]string `json:"labels"`
-	Contents     []Content         `json:"contents"`
-	System       string            `json:"systemInstruction,omitempty"`
+// The Cloud Code streamGenerateContent envelope (AUTH-10, §8.4). The shape below
+// is agy's own, measured against agy 1.5.14 on 2026-11-22 by pointing it at a
+// local forwarder and reading six models over two user turns
+// [~/Dev/perch AntigravityRequestEnvelope.swift]. It is the capture the PRD
+// deferred (§24 q9). The api-key and Vertex backends send the bare body without
+// this envelope.
+//
+// Top level: project, requestId, request, model, userAgent "antigravity",
+// requestType "agent". The inner request carries contents, systemInstruction
+// (role "user"), tools, labels, generationConfig and sessionId.
+
+// ThinkingConfig is generationConfig.thinkingConfig as agy sends it: includeThoughts
+// true, and thinkingLevel from the model id's suffix — "LOW"/"MEDIUM"/"HIGH" as a
+// string, or the integer 100 for xhigh (P7, measured 2026-11-22).
+type ThinkingConfig struct {
+	IncludeThoughts bool `json:"includeThoughts"`
+	ThinkingLevel   any  `json:"thinkingLevel,omitempty"`
 }
 
-// NewEnvelope builds an envelope for a request on the subscription path (AUTH-10).
-// Labels carry used_non_gemini_model, model_enum and request_id, as agy's do.
-func NewEnvelope(sessionID, cascadeID, trajectoryID, requestID string, r Request, epochMs int64) Envelope {
-	return Envelope{
-		SessionID:    sessionID,
-		CascadeID:    cascadeID,
-		TrajectoryID: trajectoryID,
-		ModelInfo:    ModelInfo{ModelEnum: r.Model, MaxOutputTokens: r.Config.MaxOutputTokens},
-		EpochMs:      epochMs,
-		Labels: map[string]string{
-			"used_non_gemini_model": "false",
-			"model_enum":            r.Model,
-			"request_id":            requestID,
-		},
-		Contents: r.Contents,
-		System:   r.System,
+// EnvelopeGenerationConfig is the request's generationConfig. It carries no
+// temperature/top_p/top_k (MODEL-4).
+type EnvelopeGenerationConfig struct {
+	MaxOutputTokens int             `json:"maxOutputTokens,omitempty"`
+	ThinkingConfig  *ThinkingConfig `json:"thinkingConfig,omitempty"`
+}
+
+// SystemInstruction is request.systemInstruction; agy sends role "user".
+type SystemInstruction struct {
+	Role  string `json:"role"`
+	Parts []Part `json:"parts"`
+}
+
+// EnvelopeRequest is the inner request agy wraps (measured 2026-11-22). Tools is
+// the pre-shaped tool block the caller supplies (left as an opaque value so this
+// package does not depend on the tools package); nil omits it.
+type EnvelopeRequest struct {
+	Contents          []Content                `json:"contents"`
+	SystemInstruction *SystemInstruction       `json:"systemInstruction,omitempty"`
+	Tools             any                      `json:"tools,omitempty"`
+	Labels            map[string]string        `json:"labels"`
+	GenerationConfig  EnvelopeGenerationConfig `json:"generationConfig"`
+	SessionID         string                   `json:"sessionId"`
+}
+
+// Envelope is the top-level Cloud Code streamGenerateContent body (AUTH-10, P7).
+type Envelope struct {
+	Project     string          `json:"project,omitempty"`
+	RequestID   string          `json:"requestId"`
+	Request     EnvelopeRequest `json:"request"`
+	Model       string          `json:"model"`
+	UserAgent   string          `json:"userAgent"`
+	RequestType string          `json:"requestType"`
+}
+
+// EnvelopeParams are the per-call inputs NewEnvelope needs beyond the Request:
+// the conversation ids (one set per conversation, so Google keeps one session for
+// the server-side prompt cache), the bootstrap project and model enum, the
+// transcript counters agy encodes into requestId and labels, and the pre-shaped
+// tool block.
+type EnvelopeParams struct {
+	Project         string // from loadCodeAssist; "" omits it (noProject)
+	SessionID       string // signed 64-bit decimal, one per conversation
+	CascadeID       string // uuid, one per conversation
+	TrajectoryID    string // uuid, one per conversation
+	EpochMs         int64
+	ContentCount    int    // len(contents): feeds requestId and last_step_index
+	PriorModelCalls int    // model calls already in the transcript: feeds labels.request_id
+	ModelEnum       string // from fetchAvailableModels; "" omits the model_enum label
+	Tools           any    // pre-shaped tool block; nil omits it
+}
+
+// NewEnvelope builds the agy-shaped envelope for a request on the subscription
+// path (AUTH-10), matching the fields and formats measured from agy 1.5.14
+// (2026-11-22). The labels mark whether a non-Gemini or Claude model was used, as
+// agy's own labels do, so a Gemini call through this path is labelled the way agy
+// labels it.
+func NewEnvelope(r Request, p EnvelopeParams) Envelope {
+	r = r.WithDefaults()
+	lower := strings.ToLower(r.Model)
+	claude := strings.HasPrefix(lower, "claude")
+	labels := map[string]string{
+		"cascade_id":               p.CascadeID,
+		"root_cascade_id":          p.CascadeID,
+		"trajectory_id":            p.TrajectoryID,
+		"last_step_index":          strconv.Itoa(max(0, p.ContentCount-1)),
+		"request_id":               fmt.Sprintf("%s-%d", p.TrajectoryID, max(0, p.PriorModelCalls)),
+		"used_claude":              boolString(claude),
+		"used_claude_conservative": boolString(claude),
+		"used_non_gemini_model":    boolString(!strings.HasPrefix(lower, "gemini")),
 	}
+	if p.ModelEnum != "" {
+		labels["model_enum"] = p.ModelEnum
+	}
+	var sys *SystemInstruction
+	if strings.TrimSpace(r.System) != "" {
+		sys = &SystemInstruction{Role: "user", Parts: []Part{{Text: r.System}}}
+	}
+	var think *ThinkingConfig
+	if lvl := thinkingLevelValue(r.Config.Thinking); lvl != nil {
+		think = &ThinkingConfig{IncludeThoughts: true, ThinkingLevel: lvl}
+	}
+	return Envelope{
+		Project:     p.Project,
+		RequestID:   fmt.Sprintf("agent/%s/%d/%s/%d", p.CascadeID, p.EpochMs, p.TrajectoryID, max(1, p.ContentCount)),
+		Model:       r.Model,
+		UserAgent:   "antigravity",
+		RequestType: "agent",
+		Request: EnvelopeRequest{
+			Contents:          r.Contents,
+			SystemInstruction: sys,
+			Tools:             p.Tools,
+			Labels:            labels,
+			GenerationConfig: EnvelopeGenerationConfig{
+				MaxOutputTokens: r.Config.MaxOutputTokens,
+				ThinkingConfig:  think,
+			},
+			SessionID: p.SessionID,
+		},
+	}
+}
+
+// thinkingLevelValue encodes the request's thinking level the way agy sends it in
+// thinkingConfig.thinkingLevel: an uppercase string, or the integer 100 for xhigh
+// (P7). An unset level returns nil so the field is omitted.
+func thinkingLevelValue(l ThinkingLevel) any {
+	switch l {
+	case ThinkingLow:
+		return "LOW"
+	case ThinkingMedium:
+		return "MEDIUM"
+	case ThinkingHigh:
+		return "HIGH"
+	case ThinkingXHigh:
+		return 100
+	default:
+		return nil
+	}
+}
+
+func boolString(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
 }
 
 // Output and timeout budgets (MODEL-6).
