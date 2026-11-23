@@ -84,12 +84,54 @@ func run(args []string) int {
 		return code
 	}
 
-	p := tea.NewProgram(tui.New(noSplash), tea.WithAltScreen())
+	p := tea.NewProgram(tui.New(noSplash, tuiOptions()...), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return 1
 	}
 	return 0
+}
+
+// tuiOptions wires the interactive TUI to a live loop when an api-key account is
+// available. Without a key the TUI still runs (first-run screen); a send then
+// reports that auth is needed, rather than failing opaquely.
+func tuiOptions() []tui.Option {
+	cwd, _ := os.Getwd()
+	modelID := defaultModel
+	if m := os.Getenv("GRAVITY_MODEL_DEFAULT"); m != "" {
+		modelID = m
+	}
+	opts := []tui.Option{tui.WithContext(modelID, "ask", cwd)}
+
+	apiKey := os.Getenv("GEMINI_API_KEY")
+	if apiKey == "" {
+		return opts // no runner; the TUI shows the first-run screen
+	}
+	transport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey)
+	if err != nil {
+		return opts
+	}
+	runner := func(ctx context.Context, promptText string) <-chan tui.SessionEvent {
+		ch := make(chan tui.SessionEvent, 16)
+		l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(false), modelID, loop.Budget{MaxTurns: 50})
+		if err != nil {
+			go func() { ch <- tui.EvErr{Err: err}; close(ch) }()
+			return ch
+		}
+		l.OnText = func(s string) { ch <- tui.EvText{Text: s} }
+		l.OnTool = func(name string, ok bool) { ch <- tui.EvTool{Name: name, OK: ok} }
+		go func() {
+			defer close(ch)
+			res, runErr := l.Run(ctx, promptText)
+			if runErr != nil {
+				ch <- tui.EvErr{Err: runErr}
+				return
+			}
+			ch <- tui.EvDone{Outcome: string(res.Outcome), Text: res.Text}
+		}()
+		return ch
+	}
+	return append(opts, tui.WithRunner(runner))
 }
 
 // runHeadless assembles the loop and runs one prompt, returning the CLI-5 exit

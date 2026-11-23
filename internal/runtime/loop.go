@@ -36,6 +36,9 @@ type Loop struct {
 	// OnText receives streamed model text as it arrives (for the TUI / headless
 	// printer); nil discards it.
 	OnText func(string)
+	// OnTool receives each tool call's name and whether it succeeded, for the TUI
+	// receipt line; nil discards it.
+	OnTool func(name string, ok bool)
 
 	gate  loop.Gate
 	spent loop.Spent
@@ -177,6 +180,9 @@ func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) []model
 			wrapped = res.Output
 		}
 		l.record(session.EventToolResult, map[string]any{"name": c.Name, "ok": !res.IsError, "bytes": len(res.Output)})
+		if l.OnTool != nil {
+			l.OnTool(c.Name, !res.IsError)
+		}
 		responses = append(responses, model.Part{FunctionResponse: &model.FunctionResponse{
 			Name:     c.Name,
 			Response: map[string]any{"output": wrapped, "is_error": res.IsError},
