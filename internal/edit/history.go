@@ -35,6 +35,19 @@ func (h *History) NoteWrite(path string, post []byte) {
 	h.known[path] = hashContent(post)
 }
 
+// Truncate drops every snapshot taken after targetTurn, so a turn that has been
+// rewound cannot be restored again by a later rewind — which would otherwise
+// reapply a stale pre-edit state once turn numbers are reused (EDIT-10).
+func (h *History) Truncate(targetTurn int) {
+	kept := h.snaps[:0]
+	for _, s := range h.snaps {
+		if s.Turn <= targetTurn {
+			kept = append(kept, s)
+		}
+	}
+	h.snaps = kept
+}
+
 // Rewind restores every file changed after targetTurn to its state at the end of
 // targetTurn (SESS-3). It refuses, before changing anything, if any such file
 // changed outside Gravity since its last write. read/write/remove operate on the

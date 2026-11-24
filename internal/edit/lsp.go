@@ -72,7 +72,7 @@ func (s LSPServer) Diagnose(ctx context.Context, uri, text string, timeout time.
 		return nil, fmt.Errorf("language server %q did not start: %w", s.Command, err)
 	}
 
-	c := &lspConn{w: stdin, r: bufio.NewReader(stdout), diags: map[string][]LSPDiagnostic{}}
+	c := &lspConn{w: stdin, r: bufio.NewReader(stdout), diags: map[string][]LSPDiagnostic{}, gotDiags: make(chan struct{})}
 	done := make(chan struct{})
 	go func() { c.readLoop(uri); close(done) }()
 
@@ -163,7 +163,6 @@ func (c *lspConn) notify(method string, params any) error {
 // readLoop reads framed messages and records publishDiagnostics. It signals
 // gotDiags once the first batch for uri arrives.
 func (c *lspConn) readLoop(uri string) {
-	c.gotDiags = make(chan struct{})
 	for {
 		msg, err := readMessage(c.r)
 		if err != nil {

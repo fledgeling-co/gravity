@@ -330,6 +330,9 @@ func (c *tuiConvo) rewind() (string, error) {
 	if err := c.editHist.Rewind(c.turn-1, read, write, remove); err != nil {
 		return "", err
 	}
+	// Drop the rewound turn's snapshots so a later rewind cannot reapply them once
+	// this turn number is reused (data-integrity fix).
+	c.editHist.Truncate(c.turn - 1)
 	at := c.marks[len(c.marks)-1]
 	if at <= len(c.history) {
 		c.history = c.history[:at]
