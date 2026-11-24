@@ -91,3 +91,26 @@ func TestResearchRunnerNeedsAKey(t *testing.T) {
 		t.Fatalf("err = %v, want the billing message", err)
 	}
 }
+
+// Terminal escapes in a backend report are stripped before it is returned for
+// printing; newlines in the body are kept (SEC-3).
+func TestResearchReportStripsControlChars(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("{\"id\":\"i\",\"status\":\"completed\",\"output\":[{\"content\":[{\"text\":\"line1\\u001b[31mred\\nline2\"}],\"citations\":[{\"title\":\"t\\u001b]0;x\\u0007\",\"uri\":\"https://x\\u001b\"}]}]}"))
+	}))
+	defer srv.Close()
+	oldBase := InteractionsBase
+	InteractionsBase = srv.URL
+	defer func() { InteractionsBase = oldBase }()
+
+	rep, err := (&ResearchRunner{APIKey: "k", Interval: time.Millisecond}).Run(context.Background(), "q", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsRune(rep.Text, 0x1b) || strings.ContainsRune(rep.Citations[0].Title, 0x1b) || strings.ContainsRune(rep.Citations[0].URI, 0x1b) {
+		t.Fatalf("an escape survived: %q %+v", rep.Text, rep.Citations)
+	}
+	if !strings.Contains(rep.Text, "line1") || !strings.Contains(rep.Text, "\nline2") {
+		t.Fatalf("the body lost its text or newline: %q", rep.Text)
+	}
+}

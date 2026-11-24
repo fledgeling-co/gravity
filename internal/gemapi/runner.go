@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -129,18 +130,48 @@ func (r *ResearchRunner) do(ctx context.Context, req *http.Request) (interaction
 }
 
 // report flattens an interaction response into a ResearchReport (GAPI-3): its
-// text, its citations, and the error when it failed.
+// text, its citations, and the error when it failed. Every field is backend text
+// printed to the terminal, so control and escape characters are stripped here
+// (SEC-3), protecting every consumer; newlines in the body are kept.
 func report(ir interactionResponse) ResearchReport {
-	rep := ResearchReport{Status: InteractionStatus(ir.Status), Error: ir.Error.Message}
+	rep := ResearchReport{Status: InteractionStatus(ir.Status), Error: scrub(ir.Error.Message, false)}
 	for _, o := range ir.Output {
 		for _, c := range o.Content {
 			rep.Text += c.Text
 		}
 		for _, c := range o.Citations {
-			rep.Citations = append(rep.Citations, Citation{Title: c.Title, URI: c.URI})
+			rep.Citations = append(rep.Citations, Citation{Title: scrub(c.Title, false), URI: scrub(c.URI, false)})
 		}
 	}
+	rep.Text = scrub(rep.Text, true)
 	return rep
+}
+
+// SafeStatus renders a backend status with control characters stripped, for
+// printing (SEC-3): the status is one of the known words, but it is backend text.
+func SafeStatus(s InteractionStatus) string { return scrub(string(s), false) }
+
+// scrub removes C0/C1 control characters and ESC from backend text (SEC-3).
+// keepNewlines preserves \n and \t for a multi-line report body; otherwise they
+// become spaces.
+func scrub(s string, keepNewlines bool) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, c := range s {
+		switch {
+		case c == '\n' || c == '\t':
+			if keepNewlines {
+				b.WriteRune(c)
+			} else {
+				b.WriteByte(' ')
+			}
+		case c < 0x20 || (c >= 0x7f && c <= 0x9f):
+			// drop ESC and the other control characters
+		default:
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
 }
 
 // sanitize strips control characters from a backend error body before it is

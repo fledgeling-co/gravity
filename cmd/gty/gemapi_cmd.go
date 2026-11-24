@@ -38,7 +38,7 @@ func cmdResearch(positionals []string, flags map[string]string, max bool, w io.W
 	runner := &gemapi.ResearchRunner{
 		APIKey: apiKey,
 		OnStatus: func(s gemapi.InteractionStatus) {
-			fmt.Fprintf(w, "research %s…\n", s)
+			fmt.Fprintf(w, "research %s…\n", gemapi.SafeStatus(s))
 		},
 	}
 	// A long job, left and returned to (§11): bounded only by the overall context.
