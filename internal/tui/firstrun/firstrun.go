@@ -2,7 +2,8 @@
 // wordmark, a context line, a starter hint, the input with the typed text, and
 // the key hints. The context line and the input are real — the model, mode and
 // working directory come from the session, and the input shows what the user has
-// typed.
+// typed. When no credential is configured, it renders the api-key entry variant
+// instead, so a first run can be authenticated without leaving the TUI (AUTH-7).
 package firstrun
 
 import (
@@ -18,6 +19,12 @@ type Context struct {
 	Mode  string
 	Dir   string
 	Input string // what the user has typed so far
+	// NeedKey switches the screen to api-key entry: the prompt asks for a key and
+	// the input is masked, because the typed value is a credential.
+	NeedKey bool
+	// Status is an optional line under the input — a stored-key confirmation or an
+	// error from the last attempt.
+	Status string
 }
 
 // View renders the first-run screen. width is the usable content width.
@@ -42,8 +49,12 @@ func View(st theme.Styles, width int, c Context) string {
 		dir = "."
 	}
 	header := "a coding agent for gemini   ·   " + model + " · " + mode + "   ·   " + dir
-	input := st.Focus.Width(boxW).Render(st.Accent.Render("› ") + st.Text.Render(c.Input))
 
+	if c.NeedKey {
+		return renderKeyEntry(st, boxW, header, c)
+	}
+
+	input := st.Focus.Width(boxW).Render(st.Accent.Render("› ") + st.Text.Render(c.Input))
 	lines := []string{
 		st.Accent.Render("gravity"),
 		st.Dim.Render(header),
@@ -54,5 +65,26 @@ func View(st theme.Styles, width int, c Context) string {
 		input,
 		st.Dim.Render("/help  commands   ·   /model  choose a model   ·   /usage  credits"),
 	}
+	return strings.Join(lines, "\n")
+}
+
+// renderKeyEntry draws the api-key entry variant. The typed value is a secret, so
+// it is shown as masked bullets rather than in the clear.
+func renderKeyEntry(st theme.Styles, boxW int, header string, c Context) string {
+	masked := strings.Repeat("•", len([]rune(c.Input)))
+	input := st.Focus.Width(boxW).Render(st.Accent.Render("› ") + st.Text.Render(masked))
+	lines := []string{
+		st.Accent.Render("gravity"),
+		st.Dim.Render(header),
+		"",
+		st.Text.Render("Paste your Gemini API key and press enter to get started."),
+		st.Dim.Render("  create one at https://aistudio.google.com/apikey — billing must be on"),
+		"",
+		input,
+	}
+	if c.Status != "" {
+		lines = append(lines, st.Dim.Render(c.Status))
+	}
+	lines = append(lines, st.Dim.Render("the key is stored in your login keychain, never in a file"))
 	return strings.Join(lines, "\n")
 }

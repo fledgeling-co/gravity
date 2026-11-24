@@ -77,6 +77,8 @@ type Model struct {
 
 	// session
 	runner           Runner
+	keySink          func(key string) (Runner, error) // first-run api-key capture (AUTH-7)
+	authStatus       string                           // status/error under the key prompt
 	cwd, model, mode string
 	input            string
 	transcript       []string
@@ -101,6 +103,18 @@ func WithRunner(r Runner) Option { return func(m *Model) { m.runner = r } }
 func WithContext(model, mode, dir string) Option {
 	return func(m *Model) { m.model, m.mode, m.cwd = model, mode, dir }
 }
+
+// WithKeyEntry wires first-run api-key capture. When no runner is available (no
+// credential configured), the first-run screen asks for a Gemini API key; on
+// submit the sink stores it in the keychain and returns a wired runner, so a
+// first run is authenticated without leaving the TUI.
+func WithKeyEntry(sink func(key string) (Runner, error)) Option {
+	return func(m *Model) { m.keySink = sink }
+}
+
+// needKey reports whether the first-run screen should ask for an api key: there
+// is no runner yet, but a sink that can create one from a key is wired.
+func (m Model) needKey() bool { return m.runner == nil && m.keySink != nil }
 
 // New builds the root model. The splash is skipped when asked, or when the
 // terminal has no colour (the glow and fades need colour to read).
@@ -214,6 +228,20 @@ func (m Model) send() (tea.Model, tea.Cmd) {
 		m.input = ""
 		return m.enterPlugins()
 	}
+	// First-run api-key capture: with no runner yet, the typed value is the key.
+	// Store it and wire the live runner, so the next prompt is a real task.
+	if m.needKey() {
+		runner, err := m.keySink(prompt)
+		m.input = ""
+		if err != nil {
+			m.authStatus = "could not save the key: " + err.Error()
+			return m, nil
+		}
+		m.runner = runner
+		m.authStatus = ""
+		m.transcript = append(m.transcript, m.st.Dim.Render("· API key saved. Ask it to build, fix or explain something."))
+		return m, nil
+	}
 	if m.runner == nil {
 		return m, nil
 	}
@@ -287,7 +315,8 @@ func (m Model) View() string {
 	// Empty transcript and idle → the first-run screen with the live header.
 	if len(m.transcript) == 0 && !m.running {
 		return "\n" + firstrun.View(m.st, cw, firstrun.Context{
-			Model: m.model, Mode: m.mode, Dir: m.cwd, Input: m.input}) + "\n"
+			Model: m.model, Mode: m.mode, Dir: m.cwd, Input: m.input,
+			NeedKey: m.needKey(), Status: m.authStatus}) + "\n"
 	}
 	var b strings.Builder
 	for _, line := range m.transcript {

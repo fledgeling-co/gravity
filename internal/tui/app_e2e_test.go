@@ -157,3 +157,63 @@ func TestTUI_BackspaceEditsInput(t *testing.T) {
 		t.Fatalf("input = %q after backspace, want ab", m.input)
 	}
 }
+
+func TestTUI_FirstRunKeyEntryStoresAndWiresRunner(t *testing.T) {
+	var storedKey string
+	runnerCalled := false
+	sink := func(key string) (Runner, error) {
+		storedKey = key
+		return func(ctx context.Context, prompt string) <-chan SessionEvent {
+			runnerCalled = true
+			ch := make(chan SessionEvent, 2)
+			ch <- EvDone{Outcome: "done", Text: "hi"}
+			close(ch)
+			return ch
+		}, nil
+	}
+	m := New(true, WithContext("gemini-test", "ask", "/w"), WithKeyEntry(sink))
+
+	if !strings.Contains(m.View(), "Gemini API key") {
+		t.Fatalf("first run does not prompt for a key:\n%s", m.View())
+	}
+	m = typeStr(m, "AIzaSECRET123")
+	if strings.Contains(m.View(), "AIzaSECRET123") {
+		t.Fatalf("the api key is shown in the clear on screen")
+	}
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if storedKey != "AIzaSECRET123" {
+		t.Fatalf("the sink received key %q", storedKey)
+	}
+	if m.runner == nil {
+		t.Fatalf("the runner was not wired after the key was entered")
+	}
+
+	// The next prompt is now a real task dispatched to the wired runner.
+	m = typeStr(m, "do a task")
+	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = drainTurn(m, cmd)
+	if !runnerCalled {
+		t.Fatalf("the wired runner was not called for the first real prompt")
+	}
+}
+
+func TestTUI_FirstRunKeyEntryReportsAnError(t *testing.T) {
+	sink := func(key string) (Runner, error) {
+		return nil, errKeyRejected
+	}
+	m := New(true, WithKeyEntry(sink))
+	m = typeStr(m, "bad-key")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.runner != nil {
+		t.Fatalf("a rejected key must not wire a runner")
+	}
+	if !strings.Contains(m.View(), "could not save the key") {
+		t.Fatalf("the error is not shown on the key screen:\n%s", m.View())
+	}
+}
+
+var errKeyRejected = errTest("keychain is locked")
+
+type errTest string
+
+func (e errTest) Error() string { return string(e) }

@@ -15,6 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/lprhodes/gravity/internal/account"
+	"github.com/lprhodes/gravity/internal/keyring"
 	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
@@ -109,9 +110,10 @@ func run(args []string) int {
 	return 0
 }
 
-// tuiOptions wires the interactive TUI to a live loop when an api-key account is
-// available. Without a key the TUI still runs (first-run screen); a send then
-// reports that auth is needed, rather than failing opaquely.
+// tuiOptions wires the interactive TUI to a live loop. With a credential it wires
+// the runner directly; with none it wires first-run api-key capture, so the first
+// prompt on the first-run screen stores a key and brings the runner to life
+// without leaving the TUI. The /plugins panel works regardless.
 func tuiOptions() []tui.Option {
 	cwd, _ := os.Getwd()
 	modelID := defaultModel
@@ -124,9 +126,8 @@ func tuiOptions() []tui.Option {
 	}
 
 	// Select the backend by the active account's mode, as headless does (decision
-	// 2026-11-24, option N). A subscription account latched for a ToS violation, or
-	// a missing credential, leaves the TUI on its first-run screen rather than
-	// failing opaquely; a send then reports what auth is needed.
+	// 2026-11-24, option N). A subscription account latched for a ToS violation is
+	// blocked here; an account with no credential falls through to key capture.
 	store, _ := account.Load(accountsPath())
 	active, hasActive := account.Account{}, false
 	if store != nil {
@@ -140,6 +141,7 @@ func tuiOptions() []tui.Option {
 	webSearch := webSearchEnabled() && runtime.ModeAsk.AllowsExternalTools()
 
 	var transport model.Transport
+	var failover func(error) (model.Transport, string)
 	if choice.Mode == account.Subscription {
 		res := buildSubscriptionTransport(modelID)
 		if res.TOSViolation && hasActive && store.MarkTOSDisabled(active.ID) {
@@ -149,26 +151,74 @@ func tuiOptions() []tui.Option {
 			return opts
 		}
 		transport = res.Transport
+		if hasActive {
+			failover = func(err error) (model.Transport, string) {
+				fix, latched := latchTOSViolation(store, active.ID, err)
+				if latched {
+					_ = store.Save(accountsPath())
+				}
+				return nil, fix
+			}
+		}
 	} else {
 		apiKey := resolveAPIKey()
 		if apiKey == "" {
-			return opts // no runner; the TUI shows the first-run screen (and /plugins still works)
+			// No credential: capture a key on the first-run screen, store it in the
+			// keychain, and return the now-wired runner (AUTH-7).
+			sink := func(key string) (tui.Runner, error) {
+				if err := storeAPIKey(key); err != nil {
+					return nil, err
+				}
+				t, err := apiKeyTransport(mcpEnv, modelID, key, webSearch)
+				if err != nil {
+					return nil, err
+				}
+				return tuiRunner(cwd, modelID, t, mcpEnv, nil), nil
+			}
+			return append(opts, tui.WithKeyEntry(sink))
 		}
-		extra := allModelDecls(mcpEnv)
-		if delegationEnabled() {
-			extra = append(extra, delegateDeclaration())
-		}
-		apiTransport, err := runtime.BuildAPIKeyTransport(nil, apiHost(), modelID, apiKey, webSearch, extra...)
+		t, err := apiKeyTransport(mcpEnv, modelID, apiKey, webSearch)
 		if err != nil {
 			return opts
 		}
-		transport = apiTransport
+		transport = t
 	}
-	// One session for the whole interactive conversation (SESS-1); each turn's loop
-	// appends to it, so gty sessions list|search read it. Released on process exit.
+	return append(opts, tui.WithRunner(tuiRunner(cwd, modelID, transport, mcpEnv, failover)))
+}
+
+// apiKeyTransport builds the api-key transport for the TUI, with the MCP tool
+// declarations and (when enabled) the delegate tool, pointed at apiHost().
+func apiKeyTransport(mcpEnv *runtime.Environment, modelID, apiKey string, webSearch bool) (model.Transport, error) {
+	extra := allModelDecls(mcpEnv)
+	if delegationEnabled() {
+		extra = append(extra, delegateDeclaration())
+	}
+	return runtime.BuildAPIKeyTransport(nil, apiHost(), modelID, apiKey, webSearch, extra...)
+}
+
+// storeAPIKey writes a Gemini api key to the OS keychain under Gravity's own
+// service (AUTH-7, SEC-1 — the key lives in the keychain, never a config file).
+func storeAPIKey(key string) error {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return fmt.Errorf("the key is empty")
+	}
+	kr, err := keyring.OS()
+	if err != nil {
+		return fmt.Errorf("no keychain available: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return kr.Set(ctx, keyring.Service, apiKeyAccount, key)
+}
+
+// tuiRunner builds the TUI's loop runner over one transport. One session spans
+// the whole interactive conversation (SESS-1). failover is wired only for the
+// subscription backend; nil for api-key.
+func tuiRunner(cwd, modelID string, transport model.Transport, mcpEnv *runtime.Environment, failover func(error) (model.Transport, string)) tui.Runner {
 	tuiSession, tuiSessionID := startSession(cwd)
 	tuiEnv := envSnapshot(cwd)
-	runner := func(ctx context.Context, promptText string) <-chan tui.SessionEvent {
+	return func(ctx context.Context, promptText string) <-chan tui.SessionEvent {
 		ch := make(chan tui.SessionEvent, 16)
 		l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(false), modelID, loop.Budget{MaxTurns: 50})
 		if err != nil {
@@ -182,14 +232,8 @@ func tuiOptions() []tui.Option {
 		if delegationEnabled() {
 			l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks, l.Limiter) // AGENT-1/2/4
 		}
-		if choice.Mode == account.Subscription && hasActive {
-			l.Failover = func(err error) (model.Transport, string) {
-				fix, latched := latchTOSViolation(store, active.ID, err)
-				if latched {
-					_ = store.Save(accountsPath())
-				}
-				return nil, fix
-			}
+		if failover != nil {
+			l.Failover = failover
 		}
 		l.OnText = func(s string) { ch <- tui.EvText{Text: s} }
 		l.OnTool = func(name string, ok bool) { ch <- tui.EvTool{Name: name, OK: ok} }
@@ -204,7 +248,6 @@ func tuiOptions() []tui.Option {
 		}()
 		return ch
 	}
-	return append(opts, tui.WithRunner(runner))
 }
 
 // runHeadless assembles the loop and runs one prompt, returning the CLI-5 exit
