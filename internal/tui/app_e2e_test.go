@@ -467,3 +467,33 @@ func TestTUI_RewindCommand(t *testing.T) {
 		t.Fatalf("no rewind confirmation: %v", m.transcript)
 	}
 }
+
+func TestTUI_PaletteCursorRunsSelected(t *testing.T) {
+	ext := &panelExt{snap: ExtensionSnapshot{}}
+	m := New(true, WithExtensions(ext))
+	m = typeStr(m, "/pl") // matches /plan and /plugins (sorted)
+	if len(m.palette) < 2 {
+		t.Fatalf("palette = %v, want at least /plan and /plugins", m.palette)
+	}
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyDown}) // move the cursor to the 2nd match
+	sel := m.palette[m.paletteIdx]
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if sel == "/plugins" && m.phase != phasePlugins {
+		t.Fatalf("enter did not run the cursor-selected command %q (phase %d)", sel, m.phase)
+	}
+	if sel != "/plugins" {
+		t.Fatalf("unexpected selection %q after one Down (sorted order changed?)", sel)
+	}
+}
+
+func TestTUI_PaletteWindowCapsRows(t *testing.T) {
+	m := New(true)
+	m = typeStr(m, "/") // every command matches
+	if len(m.palette) <= paletteWindow {
+		t.Skipf("only %d commands", len(m.palette))
+	}
+	rows := strings.Count(m.viewPalette(), "\n") + 1
+	if rows > paletteWindow+1 {
+		t.Fatalf("palette shows %d lines, want at most %d (a %d-row window + a position line)", rows, paletteWindow+1, paletteWindow)
+	}
+}

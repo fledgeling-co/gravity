@@ -54,13 +54,14 @@ func run(args []string) int {
 	review := false       // --review: post-run diff review subagent (VER-2)
 	verbosity := "info"   // --verbosity: diagnostic log level (CLI-2, LOG-1)
 	logFile := ""         // --log-file: diagnostic log destination (LOG-1)
+	noSplash := false     // --no-splash: skip the launch animation (TUI-19)
 	var rest []string
 
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "--no-splash":
-			// the inline TUI always starts without the animated splash; accept the flag
+			noSplash = true
 		case a == "--version" || a == "version":
 			fmt.Println("gty", version)
 			return 0
@@ -125,7 +126,7 @@ func run(args []string) int {
 	// Inline renderer (no alt-screen) so the conversation stays in the normal
 	// terminal buffer and can be selected and copied natively. The animated splash
 	// is alt-screen-only, so the inline TUI starts on the first-run screen.
-	p := tea.NewProgram(tui.New(true, tuiOptions()...))
+	p := tea.NewProgram(tui.New(noSplash, tuiOptions()...))
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return 1

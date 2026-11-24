@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -202,19 +203,44 @@ func (m Model) viewHelp() string {
 
 // viewPalette renders the command palette under the input (TUI-14): the matching
 // commands with the selected one marked.
+// paletteWindow is how many command rows show at once; the list scrolls to keep
+// the selection visible (TUI-14).
+const paletteWindow = 3
+
+// viewPalette renders the command palette as a fixed window of rows with the
+// selected one marked (TUI-14). It scrolls so the selection stays visible, and
+// shows the position when there are more matches than fit.
 func (m Model) viewPalette() string {
-	if len(m.palette) == 0 {
+	n := len(m.palette)
+	if n == 0 {
 		return ""
 	}
-	var b strings.Builder
-	for i, c := range m.palette {
-		marker := "  "
-		line := m.st.Dim.Render(pad(c, 15) + commandHelp[c])
-		if i == m.paletteIdx {
-			marker = m.st.Accent.Render("› ")
-			line = m.st.Text.Render(pad(c, 15)) + m.st.Dim.Render(commandHelp[c])
+	start := 0
+	if m.paletteIdx >= paletteWindow {
+		start = m.paletteIdx - paletteWindow + 1
+	}
+	end := start + paletteWindow
+	if end > n {
+		end = n
+		if end-paletteWindow >= 0 {
+			start = end - paletteWindow
 		}
-		b.WriteString(marker + line + "\n")
+	}
+	var b strings.Builder
+	for i := start; i < end; i++ {
+		c := m.palette[i]
+		row := pad(c, 15) + commandHelp[c]
+		if i == m.paletteIdx {
+			b.WriteString(m.st.Accent.Render("› ") + m.st.Text.Render(row))
+		} else {
+			b.WriteString("  " + m.st.Dim.Render(row))
+		}
+		b.WriteByte('\n')
+	}
+	if n > paletteWindow {
+		b.WriteString(m.st.Dim.Render(fmt.Sprintf("  %d/%d  ↑↓ to choose · tab to complete · enter to run", m.paletteIdx+1, n)))
+	} else {
+		b.WriteString(m.st.Dim.Render("  ↑↓ to choose · enter to run"))
 	}
 	return b.String()
 }

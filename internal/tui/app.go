@@ -220,15 +220,13 @@ func New(noSplash bool, opts ...Option) Model {
 	for _, o := range opts {
 		o(&m)
 	}
-	if skip {
-		m.phase = phaseFirstRun
-	}
+	m.phase = phaseFirstRun // the launch animation renders as a header, not a separate screen
 	return m
 }
 
 func (m Model) Init() tea.Cmd {
-	if m.phase == phaseSplash {
-		return tick()
+	if !m.noSplash {
+		return tick() // animate the launch header
 	}
 	return nil
 }
@@ -245,12 +243,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	case tickMsg:
-		if m.phase != phaseSplash {
-			return m, nil
-		}
-		if m.anim.Done(m.frame) {
-			m.phase = phaseFirstRun
-			return m, nil
+		if m.noSplash || m.anim.Done(m.frame) {
+			return m, nil // animation finished (or disabled): hold the last frame
 		}
 		m.frame++
 		return m, tick()
@@ -276,10 +270,6 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// A pending approval takes the next key (TUI-10), even while a turn runs.
 	if m.approving {
 		return m.handleApprovalKey(msg)
-	}
-	if m.phase == phaseSplash {
-		m.phase = phaseFirstRun // any key skips the splash
-		return m, nil
 	}
 	if m.phase == phasePlugins {
 		return m.handlePluginsKey(msg)
@@ -354,6 +344,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // send dispatches the submitted input: a slash command to an action, a typed key
 // to the key sink, otherwise a prompt to the model.
 func (m Model) send() (tea.Model, tea.Cmd) {
+	// With the palette open, Enter runs the highlighted command (cursor-driven).
+	if len(m.palette) > 0 {
+		return m.runCommand(m.palette[m.paletteIdx])
+	}
 	prompt := strings.TrimSpace(m.input)
 	if prompt == "" {
 		return m, nil
@@ -501,9 +495,6 @@ func waitForEvent(ch <-chan SessionEvent) tea.Cmd {
 }
 
 func (m Model) View() string {
-	if m.phase == phaseSplash {
-		return center(m.anim.RenderANSI(m.frame, m.caps), splashW, splashH, m.w, m.h)
-	}
 	if m.phase == phasePlugins {
 		return m.viewPlugins()
 	}
@@ -514,46 +505,62 @@ func (m Model) View() string {
 	if cw < 20 {
 		cw = 78
 	}
-	// Empty transcript and idle → the first-run screen with the live header.
+	// The scrolling region above the footer: the first-run header (with the launch
+	// animation) when the conversation is empty, otherwise the transcript.
+	var top []string
 	if len(m.transcript) == 0 && !m.running {
-		body := firstrun.View(m.st, cw, firstrun.Context{
-			Model: m.model, Mode: m.mode, Dir: m.cwd, Input: m.input,
-			NeedKey: m.showKeyEntry(), Status: m.authStatus})
-		if pal := m.viewPalette(); pal != "" {
-			body += "\n" + pal
-		}
-		return m.pin("\n" + body + "\n")
+		header := firstrun.View(m.st, cw, firstrun.Context{
+			Model: m.model, Mode: m.mode, Dir: m.cwd, Anim: m.animFrame()})
+		top = strings.Split(header, "\n")
+	} else {
+		top = m.transcript
 	}
-	// Inline renderer: the conversation is in the normal buffer (so it can be
-	// selected and copied), bounded to the screen so the view never exceeds the
-	// terminal height, with the live footer pinned to the bottom.
+	// Inline renderer: everything is in the normal buffer (selectable and copyable),
+	// bounded to the terminal height so the view never overflows, footer at the
+	// bottom. When the top does not fit, its leading lines (the animation first)
+	// drop off.
 	footer := m.renderFooter()
 	avail := m.h
 	if avail <= 0 {
 		avail = 1 << 20 // untouched height (tests, or before the first size): show all
 	}
-	room := avail - lineCount(footer) - 2
+	room := avail - lineCount(footer) - 1
 	if room < 0 {
 		room = 0
 	}
-	lines := m.transcript
-	if len(lines) > room {
-		lines = lines[len(lines)-room:]
+	if len(top) > room {
+		top = top[len(top)-room:]
 	}
 	var b strings.Builder
-	b.WriteByte('\n')
-	for _, line := range lines {
+	for _, line := range top {
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
 	b.WriteString(footer)
-	b.WriteByte('\n')
 	return m.pin(b.String())
 }
 
-// renderFooter renders the live region below the conversation: the model's
-// streaming reply and the running/approval indicator, the api-key prompt, or the
-// input line with its command palette.
+// animFrame renders the current launch-animation frame for the first-run header,
+// or "" when the animation is disabled.
+func (m Model) animFrame() string {
+	if m.noSplash {
+		return ""
+	}
+	return m.anim.RenderANSI(m.frame, m.caps)
+}
+
+// inputLine renders the prompt input as a full-width bordered box (TUI-6).
+func (m Model) inputLine(content string) string {
+	w := m.w
+	if w < 24 {
+		w = 80
+	}
+	return m.st.Focus.Width(w - 2).Render(m.st.Accent.Render("› ") + m.st.Text.Render(content))
+}
+
+// renderFooter renders the live region below the scrolling content: the model's
+// streaming reply and the running/approval indicator, or the command palette (if
+// open) above a full-width input, with the api-key prompt or status line.
 func (m Model) renderFooter() string {
 	if m.running {
 		var b strings.Builder
@@ -568,21 +575,23 @@ func (m Model) renderFooter() string {
 		}
 		return b.String()
 	}
-	if m.showKeyEntry() {
-		// A key is being entered (/login): mask it, never in the clear.
-		masked := strings.Repeat("•", len([]rune(m.input)))
-		s := m.st.Text.Render("Paste your Gemini API key and press enter:") + "\n" +
-			m.st.Accent.Render("› ") + m.st.Text.Render(masked)
-		if m.authStatus != "" {
-			s += "\n" + m.st.Dim.Render(m.authStatus)
-		}
-		return s
-	}
-	s := m.statusLine() + "\n" + m.st.Accent.Render("› ") + m.st.Text.Render(m.input)
+	var b strings.Builder
 	if pal := m.viewPalette(); pal != "" {
-		s += "\n" + pal
+		b.WriteString(pal)
+		b.WriteByte('\n')
 	}
-	return s
+	if m.showKeyEntry() {
+		b.WriteString(m.st.Text.Render("Paste your Gemini API key and press enter:"))
+		b.WriteByte('\n')
+		b.WriteString(m.inputLine(strings.Repeat("•", len([]rune(m.input)))))
+		if m.authStatus != "" {
+			b.WriteString("\n" + m.st.Dim.Render(m.authStatus))
+		}
+		return b.String()
+	}
+	b.WriteString(m.inputLine(m.input))
+	b.WriteString("\n" + m.statusLine())
+	return b.String()
 }
 
 // statusLine renders a truthful status line (TUI-7): the model, the permission
