@@ -58,10 +58,12 @@ type EvErr struct{ Err error }
 
 // EvApproval asks the user to approve a tool call (TUI-10). The loop goroutine
 // blocks on Reply until the UI sends the decision, so a headless-style auto-deny
-// never happens in the TUI — the user is actually asked.
+// never happens in the TUI — the user is actually asked. Destructive marks a
+// POL-4 destructive command, which is always asked, never auto-approved.
 type EvApproval struct {
-	Prompt string
-	Reply  chan bool
+	Prompt      string
+	Destructive bool
+	Reply       chan bool
 }
 
 func (EvText) sessionEvent()     {}
@@ -94,8 +96,9 @@ type Model struct {
 	modeSet          func(string)                          // apply a permission-mode change to the runner
 	approving        bool                                  // a tool call awaits the user's decision (TUI-10)
 	approvalText     string                                // what is being approved
+	approvalDestruct bool                                  // the pending call is destructive (always asked)
 	approvalReply    chan bool                             // the loop goroutine blocks on this
-	autoApprove      bool                                  // "yes, and don't ask again this session"
+	autoApprove      bool                                  // "yes, and don't ask again this session" (non-destructive only)
 	cwd, model, mode string
 	input            string
 	palette          []string // command-palette matches for the current input (TUI-14)
@@ -160,9 +163,11 @@ func WithModeControl(cur string, set func(string)) Option {
 	}
 }
 
-// setMode applies a permission mode (TUI-11): updates the header and the runner.
+// setMode applies a permission mode (TUI-11): updates the header and the runner,
+// and clears any "don't ask again" grant, so a mode change re-establishes the gate.
 func (m Model) setMode(mode string) Model {
 	m.mode = mode
+	m.autoApprove = false
 	if m.modeSet != nil {
 		m.modeSet(mode)
 	}
@@ -406,14 +411,15 @@ func (m Model) handleEvent(ev SessionEvent) (tea.Model, tea.Cmd) {
 		m.evCh = nil
 		return m, nil
 	case EvApproval:
-		// Auto-approve when the user chose "don't ask again this session"; otherwise
-		// surface the dialog and stop pumping until they decide.
-		if m.autoApprove {
+		// Auto-approve only non-destructive calls when the user chose "don't ask
+		// again"; a destructive (POL-4) call is always surfaced (TUI-10).
+		if m.autoApprove && !e.Destructive {
 			e.Reply <- true
 			return m, waitForEvent(m.evCh)
 		}
 		m.approving = true
 		m.approvalText = e.Prompt
+		m.approvalDestruct = e.Destructive
 		m.approvalReply = e.Reply
 		return m, nil
 	}
@@ -428,12 +434,13 @@ func (m Model) handleApprovalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.approvalReply != nil {
 			m.approvalReply <- yes
 		}
-		if remember {
-			m.autoApprove = true
+		if remember && !m.approvalDestruct {
+			m.autoApprove = true // never remember a destructive approval
 		}
 		m.approving = false
 		m.approvalReply = nil
 		m.approvalText = ""
+		m.approvalDestruct = false
 		if yes {
 			m.note("approved")
 		} else {
@@ -459,8 +466,13 @@ func (m Model) handleApprovalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// approvalDialog renders the inline approval prompt (TUI-10).
+// approvalDialog renders the inline approval prompt (TUI-10). A destructive
+// action is marked and cannot be remembered — it is always asked (POL-4).
 func (m Model) approvalDialog() string {
+	if m.approvalDestruct {
+		return m.st.Strong.Render("approve DESTRUCTIVE action? ") + m.st.Text.Render(m.approvalText) + "\n" +
+			m.st.Dim.Render("  1 yes   3 no   (enter = yes, esc = no)")
+	}
 	return m.st.Strong.Render("approve? ") + m.st.Text.Render(m.approvalText) + "\n" +
 		m.st.Dim.Render("  1 yes   2 yes, don't ask again   3 no   (enter = yes, esc = no)")
 }

@@ -403,3 +403,32 @@ func TestTUI_LoginKeyMaskedMidSession(t *testing.T) {
 		t.Fatalf("the api key is shown in the clear in the transcript branch:\n%s", m.View())
 	}
 }
+
+func TestTUI_DestructiveAlwaysAsked(t *testing.T) {
+	m := New(true)
+	m.running = true
+	m.autoApprove = true // the user previously chose "don't ask again"
+	r := make(chan bool, 1)
+	m, _ = updC(m, EvApproval{Prompt: "run: rm -rf /", Destructive: true, Reply: r})
+	if !m.approving {
+		t.Fatal("a destructive call was auto-approved despite the session grant")
+	}
+
+	m2 := New(true)
+	m2.running = true
+	m2.autoApprove = true
+	r2 := make(chan bool, 1)
+	m2, _ = updC(m2, EvApproval{Prompt: "list", Destructive: false, Reply: r2})
+	if m2.approving || <-r2 != true {
+		t.Fatal("a non-destructive call was not auto-approved")
+	}
+}
+
+func TestTUI_ModeSwitchClearsAutoApprove(t *testing.T) {
+	m := New(true, WithModeControl("ask", func(string) {}))
+	m.autoApprove = true
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyShiftTab})
+	if m.autoApprove {
+		t.Fatal("switching mode did not clear the don't-ask-again grant")
+	}
+}

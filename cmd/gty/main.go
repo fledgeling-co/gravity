@@ -22,6 +22,7 @@ import (
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/perf"
+	"github.com/lprhodes/gravity/internal/policy"
 	"github.com/lprhodes/gravity/internal/prompt"
 	"github.com/lprhodes/gravity/internal/runtime"
 	"github.com/lprhodes/gravity/internal/theme"
@@ -123,7 +124,6 @@ func tuiOptions() []tui.Option {
 		modelID = m
 	}
 	mcpEnv := buildEnvironment(cwd)
-	webSearch := webSearchEnabled() && runtime.ModeAsk.AllowsExternalTools()
 	// The permission mode the user changes with /mode or shift+tab; the runner reads
 	// it at the start of each turn (TUI-11).
 	var curMode atomic.Value
@@ -136,11 +136,13 @@ func tuiOptions() []tui.Option {
 		if err := storeAPIKey(key); err != nil {
 			return nil, err
 		}
-		t, err := apiKeyTransport(mcpEnv, modelID, key, webSearch)
-		if err != nil {
+		factory := func(allowExternal bool) (model.Transport, error) {
+			return apiKeyTransport(mcpEnv, modelID, key, allowExternal && webSearchEnabled())
+		}
+		if _, err := factory(true); err != nil {
 			return nil, err
 		}
-		return tuiRunner(cwd, modelID, t, mcpEnv, nil, modeOf), nil
+		return tuiRunner(cwd, modelID, factory, mcpEnv, nil, modeOf), nil
 	}
 	opts := []tui.Option{
 		tui.WithContext(modelID, "ask", cwd),
@@ -163,7 +165,7 @@ func tuiOptions() []tui.Option {
 		return opts
 	}
 
-	var transport model.Transport
+	var newTransport func(allowExternal bool) (model.Transport, error)
 	var failover func(error) (model.Transport, string)
 	if choice.Mode == account.Subscription {
 		res := buildSubscriptionTransport(modelID)
@@ -173,7 +175,8 @@ func tuiOptions() []tui.Option {
 		if res.Blocked != "" {
 			return opts
 		}
-		transport = res.Transport
+		sub := res.Transport
+		newTransport = func(bool) (model.Transport, error) { return sub, nil }
 		if hasActive {
 			failover = func(err error) (model.Transport, string) {
 				fix, latched := latchTOSViolation(store, active.ID, err)
@@ -188,13 +191,11 @@ func tuiOptions() []tui.Option {
 		if apiKey == "" {
 			return opts // no credential yet; first-run key capture (keySink) is wired
 		}
-		t, err := apiKeyTransport(mcpEnv, modelID, apiKey, webSearch)
-		if err != nil {
-			return opts
+		newTransport = func(allowExternal bool) (model.Transport, error) {
+			return apiKeyTransport(mcpEnv, modelID, apiKey, allowExternal && webSearchEnabled())
 		}
-		transport = t
 	}
-	return append(opts, tui.WithRunner(tuiRunner(cwd, modelID, transport, mcpEnv, failover, modeOf)))
+	return append(opts, tui.WithRunner(tuiRunner(cwd, modelID, newTransport, mcpEnv, failover, modeOf)))
 }
 
 // apiKeyTransport builds the api-key transport for the TUI, with the MCP tool
@@ -255,23 +256,32 @@ func commandInfo(cwd, modelID string) func(name, arg string) (string, bool) {
 // tuiRunner builds the TUI's loop runner over one transport. One session spans
 // the whole interactive conversation (SESS-1). failover is wired only for the
 // subscription backend; nil for api-key.
-func tuiRunner(cwd, modelID string, transport model.Transport, mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), modeOf func() string) tui.Runner {
+func tuiRunner(cwd, modelID string, newTransport func(allowExternal bool) (model.Transport, error), mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), modeOf func() string) tui.Runner {
 	tuiSession, tuiSessionID := startSession(cwd)
 	tuiEnv := envSnapshot(cwd)
 	return func(ctx context.Context, promptText string) <-chan tui.SessionEvent {
 		ch := make(chan tui.SessionEvent, 16)
+		mode := runtime.PermissionMode(modeOf())
+		// Rebuild the transport for the current mode so a switch to plan drops the
+		// server-side web tools (TOOL-3, §12.2): they run outside the sandbox and the
+		// permission gate, and plan mode must make no such call.
+		transport, terr := newTransport(mode.AllowsExternalTools())
+		if terr != nil {
+			go func() { ch <- tui.EvErr{Err: terr}; close(ch) }()
+			return ch
+		}
 		l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(false), modelID, loop.Budget{MaxTurns: 50})
 		if err != nil {
 			go func() { ch <- tui.EvErr{Err: err}; close(ch) }()
 			return ch
 		}
-		l.Mode = runtime.PermissionMode(modeOf()) // the mode the user chose (TUI-11)
+		l.Mode = mode // the mode the user chose (TUI-11)
 		// Approval bridges to the UI: the loop blocks on Reply until the user decides,
-		// so an edit or command in ask/accept-edits mode is actually asked, not
-		// silently refused the way a headless run would (TUI-10).
+		// so an edit or command is actually asked, not silently refused (TUI-10). A
+		// destructive command is flagged so the UI never auto-approves it (POL-4).
 		l.Approve = func(call model.FunctionCall) bool {
 			reply := make(chan bool, 1)
-			ch <- tui.EvApproval{Prompt: approvalPrompt(call), Reply: reply}
+			ch <- tui.EvApproval{Prompt: approvalPrompt(call), Destructive: destructiveCall(call), Reply: reply}
 			return <-reply
 		}
 		l.Session, l.SessionID = tuiSession, tuiSessionID
@@ -299,16 +309,57 @@ func tuiRunner(cwd, modelID string, transport model.Transport, mcpEnv *runtime.E
 	}
 }
 
-// approvalPrompt renders a tool call for the TUI approval dialog (TUI-10): the
-// command, the path, or the tool name.
+// destructiveCall reports whether a tool call is a POL-4 destructive command, so
+// the TUI always asks for it and never auto-approves it (TUI-10).
+func destructiveCall(c model.FunctionCall) bool {
+	if c.Name == "run_command" {
+		if cmd, _ := c.Args["command"].(string); cmd != "" {
+			d, _ := policy.IsDestructive(cmd)
+			return d
+		}
+	}
+	return false
+}
+
+// approvalPrompt renders a tool call for the approval dialog (TUI-10), sanitised:
+// control characters and ANSI escapes are stripped so a crafted command or path
+// cannot spoof the dialog, newlines are shown visibly, and the text is truncated.
 func approvalPrompt(c model.FunctionCall) string {
-	if cmd, _ := c.Args["command"].(string); cmd != "" {
-		return "run: " + cmd
+	detail := ""
+	if c.Name == "run_command" {
+		detail, _ = c.Args["command"].(string)
+	} else {
+		detail, _ = c.Args["path"].(string)
 	}
-	if p, _ := c.Args["path"].(string); p != "" {
-		return c.Name + " " + p
+	detail = sanitizeApproval(detail)
+	if detail == "" {
+		return c.Name
 	}
-	return c.Name
+	return c.Name + ": " + detail
+}
+
+// sanitizeApproval strips control and ANSI characters from text shown in the
+// approval dialog, makes newlines visible, and caps the length.
+func sanitizeApproval(s string) string {
+	const cap = 200
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\r':
+			b.WriteString("⏎ ")
+		case r == '\t':
+			b.WriteByte(' ')
+		case r < 0x20 || (r >= 0x7f && r <= 0x9f):
+			// drop C0/C1 control characters, including ESC
+		default:
+			b.WriteRune(r)
+		}
+		if b.Len() >= cap {
+			b.WriteString("…")
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // runHeadless assembles the loop and runs one prompt, returning the CLI-5 exit
