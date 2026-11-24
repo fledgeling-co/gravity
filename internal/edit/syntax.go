@@ -39,6 +39,7 @@ func RegisterSyntaxChecker(c SyntaxChecker) {
 func init() {
 	RegisterSyntaxChecker(goChecker{})
 	RegisterSyntaxChecker(jsonChecker{})
+	RegisterSyntaxChecker(shellChecker{})
 }
 
 // SyntaxResult is EDIT-7's finding for one edited file.

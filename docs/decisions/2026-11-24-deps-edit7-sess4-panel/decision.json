@@ -1,0 +1,34 @@
+{
+  "lang": "en-AU",
+  "title": "Tree-sitter / SQLite (EDIT-7, SESS-4): match the literal spec or keep the dep-free substitutes",
+  "kicker": "gravity · decision · 24 November 2026",
+  "status": "decided_split",
+  "decision": {
+    "option": "N",
+    "summary": "SESS-4: keep the JSONL scan (both lanes agree; the PRD itself calls SQLite a rebuildable accelerator, so no SQLite now). EDIT-7: widen the in-process, dependency-free syntax gate — add a shell checker via the already-present mvdan.cc/sh parser (done), so the gate now covers Go, JSON and shell with no new dependency and no subprocess; keep the Tree-sitter build-tag seam reserved for broader-language coverage rather than adding a CGo/WASM grammar runtime now.",
+    "confidence": "medium",
+    "tally": "2 of 2 valid lanes split (Fable C, Wonder N); tie-broken on the evidence; 3 lanes unavailable"
+  },
+  "why": "Both reachable lanes agreed on SESS-4 (keep JSONL — it is a should and the PRD calls the index rebuildable, prd.md:489) and both rejected A (a MUST unmet for non-Go). They split on EDIT-7: Fable chose C (shell out to per-language tools), Wonder chose N (Tree-sitter via a pure-Go WASM runtime). The tie-break goes on the evidence: Wonder's critique of C is sound — shelling out to compilers has side effects (py_compile writes __pycache__), cannot parse TS/ESM, and conflates unresolved references with syntax errors, breaking the gate's before/after logic — so C is not a reliable complete fix; but N's Tree-sitter-WASM is a large, dependency-adding, unverifiable build against the signed release. Fable's own 'better option' names the resolution both lanes would accept: mvdan.cc/sh is already a direct dependency, so it gates shell in-process with no new dependency and no spawn, and the registry already reserves a Tree-sitter slot under a build tag (internal/edit/syntax.go:25). So EDIT-7's in-process gate is widened to shell now (Go/JSON/shell, dep-free, faithful), and the Tree-sitter seam stays open for the languages beyond those, to be filled when a dep-free (WASM) grammar runtime is proven against the notarized build. Round two was not run: the three independent lanes it needs (two agy, one codex) are unavailable, so re-running the same two would not add family diversity.",
+  "next": [
+    { "action": "Shell syntax checker added via mvdan.cc/sh; EDIT-7 now gates Go, JSON and shell in-process.", "needs_confirmation": false },
+    { "action": "Fill the Tree-sitter build-tag seam for more languages, preferring a pure-Go WASM runtime, when it is proven not to break the notarized release.", "needs_confirmation": true }
+  ],
+  "options": [
+    { "id": "N", "label": "Dep-free in-process expansion (shell now) + reserve Tree-sitter", "outcome": "chosen", "votes": [], "reason": "The synthesis both lanes would accept: widens the gate dep-free and faithfully now, keeps the seam for more." },
+    { "id": "C", "label": "Shell out to per-language tools", "outcome": "dismissed", "votes": ["Fable"], "reason": "Dep-free but unreliable: side effects, no TS/ESM, import-vs-syntax conflation breaks the before/after gate." },
+    { "id": "B", "label": "Add Tree-sitter (CGo) + SQLite", "outcome": "dismissed", "votes": [], "reason": "Buys SQLite a should does not justify and CGo that complicates the signed release." },
+    { "id": "A", "label": "Keep Go/JSON only, document the gap", "outcome": "dismissed", "votes": [], "reason": "Leaves a MUST unmet for every non-Go edit." }
+  ],
+  "models": [
+    { "name": "Fable", "model": "claude-fable-5-2", "verdict": "chose", "option": "C", "position": "C with conditions (parse without side effects, bound cost, say when unchecked); free addition — gate shell via the already-present mvdan.cc/sh; keep JSONL for SESS-4." },
+    { "name": "Wonder", "model": "muse-wonder-full-1.0", "verdict": "chose", "option": "N", "position": "Tree-sitter for EDIT-7 via a pure-Go WASM runtime behind the build-tag seam; keep JSONL for SESS-4; C's shell-out parsers are unfaithful." },
+    { "name": "Astra", "model": "gpt-6.2-astra", "verdict": "failed", "option": "", "position": "Unavailable — codex usage limit." },
+    { "name": "Argon", "model": "gemini-4-argon-medium (agy)", "verdict": "failed", "option": "", "position": "Unavailable — agy account ToS-banned." },
+    { "name": "Carbon", "model": "gemini-4-carbon-medium (agy)", "verdict": "failed", "option": "", "position": "Unavailable — agy account ToS-banned." }
+  ],
+  "dissent": "Wonder dissents on EDIT-7: it wants full Tree-sitter now (via WASM) for faithful multi-language coverage, judging the dep-free gate incomplete beyond Go/JSON/shell. The tie-break adds shell now and reserves the Tree-sitter seam rather than building the WASM grammar runtime unverified against the notarized release.",
+  "evidence": ["docs/prd.md:348","docs/prd.md:489","internal/edit/syntax.go:25","internal/edit/syntax.go:39","go.mod"],
+  "made": ["Five frontier lanes briefed; three unavailable (two agy lanes ToS-banned, codex over its usage limit). Claude Fable chose C, Meta Wonder chose N — a split, tie-broken on the evidence onto the dep-free in-process expansion both named as acceptable. Round two skipped: the independent lanes it needs are down."],
+  "source": "docs/decisions/2026-11-24-deps-edit7-sess4-panel/"
+}

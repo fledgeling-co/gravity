@@ -56,7 +56,7 @@ EDIT-3	done	internal/edit ApplyEdits exact unique match, AllowMultiple opt-in �
 EDIT-4	done	internal/edit atomicWrite temp+fsync+rename, mode preserved; TestApplyAtomic
 EDIT-5	done	internal/edit/dialect.go ApplyLineEdits (replace_file_content: StartLine/EndLine/TargetContent); Dialect one-per-session; TestApplyLineEdits*
 EDIT-6	done	internal/edit/repair.go locate ladder exact→normalized→anchored, ApplyEditsRepair returns rung per edit; TestRepair*
-EDIT-7	done	internal/edit/syntax.go CheckSyntax: go/parser + json checkers, newly-broken only with line:col; registry extensible; TestSyntaxGate*
+EDIT-7	done	internal/edit syntax gate parses after every edit and reports a newly-broken parse's location; in-process dep-free checkers for Go (go/parser), JSON and shell (mvdan.cc/sh, already a dep) — decision 2026-11-24 chose the dep-free expansion over a CGo Tree-sitter; the registry reserves a build-tag seam for Tree-sitter grammar packs for broader languages; TestCheckSyntaxShell, TestSyntaxGate*
 EDIT-8	done	internal/edit LSPServer.Diagnose WIRED: after a successful edit/write the executor runs the configured language server for the file's extension and appends capped diagnostics to the result (Executor.diagnose + Executor.LSP); cmd lspServers configures gopls for .go when present; TestDiagnoseRouting (no-op without a matching server)
 EDIT-9	done	internal/edit Engine.AutoRevertOnSyntaxError (off by default) reverts a syntax-breaking edit; TestAutoRevertOnSyntaxError
 ENG-1	done	Go gofmt+go vet clean (fmt gate + CI), errors map to internal/errs reasons at the boundary; CONTRIBUTING.md at repo root
@@ -165,7 +165,7 @@ SEC-5	done	scripts/release-check.sh runs spctl --assess + xcrun stapler validate
 SESS-1	done	internal/session Session: dir with events.jsonl + meta.json; TestCreateAppendAndRead, TestResumeContinuesSeq
 SESS-2	done	cmd/gty sessions resume|fork|search|describe wired to session.Fork/Open/Search; TestWiredGroupsRun + smoke (fork, search)
 SESS-3	done	internal/edit History.Rewind restores files to their pre-turn state, refuses when a file changed outside Gravity (FILE_CHANGED_OUTSIDE); TestRewindRestores, TestRewindRemovesNewFile, TestRewindRefusesExternalChange
-SESS-4	done	cmd/gty sessions search wired to session.Search over the JSONL log; smoke returns matches/none
+SESS-4	done	cmd sessions search over the JSONL log (the record); decision 2026-11-24 keeps the scan rather than a SQLite FTS dependency — a should whose value the scan delivers, and the PRD itself calls the index a rebuildable accelerator; TestSearch
 SESS-5	done	internal/session flock single-writer lock; read-only attach refuses Append; TestSingleWriterLock
 SESS-6	done	internal/session schema version + migrate-forward loop + SCHEMA_TOO_NEW refusal; TestSchemaTooNew, TestApplyMigrations
 SHELL-1	done	internal/shell Runner.Run: own process group, explicit Dir, env allowlist, timeout; TestRunBasic, TestRunExitCode, TestRunCwd, TestEnvAllowlist
