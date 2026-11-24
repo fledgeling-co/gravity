@@ -90,6 +90,7 @@ type Loop struct {
 	gate  loop.Gate
 	spent loop.Spent
 	calls []loop.Call // for loop detection (LOOP-5)
+	usage model.Usage // accumulated token usage across the run (reported in Result)
 }
 
 // Result is the outcome of a run plus what it accumulated.
@@ -172,6 +173,7 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 			return l.end(outcome.Error, err.Error(), finalText), nil
 		}
 		l.spent.Tokens += usage.Total()
+		l.usage = l.usage.Add(usage)
 		if text != "" {
 			finalText = text
 		}
@@ -407,8 +409,7 @@ func (l *Loop) runDelegate(ctx context.Context, args map[string]any) ToolResult 
 
 func (l *Loop) end(o outcome.Outcome, reason, text string) Result {
 	l.record(session.EventOutcome, map[string]any{"outcome": string(o), "reason": reason})
-	return Result{Outcome: o, Reason: reason, Text: text, Turns: l.spent.Turns,
-		Usage: model.Usage{InputTokens: 0, OutputTokens: 0}}
+	return Result{Outcome: o, Reason: reason, Text: text, Turns: l.spent.Turns, Usage: l.usage}
 }
 
 func (l *Loop) record(t session.EventType, data map[string]any) {

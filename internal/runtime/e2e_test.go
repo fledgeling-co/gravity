@@ -723,3 +723,11 @@ func TestE2E_MultiTurnHistoryContinues(t *testing.T) {
 		}
 	}
 }
+
+func TestE2E_UsageIsReported(t *testing.T) {
+	l, _, _ := apiLoop(t, fakeReply{text: "hi", inTok: 10, outTok: 5})
+	res := runLoop(t, l, "q")
+	if res.Usage.InputTokens != 10 || res.Usage.OutputTokens != 5 {
+		t.Fatalf("usage = %+v, want input 10 output 5 (end() used to zero it)", res.Usage)
+	}
+}

@@ -317,7 +317,7 @@ func tuiRunner(cwd, modelID string, newTransport func(allowExternal bool) (model
 				ch <- tui.EvErr{Err: runErr}
 				return
 			}
-			ch <- tui.EvDone{Outcome: string(res.Outcome), Text: res.Text}
+			ch <- tui.EvDone{Outcome: string(res.Outcome), Text: res.Text, Tokens: res.Usage.Total()}
 		}()
 		return ch
 	}

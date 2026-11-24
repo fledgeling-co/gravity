@@ -8,6 +8,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -47,10 +48,11 @@ type EvTool struct {
 	OK   bool
 }
 
-// EvDone ends a turn with its §7.2 outcome and final text.
+// EvDone ends a turn with its §7.2 outcome, final text, and the turn's token use.
 type EvDone struct {
 	Outcome string
 	Text    string
+	Tokens  int
 }
 
 // EvErr ends a turn with an error.
@@ -105,6 +107,7 @@ type Model struct {
 	paletteIdx       int
 	transcript       []string
 	cur              strings.Builder // the model's in-progress reply this turn
+	sessionTokens    int             // accumulated tokens across the session (TUI-7)
 	running          bool
 	cancel           context.CancelFunc
 	evCh             <-chan SessionEvent
@@ -399,6 +402,7 @@ func (m Model) handleEvent(ev SessionEvent) (tea.Model, tea.Cmd) {
 		} else if e.Text != "" {
 			m.transcript = append(m.transcript, m.st.Text.Render(e.Text))
 		}
+		m.sessionTokens += e.Tokens
 		m.transcript = append(m.transcript, m.st.Dim.Render("· "+e.Outcome))
 		m.running = false
 		m.cancel = nil
@@ -567,11 +571,32 @@ func (m Model) renderFooter() string {
 		}
 		return s
 	}
-	s := m.st.Accent.Render("› ") + m.st.Text.Render(m.input)
+	s := m.statusLine() + "\n" + m.st.Accent.Render("› ") + m.st.Text.Render(m.input)
 	if pal := m.viewPalette(); pal != "" {
 		s += "\n" + pal
 	}
 	return s
+}
+
+// statusLine renders a truthful status line (TUI-7): the model, the permission
+// mode, and the session's token use once any has been counted. Fields the TUI
+// cannot yet measure (quota, context fill) are omitted rather than shown as zero.
+func (m Model) statusLine() string {
+	model := m.model
+	if model == "" {
+		model = "gemini"
+	}
+	mode := m.mode
+	if mode == "" {
+		mode = "ask"
+	}
+	line := model + "  ·  " + mode
+	if m.sessionTokens >= 1000 {
+		line += fmt.Sprintf("  ·  %.1fk tokens", float64(m.sessionTokens)/1000)
+	} else if m.sessionTokens > 0 {
+		line += fmt.Sprintf("  ·  %d tokens", m.sessionTokens)
+	}
+	return m.st.Dim.Render(line)
 }
 
 // lineCount counts the display lines in s.

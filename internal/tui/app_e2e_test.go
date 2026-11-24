@@ -432,3 +432,25 @@ func TestTUI_ModeSwitchClearsAutoApprove(t *testing.T) {
 		t.Fatal("switching mode did not clear the don't-ask-again grant")
 	}
 }
+
+func TestTUI_StatusLineAndTokens(t *testing.T) {
+	runner := func(ctx context.Context, p string) <-chan SessionEvent {
+		ch := make(chan SessionEvent, 2)
+		ch <- EvDone{Outcome: "done", Text: "hi", Tokens: 1500}
+		close(ch)
+		return ch
+	}
+	m := New(true, WithContext("gemini-test", "auto", "/w"), WithRunner(runner))
+	if !strings.Contains(m.statusLine(), "gemini-test") || !strings.Contains(m.statusLine(), "auto") {
+		t.Fatalf("status line missing model/mode: %q", m.statusLine())
+	}
+	m = typeStr(m, "hi")
+	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = drainTurn(m, cmd)
+	if m.sessionTokens != 1500 {
+		t.Fatalf("sessionTokens = %d, want 1500", m.sessionTokens)
+	}
+	if !strings.Contains(m.statusLine(), "1.5k tokens") {
+		t.Fatalf("status line missing tokens: %q", m.statusLine())
+	}
+}
