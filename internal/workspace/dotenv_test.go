@@ -73,3 +73,18 @@ func TestSecretScanReportsTruncation(t *testing.T) {
 		t.Fatal("an oversized secret file was skipped without reporting truncation")
 	}
 }
+
+// A value is kept visible only when nothing but the value is on the line: text
+// after a closing quote or an inline comment keeps the line redacted, because a
+// loader may read that tail as part of the value.
+func TestDotenvTailKeepsLineRedacted(t *testing.T) {
+	red := RedactSecretFileContent("DEBUG=\"true\"tailSecret99\nFLAG=true # note\nPORT=3000\nOK=\"true\"")
+	for _, leak := range []string{"tailSecret99", "# note"} {
+		if strings.Contains(red, leak) {
+			t.Errorf("a line with a tail after its value stayed visible (%q):\n%s", leak, red)
+		}
+	}
+	if !strings.Contains(red, "PORT=3000") || !strings.Contains(red, `OK="true"`) {
+		t.Errorf("plain benign values should stay visible:\n%s", red)
+	}
+}

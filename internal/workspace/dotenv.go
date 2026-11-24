@@ -73,7 +73,8 @@ func parseDotenv(content string) []envEntry {
 
 // scanQuoted reads s up to the closing quote q and returns the text inside it
 // (escapes expanded in double quotes) and whether the quote closed on this line.
-// Anything after the closing quote is a comment and is dropped.
+// What follows the closing quote is not part of the value; benign() refuses to
+// keep a line whose tail is anything but a comment.
 func scanQuoted(s string, q byte) (string, bool) {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
@@ -109,6 +110,14 @@ func stripInlineComment(v string) string {
 		}
 	}
 	return strings.TrimSpace(v)
+}
+
+// benign reports whether an entry may stay visible: it parsed, and both the
+// loader's value and the raw text are benign. Requiring the raw text too means
+// an inline comment or anything after a closing quote keeps the line redacted,
+// so a loader that reads the tail differently cannot expose it (fail closed).
+func (e envEntry) benign() bool {
+	return e.Parsed && isBenignValue(e.Key, e.Value) && isBenignValue(e.Key, e.Raw)
 }
 
 // secretForms is every form of an entry's value that may appear in a tool's

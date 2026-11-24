@@ -125,3 +125,27 @@ func TestProxySetPolicyTakesEffect(t *testing.T) {
 		t.Fatalf("after SetPolicy denied the host, the proxy still forwarded it (status %d)", resp.StatusCode)
 	}
 }
+
+// Host spellings that reach the same server match the same rules: case, a
+// trailing dot, IPv6 brackets, and a request with no port against a deny that
+// names one (SBX-4).
+func TestNetworkHostNormalisation(t *testing.T) {
+	np := NetworkPolicy{AllowHosts: []string{"api.example.com", "pinned.example.com:443", "::1"},
+		DenyHosts: []string{"blocked.example.com:443"}}
+	for host, want := range map[string]bool{
+		"API.Example.com.:443":   true,
+		"pinned.example.com:443": true,
+		"pinned.example.com:80":  false,
+		"[::1]:8080":             true,
+		"blocked.example.com:80": false,
+		"evil-api.example.com":   false,
+	} {
+		if got := np.Allows(host); got != want {
+			t.Errorf("Allows(%q) = %v, want %v", host, got, want)
+		}
+	}
+	np.AllowHosts = append(np.AllowHosts, "blocked.example.com")
+	if np.Allows("blocked.example.com:80") {
+		t.Error("a deny naming port 443 left port 80 open")
+	}
+}

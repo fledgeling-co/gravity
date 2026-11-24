@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"net"
 	"strings"
 )
 
@@ -26,36 +27,44 @@ type NetworkPolicy struct {
 
 // Allows reports whether a sandboxed command may connect to host (SBX-4). A bare
 // host in the policy matches that host on any port; a host:port in the policy
-// matches only that port. Matching is exact (case-folded), never a suffix, so
-// "api.example.com" never implies "evil-api.example.com".
+// matches only that port. Matching is exact after normalising case, a trailing
+// dot and IPv6 brackets — never a suffix, so "api.example.com" never implies
+// "evil-api.example.com". A deny entry refuses its host on every port, whatever
+// port it names: deny wins (POL-1), and failing closed is its safe reading.
 func (p NetworkPolicy) Allows(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
+	h, port := normHost(host)
 	if h == "" {
 		return false
 	}
-	return !hostListMatches(p.DenyHosts, h) && hostListMatches(p.AllowHosts, h)
-}
-
-// hostListMatches reports whether h (host or host:port, lower-case) matches an
-// entry: a bare host matches it on any port, a host:port only that port.
-func hostListMatches(list []string, h string) bool {
-	hostOnly := h
-	if i := strings.LastIndex(h, ":"); i >= 0 {
-		hostOnly = h[:i]
+	for _, d := range p.DenyHosts {
+		if dh, _ := normHost(d); dh != "" && dh == h {
+			return false
+		}
 	}
-	for _, a := range list {
-		a = strings.ToLower(strings.TrimSpace(a))
-		if a == "" {
+	for _, a := range p.AllowHosts {
+		ah, aport := normHost(a)
+		if ah == "" || ah != h {
 			continue
 		}
-		if a == h {
-			return true // exact host:port (or exact host when the request had none)
-		}
-		if !strings.Contains(a, ":") && a == hostOnly {
-			return true // bare host in policy matches any port
+		if aport == "" || aport == port {
+			return true
 		}
 	}
 	return false
+}
+
+// normHost splits host[:port] into a canonical host (lower case, no trailing
+// dot, no IPv6 brackets) and its port, "" when none was given.
+func normHost(s string) (host, port string) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return "", ""
+	}
+	if hh, pp, err := net.SplitHostPort(s); err == nil {
+		s, port = hh, pp
+	}
+	s = strings.TrimSuffix(strings.Trim(s, "[]"), ".")
+	return s, port
 }
 
 // NetworkEnabled reports whether any network is permitted (SBX-4). Off by default.

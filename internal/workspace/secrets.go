@@ -66,7 +66,7 @@ func RedactSecretFileContent(content string) string {
 			lines[e.Start] = "<redacted:secret>" // fail closed on anything not KEY=VALUE
 			continue
 		}
-		if isBenignValue(e.Key, e.Value) {
+		if e.benign() {
 			continue
 		}
 		lines[e.Start] = e.Prefix + "=<redacted:secret>"

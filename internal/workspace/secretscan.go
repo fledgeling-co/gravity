@@ -76,7 +76,7 @@ func SecretValues(root string, skip func(rel string, dir bool) bool) (vals []str
 			return nil
 		}
 		for _, e := range parseDotenv(string(data)) {
-			if e.Parsed && isBenignValue(e.Key, e.Value) {
+			if e.benign() {
 				continue
 			}
 			for _, f := range e.secretForms() { // an unparsed line is a value: fail closed

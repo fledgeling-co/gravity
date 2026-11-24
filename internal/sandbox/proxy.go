@@ -87,7 +87,15 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "gravity sandbox proxy: expected an absolute URL", http.StatusBadRequest)
 		return
 	}
-	if !p.allows(r.URL.Host) {
+	target := r.URL.Host
+	if r.URL.Port() == "" { // match the port the request will actually reach
+		def := "80"
+		if r.URL.Scheme == "https" {
+			def = "443"
+		}
+		target = net.JoinHostPort(r.URL.Hostname(), def)
+	}
+	if !p.allows(target) {
 		p.refuse(w, r.URL.Host)
 		return
 	}
