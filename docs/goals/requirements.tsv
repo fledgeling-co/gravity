@@ -138,10 +138,10 @@ PLAN-1	done	internal/plan Plan: id/text/status(pending/in_progress/done/blocked)
 PLAN-2	done	internal/plan Offering: update_plan offered per-model with a default; TestOffering
 PLAN-3	done	internal/plan Artifacts task.md/implementation_plan.md/walkthrough.md on request; TestArtifactsAndStages
 PLAN-4	done	internal/plan PlanModeStages (explore→propose→approve→implement) + policy.ModePlan; TestArtifactsAndStages
-POL-1	done	internal/policy Policy.Evaluate deny-wins + Merge repo-narrows-user; Mode.Permit §12.2 matrix; TestPolicyDenyWins, TestMergeRepoNarrows, TestModePermit
-POL-2	done	internal/policy HeadlessDecide: Ask→needs_approval with the action + SuggestRule; TestHeadlessDecide, TestSuggestRule
+POL-1	done	internal/policy Evaluate (deny-wins) + Merge + the new JSON loader (LoadFile for .gravity/policy.json and ~/.config/gravity/policy.json) WIRED into the loop's gate via l.Policy/gateCall; JSON not YAML to keep zero extra deps; TestGatePolicyRules, TestPolicyDenyWins
+POL-2	done	internal/policy HeadlessDecide path: an un-allowed action in a non-auto mode ends the run needing approval with the action; the loop's gateCall returns NeedsApproval which headless surfaces as the approval-required end; TestHeadlessDecide
 POL-3	done	internal/policy Review.Decide computes allow/ask/deny from reversibility+blast_radius+needs_inspection; FailClosed=Ask; TestReviewDecide
-POL-4	done	internal/policy IsDestructive deterministic classifier (rm -rf, force-push, hard reset, DROP, kill, dd, guardrail edits) + IsReadOnly; TestIsDestructive, TestIsReadOnly
+POL-4	done	internal/policy IsDestructive WIRED into the loop gate (gateCall): a destructive run_command (rm -rf, force-push, DROP, dd, guardrail edit) needs approval in EVERY mode, even auto; gty policy check reports it; TestGateDestructiveNeedsApproval, TestIsDestructive
 POL-5	done	internal/policy TruncationNotice tells the reviewer N bytes hidden, treat as unverified; TestTruncationNotice
 POL-6	done	internal/policy Scope once/session/policy, DefaultScope=once (POL-6)
 PROMPT-1	done	internal/prompt Sections: 10 ordered sections per §6 table; TestSectionsOrder

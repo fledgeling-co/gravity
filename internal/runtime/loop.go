@@ -17,6 +17,7 @@ import (
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/plan"
+	"github.com/lprhodes/gravity/internal/policy"
 	"github.com/lprhodes/gravity/internal/sandbox"
 	"github.com/lprhodes/gravity/internal/session"
 	"github.com/lprhodes/gravity/internal/shell"
@@ -67,6 +68,9 @@ type Loop struct {
 	// Instructions is the assembled GEMINI.md/CLAUDE.md/AGENTS.md content for this
 	// workspace (CTX-7), placed in the first user turn before the prompt (CTX-1).
 	Instructions string
+	// Policy is the merged allow/deny policy consulted in the gate (POL-1/2); the
+	// zero value matches nothing, so mode-only gating applies.
+	Policy policy.Policy
 	// ViewBudget is the working-view token budget that triggers compaction (CTX-4);
 	// 0 uses ctx.DefaultViewBudgetTokens.
 	ViewBudget int
@@ -255,8 +259,10 @@ func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) ([]mode
 	for _, c := range calls {
 		l.record(session.EventToolCall, map[string]any{"name": c.Name, "args": c.Args})
 
-		// Permission gate (§12.2): never execute a call the mode does not allow.
-		switch Gate(l.Mode, c.Name) {
+		// Permission gate (§12.2) + policy (POL): never execute a call the mode or a
+		// policy rule forbids; a deterministically destructive command needs approval
+		// in every mode (POL-4).
+		switch l.gateCall(c) {
 		case Deny:
 			res := ToolResult{Output: c.Name + " is not allowed in " + string(l.effectiveMode()) + " mode", IsError: true}
 			responses = append(responses, l.responsePart(c, res))
@@ -471,4 +477,33 @@ func endsWithQuestion(text string) bool {
 		}
 	}
 	return false
+}
+
+// gateCall combines the permission-mode gate (§12.2) with policy (POL): an
+// explicit policy rule can deny or pre-approve an action (deny wins, POL-1/2), and
+// a deterministically destructive run_command needs approval in every mode, even
+// auto (POL-4), so a recursive delete or a force-push never runs unseen.
+func (l *Loop) gateCall(c model.FunctionCall) Verdict {
+	base := Gate(l.Mode, c.Name)
+	cmd, _ := c.Args["command"].(string)
+	// Policy rules, when a policy is loaded: an explicit Deny wins over everything;
+	// an explicit Allow lifts an approval the mode would otherwise require.
+	act := policy.Action{Tool: c.Name, Command: cmd, Path: argString(c.Args, "path")}
+	if dec, ok := l.Policy.Evaluate(act); ok {
+		switch dec {
+		case policy.Deny:
+			return Deny
+		case policy.Allow:
+			if base == NeedsApproval {
+				base = Allow
+			}
+		}
+	}
+	// POL-4: a destructive command needs approval in every mode.
+	if c.Name == "run_command" && cmd != "" {
+		if destructive, _ := policy.IsDestructive(cmd); destructive && base == Allow {
+			return NeedsApproval
+		}
+	}
+	return base
 }

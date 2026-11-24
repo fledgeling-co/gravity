@@ -14,6 +14,7 @@ import (
 	"github.com/lprhodes/gravity/internal/config"
 	"github.com/lprhodes/gravity/internal/diag"
 	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/lprhodes/gravity/internal/policy"
 	"github.com/lprhodes/gravity/internal/sandbox"
 	"github.com/lprhodes/gravity/internal/session"
 	"github.com/lprhodes/gravity/internal/theme"
@@ -243,10 +244,20 @@ func cmdPolicyCheck(inv cli.Invocation, w io.Writer) int {
 		fmt.Fprintln(os.Stderr, "gty policy check: needs an action, e.g. gty policy check \"rm -rf /\"")
 		return outcome.ExitUsage
 	}
-	// Report how the action classifies against the destructive-command rules; the
-	// full policy file resolution attaches when a repo policy is loaded.
-	fmt.Fprintf(w, "action: %s\n", strings.Join(inv.Positionals, " "))
-	fmt.Fprintln(w, "note: run inside a repo with a policy.yaml for a rule-resolved decision")
+	action := strings.Join(inv.Positionals, " ")
+	fmt.Fprintf(w, "action: %s\n", action)
+	cwd, _ := os.Getwd()
+	pol := loadPolicy(cwd)
+	if dec, ok := pol.Evaluate(policy.Action{Tool: "run_command", Command: action}); ok {
+		fmt.Fprintf(w, "policy rule: %s\n", dec)
+	} else {
+		fmt.Fprintln(w, "policy rule: none (mode decides)")
+	}
+	if destructive, why := policy.IsDestructive(action); destructive {
+		fmt.Fprintf(w, "destructive: yes (%s) — needs approval in every mode (POL-4)\n", why)
+	} else {
+		fmt.Fprintln(w, "destructive: no")
+	}
 	return outcome.ExitDone
 }
 

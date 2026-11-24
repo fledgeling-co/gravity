@@ -17,6 +17,7 @@ import (
 	"github.com/lprhodes/gravity/internal/model/modeltest"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/plan"
+	"github.com/lprhodes/gravity/internal/policy"
 	"github.com/lprhodes/gravity/internal/shell"
 	"github.com/lprhodes/gravity/internal/workspace"
 )
@@ -459,4 +460,31 @@ func TestMCPLazyDialFromManifest(t *testing.T) {
 		t.Errorf("a call after idle-stop should re-dial: %v", err)
 	}
 	lc.Close()
+}
+
+// POL-4: a destructive command needs approval even in auto mode; a safe one runs.
+func TestGateDestructiveNeedsApproval(t *testing.T) {
+	l, _ := newLoop(t, nil)
+	l.Mode = ModeAuto
+	if v := l.gateCall(call("run_command", map[string]any{"command": "rm -rf /tmp/x"})); v != NeedsApproval {
+		t.Errorf("a destructive command must need approval even in auto (POL-4), got %v", v)
+	}
+	if v := l.gateCall(call("run_command", map[string]any{"command": "go test ./..."})); v != Allow {
+		t.Errorf("a safe command should run in auto, got %v", v)
+	}
+}
+
+// POL-1/2: a policy deny rule overrides the mode; an allow lifts an approval.
+func TestGatePolicyRules(t *testing.T) {
+	l, _ := newLoop(t, nil)
+	l.Mode = ModeAuto
+	l.Policy = policy.Policy{Rules: []policy.Rule{{Effect: policy.Deny, CommandPrefix: "curl"}}}
+	if v := l.gateCall(call("run_command", map[string]any{"command": "curl http://x"})); v != Deny {
+		t.Errorf("a policy deny must win, got %v", v)
+	}
+	l.Mode = ModeAsk
+	l.Policy = policy.Policy{Rules: []policy.Rule{{Effect: policy.Allow, CommandPrefix: "ls"}}}
+	if v := l.gateCall(call("run_command", map[string]any{"command": "ls -la"})); v != Allow {
+		t.Errorf("a policy allow should lift the ask-mode approval, got %v", v)
+	}
 }

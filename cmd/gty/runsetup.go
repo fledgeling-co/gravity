@@ -6,12 +6,15 @@ import (
 	"os"
 
 	"github.com/lprhodes/gravity/internal/account"
+	"github.com/lprhodes/gravity/internal/config"
 	"github.com/lprhodes/gravity/internal/errs"
 	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/lprhodes/gravity/internal/policy"
 	"github.com/lprhodes/gravity/internal/prompt"
 	"github.com/lprhodes/gravity/internal/runtime"
+	"path/filepath"
 )
 
 // prepareLoop builds a fully-wired loop for a non-TUI run (headless or
@@ -76,6 +79,7 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 		return nil, nil, outcome.ExitError
 	}
 	l.Mode = mode
+	l.Policy = loadPolicy(cwd)       // POL-1
 	l.EnvSnapshot = envSnapshot(cwd) // LOOP-7
 	l.Exec.LSP = lspServers()        // EDIT-8
 	mcpEnv.ApplyTo(l)
@@ -95,4 +99,11 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 		}
 	}
 	return l, mcpEnv, 0
+}
+
+// loadPolicy merges the user and repo policy files (POL-1), repo narrowing user.
+func loadPolicy(cwd string) policy.Policy {
+	user, _ := policy.LoadFile(filepath.Join(config.ConfigDir(), "policy.json"))
+	repo, _ := policy.LoadFile(filepath.Join(config.RepoOverrideDir(cwd), "policy.json"))
+	return policy.Merge(user, repo)
 }
