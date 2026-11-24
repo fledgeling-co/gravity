@@ -78,7 +78,11 @@ type EvApproval struct {
 	Detail      string
 	Preview     []DiffLine
 	Destructive bool
-	Reply       chan ApprovalDecision
+	// Rule is the exact allow rule option 3 would add, in words ("the command
+	// npm test", "edits to routes/auth.ts"); empty when no narrow rule exists, and
+	// then option 3 is not offered.
+	Rule  string
+	Reply chan ApprovalDecision
 }
 
 func (EvText) sessionEvent()      {}

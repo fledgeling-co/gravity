@@ -521,7 +521,17 @@ func TestTUI_CtrlCStopsRunningTurn(t *testing.T) {
 
 func approvalEvent(destructive bool) (EvApproval, chan ApprovalDecision) {
 	reply := make(chan ApprovalDecision, 1)
-	return EvApproval{Tool: "run_command", Subject: "npm test", Destructive: destructive, Reply: reply}, reply
+	return EvApproval{Tool: "run_command", Subject: "npm test", Destructive: destructive,
+		Rule: "the command npm test", Reply: reply}, reply
+}
+
+// pastGrace lets a test answer an approval at once (the real UI ignores keys
+// for approvalGrace after it appears).
+func pastGrace(m Model) Model {
+	if m.approval != nil {
+		m.approval.at = time.Time{}
+	}
+	return m
 }
 
 func TestTUI_ApprovalApprove(t *testing.T) {
@@ -544,7 +554,8 @@ func TestTUI_ApprovalApprove(t *testing.T) {
 			t.Fatalf("approval is missing %q:\n%s", want, view)
 		}
 	}
-	m, cmd = updC(m, tea.KeyMsg{Type: tea.KeyEnter}) // ❯ 1. Yes
+	m = pastGrace(m)
+	m, cmd = updC(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")}) // 1. Yes
 	m = drainTurn(m, cmd)
 	if d := <-reply; d != ApproveOnce {
 		t.Fatalf("decision = %v, want ApproveOnce", d)
@@ -555,19 +566,23 @@ func TestTUI_ApprovalApprove(t *testing.T) {
 }
 
 func TestTUI_ApprovalCursorAndScopes(t *testing.T) {
+	// The cursor starts on the last option, No (design main-approval).
 	for _, tc := range []struct {
 		keys []tea.KeyMsg
 		want ApprovalDecision
 	}{
-		{[]tea.KeyMsg{{Type: tea.KeyDown}, {Type: tea.KeyEnter}}, ApproveSession},
-		{[]tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune("3")}}, ApproveAndRule},
-		{[]tea.KeyMsg{{Type: tea.KeyUp}, {Type: tea.KeyEnter}}, Decline}, // wraps to the last option
+		{[]tea.KeyMsg{{Type: tea.KeyEnter}}, Decline},
 		{[]tea.KeyMsg{{Type: tea.KeyEsc}}, Decline},
+		{[]tea.KeyMsg{{Type: tea.KeyDown}, {Type: tea.KeyEnter}}, ApproveOnce}, // wraps to the first option
+		{[]tea.KeyMsg{{Type: tea.KeyUp}, {Type: tea.KeyEnter}}, ApproveAndRule},
+		{[]tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune("2")}}, ApproveSession},
+		{[]tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune("3")}}, ApproveAndRule},
 	} {
 		ev, reply := approvalEvent(false)
 		m := New(true)
 		m.running = true
 		m, _ = updC(m, ev)
+		m = pastGrace(m)
 		for _, k := range tc.keys {
 			m, _ = updC(m, k)
 		}
@@ -577,11 +592,63 @@ func TestTUI_ApprovalCursorAndScopes(t *testing.T) {
 	}
 }
 
+func TestTUI_ApprovalIgnoresKeysTypedBeforeItAppeared(t *testing.T) {
+	ev, reply := approvalEvent(false)
+	m := New(true)
+	m.running = true
+	m, _ = updC(m, ev)
+	for _, k := range []tea.KeyMsg{{Type: tea.KeyEnter}, {Type: tea.KeyRunes, Runes: []rune("1")}, {Type: tea.KeyRunes, Runes: []rune("y")}} {
+		m, _ = updC(m, k) // inside the grace window: these were typed for the next prompt
+	}
+	select {
+	case d := <-reply:
+		t.Fatalf("an in-flight keystroke answered the approval: %v", d)
+	default:
+	}
+	if m.approval == nil {
+		t.Fatal("the approval closed on a keystroke typed before it appeared")
+	}
+}
+
+func TestTUI_ApprovalOffersPolicyRuleOnlyWhenNarrow(t *testing.T) {
+	reply := make(chan ApprovalDecision, 1)
+	m := New(true)
+	m.running = true
+	m, _ = updC(m, EvApproval{Tool: "mcp_invoke", Subject: "x", Reply: reply}) // no Rule
+	if strings.Contains(m.View(), "add an allow rule") {
+		t.Fatal("option 3 was offered without a narrow rule")
+	}
+	ev, _ := approvalEvent(false)
+	m2 := New(true)
+	m2.running = true
+	m2, _ = updC(m2, ev)
+	if !strings.Contains(m2.View(), "add an allow rule to policy: the command npm test") {
+		t.Fatalf("option 3 does not name the exact rule:\n%s", m2.View())
+	}
+}
+
+func TestTUI_ToolOutputCannotInjectTerminalEscapes(t *testing.T) {
+	m := New(true)
+	m.running = true
+	evil := "ok\x1b[2J\x1b]0;pwned\x07\x1b[1;1Hfake prompt"
+	m, _ = updC(m, EvTool{Name: "run_command", Args: map[string]any{"command": "ls\x1b[2J"},
+		Output: "exit 0\n--- output ---\n" + evil})
+	m, _ = updC(m, EvText{Text: "model says \x1b[2J hi"})
+	m, _ = updC(m, EvDone{Outcome: "done"})
+	m.toggleExpand()
+	view := m.View()
+	for _, bad := range []string{"\x1b[2J", "\x1b]0;", "\x1b[1;1H", "\x07"} {
+		if strings.Contains(view, bad) {
+			t.Fatalf("an injected control sequence %q reached the screen", bad)
+		}
+	}
+}
 func TestTUI_ApprovalRememberAutoApproves(t *testing.T) {
 	ev, r1 := approvalEvent(false)
 	m := New(true)
 	m.running = true
 	m, _ = updC(m, ev)
+	m = pastGrace(m)
 	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
 	if <-r1 != ApproveSession || !m.autoApprove {
 		t.Fatal("option 2 did not set don't-ask-again")

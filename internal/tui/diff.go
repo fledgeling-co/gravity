@@ -142,7 +142,7 @@ func (m Model) renderDiff(d []DiffLine, width, max int) []string {
 		if l.Kind == '-' {
 			num = l.Old
 		}
-		row := fmt.Sprintf("%5d %c %s", num, l.Kind, strings.ReplaceAll(l.Text, "\t", "    "))
+		row := fmt.Sprintf("%5d %c %s", num, l.Kind, cleanLine(l.Text))
 		if lipgloss.Width(row) > bandW {
 			row = ansi.Truncate(row, bandW-1, "…")
 		}

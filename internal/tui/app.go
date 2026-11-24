@@ -59,7 +59,13 @@ type approvalState struct {
 	ev   EvApproval
 	opts []ApprovalDecision
 	idx  int
+	at   time.Time // when it appeared; keys inside approvalGrace are ignored
 }
+
+// approvalGrace swallows keystrokes that were already in flight when an approval
+// appeared — the user typing their next prompt — so a stray Enter, digit or y is
+// never taken as consent.
+const approvalGrace = 400 * time.Millisecond
 
 // Model is the root application model. It is copied on every update, so all
 // mutable buffers it shares across copies are held by pointer.
@@ -508,6 +514,10 @@ func (m *Model) finishText() {
 
 // stepLabel is the running status line's description of a tool call.
 func stepLabel(name string, args map[string]any) string {
+	return cleanLine(rawStepLabel(name, args))
+}
+
+func rawStepLabel(name string, args map[string]any) string {
 	switch name {
 	case "run_command":
 		return "running " + argStr(args, "command")
@@ -566,11 +576,17 @@ func (m Model) handleEvent(ev SessionEvent) (Model, tea.Cmd) {
 			return m, waitForEvent(m.evCh)
 		}
 		m.finishText()
-		opts := []ApprovalDecision{ApproveOnce, ApproveSession, ApproveAndRule, Decline}
+		opts := []ApprovalDecision{ApproveOnce, ApproveSession}
+		if e.Rule != "" {
+			opts = append(opts, ApproveAndRule) // only when the rule it writes is narrow
+		}
+		opts = append(opts, Decline)
 		if e.Destructive {
 			opts = []ApprovalDecision{ApproveOnce, Decline}
 		}
-		m.approval = &approvalState{ev: e, opts: opts}
+		// The cursor starts on No (design main-approval): approving is a deliberate
+		// move, never the default.
+		m.approval = &approvalState{ev: e, opts: opts, idx: len(opts) - 1, at: time.Now()}
 		m.step = "waiting for your approval"
 		return m, nil // the pump resumes once the user answers
 	case EvDone:
@@ -647,6 +663,9 @@ func (m *Model) dropRunning(name string) {
 // ↑/↓ and Enter, or the option's number; Esc declines.
 func (m Model) handleApprovalKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	a := m.approval
+	if !a.at.IsZero() && time.Since(a.at) < approvalGrace {
+		return m, nil // typed before the question was on screen
+	}
 	choose := func(i int) (Model, tea.Cmd) {
 		d := a.opts[i]
 		a.ev.Reply <- d
@@ -691,13 +710,14 @@ func (m Model) handleApprovalKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	return m, nil
 }
 
-// approvalLabel is an option's text in the approval list (POL-6 scopes).
-func approvalLabel(d ApprovalDecision) string {
+// approvalLabel is an option's text in the approval list (POL-6 scopes); the
+// policy option names the exact rule it would write.
+func approvalLabel(d ApprovalDecision, rule string) string {
 	switch d {
 	case ApproveSession:
 		return "Yes, and don't ask again this session"
 	case ApproveAndRule:
-		return "Yes, and add an allow rule to policy"
+		return "Yes, and add an allow rule to policy: " + rule
 	case Decline:
 		return "No, tell gravity what to do differently"
 	}
@@ -710,16 +730,17 @@ func approvalLabel(d ApprovalDecision) string {
 func (m Model) approvalBlock(w int) []string {
 	a := m.approval
 	var lines []string
+	subject := cleanLine(a.ev.Subject)
 	if a.ev.Tool == "run_command" {
-		lines = append(lines, "  "+m.st.Strong.Render(a.ev.Subject))
+		lines = append(lines, "  "+m.st.Strong.Render(subject))
 	} else {
-		lines = append(lines, m.st.Accent.Render("● "+displayName(a.ev.Tool)+"("+a.ev.Subject+")"))
+		lines = append(lines, m.st.Accent.Render("● "+displayName(a.ev.Tool)+"("+subject+")"))
 		if len(a.ev.Preview) > 0 {
 			lines = append(lines, m.renderDiff(a.ev.Preview, w, 12)...)
 		}
 	}
 	if a.ev.Detail != "" {
-		lines = append(lines, m.st.Dim.Render("  "+a.ev.Detail))
+		lines = append(lines, m.st.Dim.Render("  "+cleanLine(a.ev.Detail)))
 	}
 	q := "Do you want to run this command?"
 	switch a.ev.Tool {
@@ -736,7 +757,7 @@ func (m Model) approvalBlock(w int) []string {
 	}
 	lines = append(lines, "", q)
 	for i, d := range a.opts {
-		label := fmt.Sprintf("%d. %s", i+1, approvalLabel(d))
+		label := fmt.Sprintf("%d. %s", i+1, approvalLabel(d, cleanLine(a.ev.Rule)))
 		if i == a.idx {
 			lines = append(lines, m.st.Accent.Render("❯ "+label))
 		} else {
@@ -871,7 +892,7 @@ func (m Model) liveLines() []string {
 		if len(top) > 0 {
 			top = append(top, "")
 		}
-		top = append(top, strings.Split(m.md.render(m.cur.String(), w, m.caps.NoColor), "\n")...)
+		top = append(top, strings.Split(m.md.render(clean(m.cur.String()), w, m.caps.NoColor), "\n")...)
 	}
 	// A pending approval sits inline after the transcript, at the command it asks
 	// about (design main-approval).

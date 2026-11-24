@@ -219,9 +219,10 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// paletteWindow is how many command rows show at once (slash frame); the list
-// scrolls to keep the selection visible.
-const paletteWindow = 7
+// paletteWindow is how many command rows show at once: three, by the owner's
+// direction (the slash frame draws seven); the list scrolls to keep the
+// selection visible and the bottom rule shows the position.
+const paletteWindow = 3
 
 // viewPalette renders the command palette as the bordered "commands" panel of
 // the slash frame: a scrolling window of rows with the selection marked ❯.

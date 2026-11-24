@@ -79,7 +79,7 @@ func TestLayout_PaletteSitsAboveInput(t *testing.T) {
 	lines := plainLines(m)
 	top := boxTop(lines)
 	above := strings.Join(lines[max(0, top-9):top], "\n")
-	if !strings.Contains(above, "commands") || !strings.Contains(above, "/model") {
+	if !strings.Contains(above, "commands") || !strings.Contains(above, "/mcp") {
 		t.Fatalf("palette is not directly above the input:\n%s", above)
 	}
 	if len(lines) != 30 {

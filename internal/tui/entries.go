@@ -111,6 +111,10 @@ func argStr(args map[string]any, k string) string {
 
 // keyArg is the argument shown in the receipt: the path, query, command or kind.
 func keyArg(name string, args map[string]any) string {
+	return cleanLine(rawKeyArg(name, args))
+}
+
+func rawKeyArg(name string, args map[string]any) string {
 	switch name {
 	case "view_file", "view_file_outline", "edit", "write_to_file":
 		return argStr(args, "path")
@@ -178,6 +182,10 @@ func commandOutput(out string) (status string, lines []string) {
 
 // summary is the receipt's result line (TUI-8: the result size and duration).
 func (t *toolEntry) summary() string {
+	return cleanLine(t.rawSummary())
+}
+
+func (t *toolEntry) rawSummary() string {
 	if t.running {
 		return "running…"
 	}
@@ -269,7 +277,7 @@ func (m Model) todoRows(args map[string]any) []string {
 	var rows []string
 	for _, it := range items {
 		mm, _ := it.(map[string]any)
-		text := argStr(mm, "text")
+		text := cleanLine(argStr(mm, "text"))
 		switch argStr(mm, "status") {
 		case "done":
 			rows = append(rows, m.st.Dim.Render("☒ "+text))
@@ -353,7 +361,7 @@ func (m Model) renderTool(t *toolEntry, w int) []string {
 			body = append(body[:40], fmt.Sprintf("… %d more lines", len(body)-40))
 		}
 		for i := range body {
-			body[i] = m.st.Dim.Render(ansi.Truncate(body[i], w-6, "…"))
+			body[i] = m.st.Dim.Render(ansi.Truncate(cleanLine(body[i]), w-6, "…"))
 		}
 		return append(lines, m.connect(body)...)
 	}
@@ -424,6 +432,7 @@ func (m Model) renderOutcome(d *EvDone) []string {
 // renderError renders an error in the ERR-4 shape (design main-error): what
 // happened, then what to do, then the reason code dimmed.
 func (m Model) renderError(e errView, w int) []string {
+	e = errView{happened: cleanLine(e.happened), detail: cleanLine(e.detail), fix: cleanLine(e.fix), reason: cleanLine(e.reason)}
 	lines := []string{m.errStyle().Render("✗ " + ansi.Wrap(e.happened, w-2, ""))}
 	if e.detail != "" {
 		lines = append(lines, m.st.Dim.Render("  "+e.detail))
@@ -441,15 +450,15 @@ func (m Model) renderError(e errView, w int) []string {
 func (m Model) renderEntry(e entry, w int) []string {
 	switch e.kind {
 	case entUser:
-		return wrapTo(m.st.Accent.Render("› ")+m.st.Strong.Render(e.text), w)
+		return wrapTo(m.st.Accent.Render("› ")+m.st.Strong.Render(clean(e.text)), w)
 	case entText:
-		return strings.Split(m.md.render(e.text, w, m.caps.NoColor), "\n")
+		return strings.Split(m.md.render(clean(e.text), w, m.caps.NoColor), "\n")
 	case entTool:
 		return m.renderTool(e.tool, w)
 	case entTopic:
-		lines := []string{m.st.Strong.Render("▸ " + e.text)}
+		lines := []string{m.st.Strong.Render("▸ " + cleanLine(e.text))}
 		if e.sub != "" {
-			lines = append(lines, m.st.Dim.Render("  "+e.sub))
+			lines = append(lines, m.st.Dim.Render("  "+cleanLine(e.sub)))
 		}
 		return lines
 	case entOutcome:
@@ -461,12 +470,12 @@ func (m Model) renderEntry(e entry, w int) []string {
 	default: // note
 		if e.block {
 			var out []string
-			for _, l := range strings.Split(e.text, "\n") {
+			for _, l := range strings.Split(clean(e.text), "\n") {
 				out = append(out, wrapTo(m.st.Dim.Render(l), w)...)
 			}
 			return out
 		}
-		return wrapTo(m.st.Dim.Render("· "+e.text), w)
+		return wrapTo(m.st.Dim.Render("· "+cleanLine(e.text)), w)
 	}
 }
 

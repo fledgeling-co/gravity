@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,6 +88,9 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 		l.Approve = func(call model.FunctionCall) bool {
 			reply := make(chan tui.ApprovalDecision, 1)
 			ev := tui.EvApproval{Tool: call.Name, Destructive: destructiveCall(call), Reply: reply}
+			if _, label, ok := narrowRule(call); ok {
+				ev.Rule = label
+			}
 			if call.Name == "run_command" {
 				ev.Subject = sanitizeApproval(argOf(call, "command"))
 				ev.Detail = commandDetail(call, cwd)
@@ -157,8 +161,8 @@ func commandDetail(c model.FunctionCall, cwd string) string {
 		dir = string(r[:20]) + "…" + string(r[len(r)-27:])
 	}
 	parts = append(parts, "runs in "+dir)
-	if argOf(c, "cwd") != "" {
-		parts = append(parts, "cwd "+argOf(c, "cwd"))
+	if cwdArg := argOf(c, "cwd"); cwdArg != "" {
+		parts = append(parts, "cwd "+sanitizeApproval(cwdArg))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -170,11 +174,35 @@ func displayDir(dir string) string {
 	return dir
 }
 
-// addAllowRule writes the rule that would allow this call to the user policy
-// file (POL-6 "add an allow rule to policy"), using the same suggestion the
-// headless needs_approval reason gives.
+// narrowRule is the allow rule an approval may write (POL-6), only when it is
+// narrow: the exact command for run_command, or the tool on the exact path for
+// an edit. Other tools (MCP, delegation) get no rule, so option 3 is not
+// offered for them. A destructive command is still asked every time whatever a
+// rule says (POL-4).
+func narrowRule(c model.FunctionCall) (policy.Rule, string, bool) {
+	switch c.Name {
+	case "run_command":
+		cmd := strings.TrimSpace(argOf(c, "command"))
+		if cmd == "" {
+			return policy.Rule{}, "", false
+		}
+		return policy.Rule{Effect: policy.Allow, CommandPrefix: cmd}, "the command " + sanitizeApproval(cmd), true
+	case "edit", "write_to_file":
+		path := strings.TrimSpace(argOf(c, "path"))
+		if path == "" {
+			return policy.Rule{}, "", false
+		}
+		return policy.Rule{Effect: policy.Allow, Tool: c.Name, PathPrefix: path}, "edits to " + sanitizeApproval(path), true
+	}
+	return policy.Rule{}, "", false
+}
+
+// addAllowRule writes the narrow rule for this call to the user policy file.
 func addAllowRule(c model.FunctionCall) error {
-	rule := policy.SuggestRule(policy.Action{Tool: c.Name, Command: argOf(c, "command"), Path: argOf(c, "path")})
+	rule, _, ok := narrowRule(c)
+	if !ok {
+		return fmt.Errorf("no narrow rule exists for %s", c.Name)
+	}
 	return policy.AppendRule(filepath.Join(config.ConfigDir(), "policy.json"), rule)
 }
 

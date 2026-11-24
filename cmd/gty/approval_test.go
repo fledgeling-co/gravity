@@ -32,3 +32,20 @@ func TestDestructiveCallFlags(t *testing.T) {
 		t.Fatal("ls flagged destructive")
 	}
 }
+
+func TestNarrowRuleIsExact(t *testing.T) {
+	r, label, ok := narrowRule(model.FunctionCall{Name: "run_command", Args: map[string]any{"command": "git push origin main"}})
+	if !ok || r.CommandPrefix != "git push origin main" {
+		t.Fatalf("rule = %+v ok=%v, want the exact command (not a two-token prefix like 'git push')", r, ok)
+	}
+	if !strings.Contains(label, "git push origin main") {
+		t.Fatalf("label %q does not name the exact command", label)
+	}
+	if _, _, ok := narrowRule(model.FunctionCall{Name: "mcp_invoke", Args: map[string]any{"name": "x"}}); ok {
+		t.Fatal("an MCP call got an allow rule; only commands and edits may")
+	}
+	r, _, ok = narrowRule(model.FunctionCall{Name: "edit", Args: map[string]any{"path": "routes/auth.ts"}})
+	if !ok || r.Tool != "edit" || r.PathPrefix != "routes/auth.ts" {
+		t.Fatalf("edit rule = %+v, want the edit tool on the exact path", r)
+	}
+}
