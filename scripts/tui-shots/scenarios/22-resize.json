@@ -1,0 +1,82 @@
+{
+ "name": "22-resize",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [
+  [
+   {
+    "text": "Hi \u2014 what should we work on?"
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ]
+ ],
+ "steps": [
+  [
+   "type",
+   "hello"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait",
+   1.0
+  ],
+  [
+   "resize",
+   80,
+   24
+  ],
+  [
+   "shot",
+   "80x24"
+  ],
+  [
+   "resize",
+   120,
+   36
+  ],
+  [
+   "shot",
+   "120x36"
+  ]
+ ],
+ "expect": {
+  "80x24": [
+   "tab accept"
+  ],
+  "120x36": [
+   "tab accept"
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ],
+ "once": {
+  "80x24": [
+   "\u203a hello",
+   "what should we work on"
+  ],
+  "120x36": [
+   "\u203a hello",
+   "what should we work on"
+  ]
+ }
+}

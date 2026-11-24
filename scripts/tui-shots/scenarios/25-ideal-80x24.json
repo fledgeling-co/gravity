@@ -1,0 +1,139 @@
+{
+ "name": "25-ideal-80x24",
+ "size": [
+  80,
+  24
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [
+  [
+   {
+    "text": "Adding a token-bucket limiter, then a test.\n"
+   },
+   {
+    "call": {
+     "name": "view_file",
+     "args": {
+      "path": "routes/auth.ts"
+     }
+    }
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ],
+  [
+   {
+    "call": {
+     "name": "edit",
+     "args": {
+      "path": "routes/auth.ts",
+      "edits": [
+       {
+        "target": "import { Router } from 'express'\n",
+        "replacement": "import { Router } from 'express'\nimport { rateLimit } from '../mw/limit'\n"
+       },
+       {
+        "target": "r.post('/login', loginHandler)",
+        "replacement": "const loginLimit = rateLimit({ max: 5, window: '1m' })\nr.post('/login', loginLimit, loginHandler)"
+       }
+      ]
+     }
+    }
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ],
+  [
+   {
+    "call": {
+     "name": "run_command",
+     "args": {
+      "command": "npm test"
+     }
+    }
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ],
+  [
+   {
+    "text": "Tests pass (14/14). Commit?"
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ]
+ ],
+ "steps": [
+  [
+   "key",
+   "shift+tab"
+  ],
+  [
+   "type",
+   "add a rate limiter to /login and test it"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait",
+   1.8
+  ],
+  [
+   "shot",
+   "approval-80"
+  ],
+  [
+   "type",
+   "1"
+  ],
+  [
+   "wait",
+   1.5
+  ],
+  [
+   "shot",
+   "ideal"
+  ]
+ ],
+ "expect": {
+  "approval-80": [
+   "npm test",
+   "Do you want to run this command?"
+  ],
+  "ideal": [
+   "Update(routes/auth.ts)",
+   "Bash(npm test)",
+   "accept",
+   "tab accept"
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ]
+}

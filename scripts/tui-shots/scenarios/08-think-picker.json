@@ -1,0 +1,57 @@
+{
+ "name": "08-think-picker",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [],
+ "steps": [
+  [
+   "type",
+   "/think"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "open"
+  ],
+  [
+   "type",
+   "high"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "set"
+  ]
+ ],
+ "expect": {
+  "open": [
+   "default",
+   "low",
+   "medium",
+   "high"
+  ],
+  "set": [
+   "high"
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ]
+}

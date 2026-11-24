@@ -1,0 +1,37 @@
+{
+ "name": "04-multiline-paste",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [],
+ "steps": [
+  [
+   "paste",
+   "line one\nline two\nline three"
+  ],
+  [
+   "shot",
+   "pasted"
+  ]
+ ],
+ "expect": {
+  "pasted": [
+   "line one",
+   "line two",
+   "line three"
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ]
+}

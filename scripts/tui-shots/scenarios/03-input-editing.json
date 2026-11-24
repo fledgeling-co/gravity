@@ -1,0 +1,81 @@
+{
+ "name": "03-input-editing",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [],
+ "steps": [
+  [
+   "type",
+   "fix the bug"
+  ],
+  [
+   "shot",
+   "typed"
+  ],
+  [
+   "key",
+   "left"
+  ],
+  [
+   "key",
+   "left"
+  ],
+  [
+   "key",
+   "left"
+  ],
+  [
+   "type",
+   "login "
+  ],
+  [
+   "shot",
+   "inserted-mid"
+  ],
+  [
+   "key",
+   "ctrl+a"
+  ],
+  [
+   "type",
+   "please "
+  ],
+  [
+   "shot",
+   "home-insert"
+  ],
+  [
+   "key",
+   "ctrl+u"
+  ],
+  [
+   "shot",
+   "cleared-to-start"
+  ]
+ ],
+ "expect": {
+  "typed": [
+   "fix the bug"
+  ],
+  "inserted-mid": [
+   "fix the login bug"
+  ],
+  "home-insert": [
+   "please fix the login bug"
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ]
+}

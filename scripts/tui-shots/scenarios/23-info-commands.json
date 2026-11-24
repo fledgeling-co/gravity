@@ -1,0 +1,67 @@
+{
+ "name": "23-info-commands",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [],
+ "steps": [
+  [
+   "type",
+   "/usage"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "usage"
+  ],
+  [
+   "type",
+   "/cost"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "cost"
+  ],
+  [
+   "type",
+   "/account"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "account"
+  ]
+ ],
+ "expect": {
+  "usage": [
+   "api-key"
+  ],
+  "cost": [
+   "this session",
+   "tokens"
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ]
+}

@@ -1,0 +1,58 @@
+{
+ "name": "16-error",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [
+  [
+   {
+    "error": 503,
+    "body": {
+     "error": {
+      "code": 503,
+      "status": "UNAVAILABLE",
+      "message": "The model is overloaded. Please try again later."
+     }
+    }
+   }
+  ]
+ ],
+ "steps": [
+  [
+   "type",
+   "deploy it to staging"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait",
+   1.2
+  ],
+  [
+   "shot",
+   "error"
+  ]
+ ],
+ "expect": {
+  "error": [
+   "\u2717",
+   "overloaded",
+   "reason"
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ]
+}

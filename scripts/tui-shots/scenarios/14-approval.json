@@ -1,0 +1,102 @@
+{
+ "name": "14-approval",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [
+  [
+   {
+    "text": "I'll run the test suite.\n"
+   },
+   {
+    "call": {
+     "name": "run_command",
+     "args": {
+      "command": "npm test"
+     }
+    }
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ],
+  [
+   {
+    "text": "Tests pass (14/14)."
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ]
+ ],
+ "steps": [
+  [
+   "type",
+   "run the tests"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait",
+   1.0
+  ],
+  [
+   "shot",
+   "asked"
+  ],
+  [
+   "key",
+   "down"
+  ],
+  [
+   "shot",
+   "moved"
+  ],
+  [
+   "type",
+   "1"
+  ],
+  [
+   "wait",
+   1.5
+  ],
+  [
+   "shot",
+   "ran"
+  ]
+ ],
+ "expect": {
+  "asked": [
+   "npm test",
+   "Do you want to run this command?",
+   "Yes",
+   "don't ask again",
+   "add an allow rule to policy: the command npm test",
+   "\u276f 4. No, tell gravity what to do differently"
+  ],
+  "ran": [
+   "Tests pass"
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ]
+}

@@ -1,0 +1,58 @@
+{
+ "name": "21-long-output-scrollback",
+ "size": [
+  100,
+  24
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [
+  [
+   {
+    "text": "line 01 of the long answer\nline 02 of the long answer\nline 03 of the long answer\nline 04 of the long answer\nline 05 of the long answer\nline 06 of the long answer\nline 07 of the long answer\nline 08 of the long answer\nline 09 of the long answer\nline 10 of the long answer\nline 11 of the long answer\nline 12 of the long answer\nline 13 of the long answer\nline 14 of the long answer\nline 15 of the long answer\nline 16 of the long answer\nline 17 of the long answer\nline 18 of the long answer\nline 19 of the long answer\nline 20 of the long answer\nline 21 of the long answer\nline 22 of the long answer\nline 23 of the long answer\nline 24 of the long answer\nline 25 of the long answer\nline 26 of the long answer\nline 27 of the long answer\nline 28 of the long answer\nline 29 of the long answer\nline 30 of the long answer\nline 31 of the long answer\nline 32 of the long answer\nline 33 of the long answer\nline 34 of the long answer\nline 35 of the long answer\nline 36 of the long answer\nline 37 of the long answer\nline 38 of the long answer\nline 39 of the long answer\nline 40 of the long answer\nline 41 of the long answer\nline 42 of the long answer\nline 43 of the long answer\nline 44 of the long answer\nline 45 of the long answer\nline 46 of the long answer\nline 47 of the long answer\nline 48 of the long answer\nline 49 of the long answer\nline 50 of the long answer\nline 51 of the long answer\nline 52 of the long answer\nline 53 of the long answer\nline 54 of the long answer\nline 55 of the long answer\nline 56 of the long answer\nline 57 of the long answer\nline 58 of the long answer\nline 59 of the long answer\nline 60 of the long answer\n"
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ]
+ ],
+ "steps": [
+  [
+   "type",
+   "list everything"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait",
+   1.5
+  ],
+  [
+   "shot",
+   "end"
+  ]
+ ],
+ "expect": {
+  "end": [
+   "line 60 of the long answer"
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ],
+ "scrollback_expect": [
+  "line 01 of the long answer"
+ ]
+}
