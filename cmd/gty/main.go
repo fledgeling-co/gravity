@@ -52,6 +52,8 @@ func run(args []string) int {
 	backend := ""         // --backend override: "", "subscription" or "api-key"
 	screenReader := false // --screen-reader: linear accessible session (TUI-13)
 	review := false       // --review: post-run diff review subagent (VER-2)
+	verbosity := "info"   // --verbosity: diagnostic log level (CLI-2, LOG-1)
+	logFile := ""         // --log-file: diagnostic log destination (LOG-1)
 	var rest []string
 
 	for i := 0; i < len(args); i++ {
@@ -80,6 +82,10 @@ func run(args []string) int {
 			permission = a[len("--permission="):]
 		case strings.HasPrefix(a, "--backend="):
 			backend = a[len("--backend="):]
+		case strings.HasPrefix(a, "--verbosity="):
+			verbosity = a[len("--verbosity="):]
+		case strings.HasPrefix(a, "--log-file="):
+			logFile = a[len("--log-file="):]
 		case a == "--screen-reader":
 			screenReader = true
 		case a == "--review":
@@ -93,6 +99,15 @@ func run(args []string) int {
 		runSplashDemo(rest[1:])
 		return 0
 	}
+
+	// Open the diagnostic log (LOG-1) before any run; a bad --verbosity is a usage
+	// error, everything else degrades to a discarding logger.
+	closeLog, logErr := initLogging(verbosity, logFile)
+	if logErr != nil {
+		fmt.Fprintln(os.Stderr, "gty:", logErr)
+		return outcome.ExitUsage
+	}
+	defer closeLog()
 
 	// Headless run (CLI-4): -p drives a task with no TUI.
 	if promptText != "" {
@@ -361,7 +376,8 @@ func tuiRunner(cwd, modelID string, newTransport func(allowExternal bool) (model
 			go func() { ch <- tui.EvErr{Err: err}; close(ch) }()
 			return ch
 		}
-		l.Mode = mode // the mode the user chose (TUI-11)
+		l.Mode = mode      // the mode the user chose (TUI-11)
+		l.Logger = diagLog // diagnostic log (LOG-1)
 		hist, editHist, turn := convo.begin()
 		l.History = hist            // continue the conversation (SESS-1)
 		l.Exec.Edit.Hist = editHist // record edits so /rewind can undo them (EDIT-10)

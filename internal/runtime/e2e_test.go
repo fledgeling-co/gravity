@@ -19,6 +19,7 @@ package runtime
 // which has its own tests.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -31,6 +32,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/lprhodes/gravity/internal/diag"
 	"github.com/lprhodes/gravity/internal/ext"
 	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
@@ -729,5 +731,16 @@ func TestE2E_UsageIsReported(t *testing.T) {
 	res := runLoop(t, l, "q")
 	if res.Usage.InputTokens != 10 || res.Usage.OutputTokens != 5 {
 		t.Fatalf("usage = %+v, want input 10 output 5 (end() used to zero it)", res.Usage)
+	}
+}
+
+func TestE2E_DiagnosticLogWritten(t *testing.T) {
+	l, _, _ := apiLoop(t, fakeReply{text: "ok"})
+	var buf bytes.Buffer
+	l.Logger = diag.New(&buf, diag.LevelInfo, nil)
+	runLoop(t, l, "hello")
+	s := buf.String()
+	if !strings.Contains(s, "run start") || !strings.Contains(s, "run outcome") {
+		t.Fatalf("diagnostic log missing the run lifecycle (LOG-1):\n%s", s)
 	}
 }

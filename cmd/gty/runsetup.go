@@ -91,6 +91,7 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 		return nil, nil, outcome.ExitError
 	}
 	l.Mode = mode
+	l.Logger = diagLog               // diagnostic log (LOG-1)
 	l.Policy = loadPolicy(cwd)       // POL-1
 	l.Limiter = concurrencyLimiter() // MODEL-13
 	l.EnvSnapshot = envSnapshot(cwd) // LOOP-7

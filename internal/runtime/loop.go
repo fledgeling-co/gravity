@@ -11,6 +11,7 @@ import (
 
 	"github.com/lprhodes/gravity/internal/config"
 	"github.com/lprhodes/gravity/internal/ctx"
+	"github.com/lprhodes/gravity/internal/diag"
 	"github.com/lprhodes/gravity/internal/edit"
 	"github.com/lprhodes/gravity/internal/ext"
 	"github.com/lprhodes/gravity/internal/loop"
@@ -86,6 +87,10 @@ type Loop struct {
 	// conversation across prompts rather than starting blank each time. Empty for a
 	// one-shot headless run.
 	History []model.Content
+	// Logger is the structured diagnostic log (LOG-1); nil disables logging. The
+	// loop logs the run's start and outcome and each model request's shape (never
+	// its content), all redacted by the logger (LOG-2).
+	Logger *diag.Logger
 
 	gate  loop.Gate
 	spent loop.Spent
@@ -134,6 +139,9 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 	// Persist the whole exchange back as history so the next prompt continues it (SESS-1).
 	defer func() { l.History = contents }()
 	l.record(session.EventUserTurn, map[string]any{"text": userPrompt})
+	if l.Logger != nil {
+		l.Logger.Info("run start", map[string]string{"model": l.Model, "mode": string(l.Mode), "prompt_bytes": fmt.Sprintf("%d", len(userPrompt))})
+	}
 
 	var finalText string
 	autoContinues := 0 // LOOP-3 auto-continuations used, bounded by MaxAutoContinuations
@@ -235,6 +243,10 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 
 // callModel streams one model response, accumulating parts, text and usage.
 func (l *Loop) callModel(ctx context.Context, req model.Request) (parts []model.Part, text string, usage model.Usage, err error) {
+	if l.Logger != nil {
+		// The request's shape only — never its content (LOG-1).
+		l.Logger.Debug("model request", map[string]string{"model": req.Model, "contents": fmt.Sprintf("%d", len(req.Contents))})
+	}
 	// Concurrency cap across the main loop, subagents and helper models (MODEL-13):
 	// a wide fan-out waits for a slot rather than bursting past the account's limit.
 	if l.Limiter != nil {
@@ -409,6 +421,9 @@ func (l *Loop) runDelegate(ctx context.Context, args map[string]any) ToolResult 
 
 func (l *Loop) end(o outcome.Outcome, reason, text string) Result {
 	l.record(session.EventOutcome, map[string]any{"outcome": string(o), "reason": reason})
+	if l.Logger != nil {
+		l.Logger.Info("run outcome", map[string]string{"outcome": string(o), "reason": reason, "turns": fmt.Sprintf("%d", l.spent.Turns)})
+	}
 	return Result{Outcome: o, Reason: reason, Text: text, Turns: l.spent.Turns, Usage: l.usage}
 }
 
