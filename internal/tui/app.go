@@ -96,6 +96,7 @@ type Model struct {
 	authStatus       string                                // status/error under the key prompt
 	capturingKey     bool                                  // /login asked to (re)enter a key
 	modeSet          func(string)                          // apply a permission-mode change to the runner
+	rewind           func() (string, error)                // undo the last turn (EDIT-10, SESS-3)
 	approving        bool                                  // a tool call awaits the user's decision (TUI-10)
 	approvalText     string                                // what is being approved
 	approvalDestruct bool                                  // the pending call is destructive (always asked)
@@ -197,6 +198,12 @@ func validMode(s string) bool {
 		}
 	}
 	return false
+}
+
+// WithRewind wires /rewind: undo the last turn's file edits and drop it from the
+// conversation (EDIT-10, SESS-3). It returns a status line to show.
+func WithRewind(fn func() (string, error)) Option {
+	return func(m *Model) { m.rewind = fn }
 }
 
 // New builds the root model. The splash is skipped when asked, or when the

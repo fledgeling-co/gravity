@@ -121,6 +121,11 @@ type Engine struct {
 	// syntax error is rolled back to the pre-edit content and reported, rather
 	// than left for the model to fix. Off by default.
 	AutoRevertOnSyntaxError bool
+	// Hist records a pre-edit snapshot of each file so /rewind can restore it
+	// (EDIT-10); nil disables recording. Turn tags each snapshot with the current
+	// conversation turn.
+	Hist *History
+	Turn int
 }
 
 // NewEngine builds an engine.
@@ -173,10 +178,16 @@ func (e *Engine) ApplyGated(path string, edits []Edit) (ApplyResult, error) {
 		// leave the file as it was; report the break and the revert
 		return ApplyResult{Rungs: rungs, Syntax: syn, Reverted: true}, nil
 	}
+	if e.Hist != nil {
+		e.Hist.Record(path, e.Turn, cur, true) // snapshot pre-edit state for /rewind (EDIT-10)
+	}
 	if err := atomicWrite(real, []byte(next)); err != nil {
 		return ApplyResult{Rungs: rungs, Syntax: syn}, err
 	}
 	e.tracker.Record(path, []byte(next))
+	if e.Hist != nil {
+		e.Hist.NoteWrite(path, []byte(next))
+	}
 	return ApplyResult{Rungs: rungs, Syntax: syn}, nil
 }
 
@@ -269,6 +280,8 @@ func (e *Engine) Write(path string, content []byte) error {
 	if err != nil {
 		return err
 	}
+	existed := false
+	var pre []byte
 	if fi, statErr := os.Stat(real); statErr == nil {
 		if fi.IsDir() {
 			return errs.New(errs.ReasonEditTargetNotUnique, "path is a directory: "+path,
@@ -286,11 +299,18 @@ func (e *Engine) Write(path string, content []byte) error {
 			return errs.New(errs.ReasonEditStaleRead, "file changed since it was read: "+path,
 				map[string]string{"path": path})
 		}
+		existed, pre = true, cur
+	}
+	if e.Hist != nil {
+		e.Hist.Record(path, e.Turn, pre, existed) // snapshot pre-edit state for /rewind (EDIT-10)
 	}
 	if err := atomicWrite(real, content); err != nil {
 		return err
 	}
 	e.tracker.Record(path, content)
+	if e.Hist != nil {
+		e.Hist.NoteWrite(path, content)
+	}
 	return nil
 }
 

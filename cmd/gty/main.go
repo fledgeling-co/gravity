@@ -18,6 +18,7 @@ import (
 
 	"github.com/lprhodes/gravity/internal/account"
 	"github.com/lprhodes/gravity/internal/cli"
+	"github.com/lprhodes/gravity/internal/edit"
 	"github.com/lprhodes/gravity/internal/keyring"
 	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
@@ -29,6 +30,7 @@ import (
 	"github.com/lprhodes/gravity/internal/theme"
 	"github.com/lprhodes/gravity/internal/tui"
 	"github.com/lprhodes/gravity/internal/tui/splash"
+	"github.com/lprhodes/gravity/internal/workspace"
 )
 
 const version = "0.0.0-dev"
@@ -133,6 +135,8 @@ func tuiOptions() []tui.Option {
 	curMode.Store("ask")
 	modeOf := func() string { return curMode.Load().(string) }
 	modeSet := func(s string) { curMode.Store(s) }
+	// The conversation and edit history threaded across prompts (memory + /rewind).
+	convo := newTuiConvo(cwd)
 	// The key sink stores a Gemini key in the keychain and returns a wired runner;
 	// it backs both first-run capture and the /login command, so it is always wired.
 	keySink := func(key string) (tui.Runner, error) {
@@ -145,7 +149,7 @@ func tuiOptions() []tui.Option {
 		if _, err := factory(true); err != nil {
 			return nil, err
 		}
-		return tuiRunner(cwd, modelID, factory, mcpEnv, nil, modeOf), nil
+		return tuiRunner(cwd, modelID, factory, mcpEnv, nil, modeOf, convo), nil
 	}
 	opts := []tui.Option{
 		tui.WithContext(modelID, "ask", cwd),
@@ -153,6 +157,7 @@ func tuiOptions() []tui.Option {
 		tui.WithKeyEntry(keySink),                      // /login and first-run key capture
 		tui.WithCommandInfo(commandInfo(cwd, modelID)), // /usage, /account, /mcp, /policy, /model
 		tui.WithModeControl("ask", modeSet),            // /mode and shift+tab (TUI-11)
+		tui.WithRewind(convo.rewind),                   // /rewind (EDIT-10, SESS-3)
 	}
 
 	// Select the backend by the active account's mode (decision 2026-11-24). A
@@ -198,7 +203,7 @@ func tuiOptions() []tui.Option {
 			return apiKeyTransport(mcpEnv, modelID, apiKey, allowExternal && webSearchEnabled())
 		}
 	}
-	return append(opts, tui.WithRunner(tuiRunner(cwd, modelID, newTransport, mcpEnv, failover, modeOf)))
+	return append(opts, tui.WithRunner(tuiRunner(cwd, modelID, newTransport, mcpEnv, failover, modeOf, convo)))
 }
 
 // apiKeyTransport builds the api-key transport for the TUI, with the MCP tool
@@ -259,14 +264,84 @@ func commandInfo(cwd, modelID string) func(name, arg string) (string, bool) {
 // tuiRunner builds the TUI's loop runner over one transport. One session spans
 // the whole interactive conversation (SESS-1). failover is wired only for the
 // subscription backend; nil for api-key.
-func tuiRunner(cwd, modelID string, newTransport func(allowExternal bool) (model.Transport, error), mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), modeOf func() string) tui.Runner {
+// tuiConvo is the per-session conversation and edit state the TUI threads across
+// prompts, so the agent has memory (SESS-1) and /rewind can undo the last turn's
+// edits and drop it from the conversation (EDIT-10, SESS-3).
+type tuiConvo struct {
+	mu       sync.Mutex
+	ws       *workspace.Workspace
+	history  []model.Content
+	editHist *edit.History
+	turn     int
+	marks    []int // len(history) at the start of each prompt
+}
+
+func newTuiConvo(cwd string) *tuiConvo {
+	ws, _ := workspace.New(cwd)
+	return &tuiConvo{ws: ws, editHist: edit.NewHistory()}
+}
+
+// begin starts a prompt: it bumps the turn, marks where the history stands, and
+// returns the history to seed and the edit log and turn to tag edits with.
+func (c *tuiConvo) begin() ([]model.Content, *edit.History, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.turn++
+	c.marks = append(c.marks, len(c.history))
+	return c.history, c.editHist, c.turn
+}
+
+func (c *tuiConvo) commit(history []model.Content) {
+	c.mu.Lock()
+	c.history = history
+	c.mu.Unlock()
+}
+
+// rewind undoes the last prompt: it restores every file that prompt changed and
+// truncates the conversation back to before it (EDIT-10, SESS-3).
+func (c *tuiConvo) rewind() (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.turn == 0 || len(c.marks) == 0 {
+		return "nothing to rewind", nil
+	}
+	resolve := func(p string) (string, error) { return c.ws.Resolve(p) }
+	read := func(p string) ([]byte, error) {
+		abs, err := resolve(p)
+		if err != nil {
+			return nil, err
+		}
+		return os.ReadFile(abs)
+	}
+	write := func(p string, b []byte) error {
+		abs, err := resolve(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(abs, b, 0o644)
+	}
+	remove := func(p string) error {
+		abs, err := resolve(p)
+		if err != nil {
+			return err
+		}
+		return os.Remove(abs)
+	}
+	if err := c.editHist.Rewind(c.turn-1, read, write, remove); err != nil {
+		return "", err
+	}
+	at := c.marks[len(c.marks)-1]
+	if at <= len(c.history) {
+		c.history = c.history[:at]
+	}
+	c.marks = c.marks[:len(c.marks)-1]
+	c.turn--
+	return "rewound the last turn — files and conversation restored", nil
+}
+
+func tuiRunner(cwd, modelID string, newTransport func(allowExternal bool) (model.Transport, error), mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), modeOf func() string, convo *tuiConvo) tui.Runner {
 	tuiSession, tuiSessionID := startSession(cwd)
 	tuiEnv := envSnapshot(cwd)
-	// The conversation history persists across prompts so the TUI is multi-turn
-	// (SESS-1): each prompt continues the last. Prompts are sequential (the UI
-	// blocks input while a turn runs), and the mutex guards the handover.
-	var histMu sync.Mutex
-	var history []model.Content
 	return func(ctx context.Context, promptText string) <-chan tui.SessionEvent {
 		ch := make(chan tui.SessionEvent, 16)
 		mode := runtime.PermissionMode(modeOf())
@@ -284,9 +359,10 @@ func tuiRunner(cwd, modelID string, newTransport func(allowExternal bool) (model
 			return ch
 		}
 		l.Mode = mode // the mode the user chose (TUI-11)
-		histMu.Lock()
-		l.History = history // continue the conversation (SESS-1)
-		histMu.Unlock()
+		hist, editHist, turn := convo.begin()
+		l.History = hist            // continue the conversation (SESS-1)
+		l.Exec.Edit.Hist = editHist // record edits so /rewind can undo them (EDIT-10)
+		l.Exec.Edit.Turn = turn     // tag this turn's edits
 		// Approval bridges to the UI: the loop blocks on Reply until the user decides,
 		// so an edit or command is actually asked, not silently refused (TUI-10). A
 		// destructive command is flagged so the UI never auto-approves it (POL-4).
@@ -310,9 +386,7 @@ func tuiRunner(cwd, modelID string, newTransport func(allowExternal bool) (model
 		go func() {
 			defer close(ch)
 			res, runErr := l.Run(ctx, promptText)
-			histMu.Lock()
-			history = l.History // retain the exchange for the next prompt
-			histMu.Unlock()
+			convo.commit(l.History) // retain the exchange for the next prompt and /rewind
 			if runErr != nil {
 				ch <- tui.EvErr{Err: runErr}
 				return

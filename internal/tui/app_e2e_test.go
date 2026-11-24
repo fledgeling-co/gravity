@@ -454,3 +454,16 @@ func TestTUI_StatusLineAndTokens(t *testing.T) {
 		t.Fatalf("status line missing tokens: %q", m.statusLine())
 	}
 }
+
+func TestTUI_RewindCommand(t *testing.T) {
+	called := false
+	m := New(true, WithRewind(func() (string, error) { called = true; return "rewound the last turn", nil }))
+	m = typeStr(m, "/rewind")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if !called {
+		t.Fatal("/rewind did not call the rewind handler")
+	}
+	if !strings.Contains(strings.Join(m.transcript, "\n"), "rewound") {
+		t.Fatalf("no rewind confirmation: %v", m.transcript)
+	}
+}

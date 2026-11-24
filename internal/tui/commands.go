@@ -153,6 +153,18 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m.setMode(arg), nil
+	case "/rewind":
+		if m.rewind == nil {
+			m.note("rewind is not available in this session")
+			return m, nil
+		}
+		msg, err := m.rewind()
+		if err != nil {
+			m.note("rewind failed: " + err.Error())
+		} else {
+			m.note(msg)
+		}
+		return m, nil
 	}
 
 	// A command backed by cmd-layer data is answered by the info provider and
