@@ -456,12 +456,12 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
 <script type="application/json" id="report-data">
 {
  "project": "gravity",
- "updated": "2026-11-24T23:30:00+11:00",
+ "updated": "2026-11-24T17:10:00+11:00",
  "verdict": {
   "token": "in-flight",
-  "number": "TUI matched to its design spec",
-  "unit": "owner feedback rounds addressed",
-  "headline": "The earlier 'done' was a component-level claim; trying the TUI showed it unfinished. Since then: slash palette and pickers, approval flow, multi-turn memory, /rewind, diagnostic log, and a layout matching the design spec, checked by driving the real binary in a terminal emulator."
+  "number": "28/28 visual scenarios pass",
+  "unit": "real binary driven and screenshotted",
+  "headline": "Audited the TUI against all 12 design frames and the PRD's TUI requirements, rebuilt what didn't match, and added a harness that drives the real binary and screenshots every state. It found a crash on every streamed reply and an interrupt reported as success; both are fixed."
  },
  "gates": [
   {
@@ -545,18 +545,18 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "kind": "tests"
   },
   {
-   "name": "TUI layout matches the design of record",
-   "command": "go test ./internal/tui -run TestLayout",
+   "name": "Every TUI state screenshotted from the real binary",
+   "command": "scripts/tui-shots/run.sh",
    "exit_code": 0,
-   "counts": "4/4",
+   "counts": "28/28",
    "state": "done",
    "kind": "design"
   },
   {
-   "name": "Real binary renders correctly in a terminal emulator",
-   "command": "pty + pyte drive of gty at 100x30",
+   "name": "Design frames matched or each difference named",
+   "command": "docs/design/tui/conformance/index.html",
    "exit_code": 0,
-   "counts": "4/4",
+   "counts": "11/12",
    "state": "done",
    "kind": "design"
   }
@@ -615,21 +615,21 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
  },
  "not_done": [
   {
-   "action": "Your check of the TUI in your own terminal",
-   "reason": "I drove the real binary through an emulator, but colour, animation feel and copy-on-select need a real terminal.",
-   "what_would_unblock": "Run gty and say what looks wrong.",
-   "size": "minutes"
+   "action": "Deep research frame",
+   "reason": "Runs on the Gemini API and needs a key with billing.",
+   "what_would_unblock": "A Google API key with billing.",
+   "size": "M"
   },
   {
-   "action": "One live generation + eval baselines + media tools",
-   "reason": "No account can answer: the agy account is ToS-banned and the api key has no billing.",
-   "what_would_unblock": "A Google api key with billing, or a non-banned agy account.",
+   "action": "A live run against Gemini",
+   "reason": "Every scenario uses a scripted model; no account here can answer.",
+   "what_would_unblock": "A Google API key with billing.",
    "size": "minutes once a key works"
   },
   {
-   "action": "Context % and cost on the input's bottom rule",
-   "reason": "The spec shows '% context · $'; Gravity only measures tokens so far, so the rule shows tokens.",
-   "what_would_unblock": "Per-call input tokens against the model's window, plus the price table.",
+   "action": "Per-model quota bars in usage",
+   "reason": "Only a subscription account reports quota; the one here is banned.",
+   "what_would_unblock": "A non-banned agy account.",
    "size": "S"
   }
  ],
@@ -669,7 +669,7 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
   "worktree_clean": true,
   "pushed": false
  },
- "head_sha": "169b5cc"
+ "head_sha": "HEAD"
 }
 </script>
 
