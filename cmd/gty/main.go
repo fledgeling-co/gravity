@@ -23,8 +23,10 @@ import (
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/perf"
+	"github.com/lprhodes/gravity/internal/plan"
 	"github.com/lprhodes/gravity/internal/policy"
 	"github.com/lprhodes/gravity/internal/runtime"
+	"github.com/lprhodes/gravity/internal/shell"
 	"github.com/lprhodes/gravity/internal/theme"
 	"github.com/lprhodes/gravity/internal/tui"
 	"github.com/lprhodes/gravity/internal/tui/splash"
@@ -206,7 +208,7 @@ func tuiOptions() []tui.Option {
 		tui.WithContext(modelID, "ask", cwd),
 		tui.WithExtensions(newExtManager(cwd)),                                  // /plugins panel
 		tui.WithKeyEntry(keySink),                                               // /login and first-run key capture
-		tui.WithCommandInfo(commandInfo(cwd, modelOf)),                          // /usage, /account, /mcp, /policy
+		tui.WithCommandInfo(commandInfo(cwd, modelOf, convo)),                   // /usage, /account, /mcp, /policy, /jobs, /plan
 		tui.WithModeControl("ask", func(s string) { curMode.Store(s) }),         // /mode and shift+tab (TUI-11)
 		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),     // /model picker
 		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }), // /think picker (MODEL-5)
@@ -318,7 +320,7 @@ func storeAPIKey(key string) error {
 // same read-only logic the CLI subcommands use and returning the text to show. It
 // returns (_, false) for a command it does not own, so the TUI falls back to the
 // command's one-line help.
-func commandInfo(cwd string, modelOf func() string) func(name, arg string) (string, bool) {
+func commandInfo(cwd string, modelOf func() string, convo *tuiConvo) func(name, arg string) (string, bool) {
 	return func(name, arg string) (string, bool) {
 		var b strings.Builder
 		switch name {
@@ -336,6 +338,22 @@ func commandInfo(cwd string, modelOf func() string) func(name, arg string) (stri
 			} else {
 				cmdPolicyCheck(cli.Invocation{Command: "check", Positionals: []string{arg}}, &b)
 			}
+		case "/jobs": // SHELL-2: the background jobs this session started; /jobs stop <id> ends one
+			if id, ok := strings.CutPrefix(arg, "stop "); ok {
+				fmt.Fprint(&b, convo.stopJob(strings.TrimSpace(id)))
+			} else if jl := convo.jobLines(); jl != "" {
+				fmt.Fprint(&b, jl)
+			} else {
+				fmt.Fprint(&b, "no background jobs — /jobs stop <id> ends a running one")
+			}
+		case "/plan": // PLAN-1: the model's current todo list
+			if pl := convo.planLines(); pl != "" {
+				fmt.Fprint(&b, pl)
+			} else {
+				fmt.Fprint(&b, "no plan yet — the model maintains one with update_plan")
+			}
+		case "/compact": // CTX-5: free context now
+			fmt.Fprint(&b, convo.compact())
 		default:
 			return "", false
 		}
@@ -354,7 +372,9 @@ type tuiConvo struct {
 	ws       *workspace.Workspace
 	history  []model.Content
 	editHist *edit.History
-	tracker  *edit.Tracker // read-before-write record, shared across prompts (EDIT-1)
+	tracker  *edit.Tracker     // read-before-write record, shared across prompts (EDIT-1)
+	jobs     *shell.JobManager // background jobs, shared across prompts (SHELL-2)
+	plan     *plan.Plan        // the todo list, shared across prompts (PLAN-1)
 	turn     int
 	marks    []int // len(history) at the start of each prompt
 }
@@ -370,6 +390,84 @@ func (c *tuiConvo) shareTracker(l *runtime.Loop) {
 	l.Exec.Edit = edit.NewEngine(l.Exec.WS, c.tracker)
 	l.Exec.Edit.Hist = c.editHist
 	l.Exec.Edit.Turn = c.turn
+	// Background jobs and the plan persist across prompts (SHELL-2, PLAN-1): a job
+	// started on one turn is still listed by /jobs on the next, and the plan the
+	// model maintains survives between prompts.
+	if c.jobs == nil {
+		c.jobs = l.Exec.Jobs
+	} else {
+		l.Exec.Jobs = c.jobs
+	}
+	if c.plan == nil {
+		c.plan = l.Exec.Plan
+	} else {
+		l.Exec.Plan = c.plan
+	}
+}
+
+// jobLines renders the shared background jobs for /jobs (SHELL-2); "" when none.
+func (c *tuiConvo) jobLines() string {
+	c.mu.Lock()
+	jm := c.jobs
+	c.mu.Unlock()
+	if jm == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, j := range jm.List() {
+		state := "running"
+		if !j.Running {
+			state = fmt.Sprintf("exited %d", j.ExitCode)
+		}
+		fmt.Fprintf(&b, "%s  %s\n", j.ID, state)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// stopJob ends a background job by id (SHELL-2) and reports it.
+func (c *tuiConvo) stopJob(id string) string {
+	c.mu.Lock()
+	jm := c.jobs
+	c.mu.Unlock()
+	if jm == nil || id == "" {
+		return "no job to stop"
+	}
+	jm.Stop(id)
+	return "stopped " + id
+}
+
+// planLines renders the shared plan for /plan (PLAN-1); "" when empty.
+func (c *tuiConvo) planLines() string {
+	c.mu.Lock()
+	p := c.plan
+	c.mu.Unlock()
+	if p == nil || len(p.Items) == 0 {
+		return ""
+	}
+	mark := map[plan.Status]string{plan.Done: "☒", plan.InProgress: "◐", plan.Pending: "☐", plan.Blocked: "⊘"}
+	var b strings.Builder
+	for _, it := range p.Items {
+		m := mark[it.Status]
+		if m == "" {
+			m = "☐"
+		}
+		fmt.Fprintf(&b, "%s %s\n", m, it.Text)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// compact compacts the conversation now and returns a note for the user
+// (/compact, CTX-5). It drops the middle of the transcript, keeping the goal and
+// the recent turns, so the model keeps context while the window frees up.
+func (c *tuiConvo) compact() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out, dropped := runtime.ForceCompact(c.history)
+	if dropped == 0 {
+		return "nothing to compact yet"
+	}
+	c.history = out
+	return fmt.Sprintf("compacted: %d turns summarised, %d kept", dropped, len(out))
 }
 
 func newTuiConvo(cwd string) *tuiConvo {

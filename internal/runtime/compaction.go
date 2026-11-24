@@ -37,6 +37,27 @@ func estimateViewTokens(contents []model.Content) int {
 // always keeps the first turn (the goal and instructions) and the most recent
 // KeepRecentFraction verbatim, and replaces the middle with one snapshot turn. It
 // returns the (possibly) compacted contents and whether it compacted.
+// ForceCompact compacts a conversation now, whatever its size (the /compact
+// command, CTX-5): it keeps the first turn and the most recent portion and
+// replaces the middle with one structured state turn, returning the new
+// conversation and how many turns it dropped.
+func ForceCompact(contents []model.Content) ([]model.Content, int) {
+	if len(contents) <= 2 {
+		return contents, 0
+	}
+	head := contents[0]
+	rest := contents[1:]
+	replace, keep := ctx.CompactionSplit(len(rest), ctx.KeepRecentFraction)
+	if replace <= 0 {
+		return contents, 0
+	}
+	replaced, kept := rest[:replace], rest[len(rest)-keep:]
+	out := make([]model.Content, 0, 2+len(kept))
+	out = append(out, head, snapshotContent(head, replaced))
+	out = append(out, kept...)
+	return out, len(contents) - len(out)
+}
+
 func compactIfNeeded(contents []model.Content, budget int) ([]model.Content, bool) {
 	if !ctx.ShouldCompact(estimateViewTokens(contents), budget) {
 		return contents, false

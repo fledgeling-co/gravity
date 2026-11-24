@@ -169,7 +169,7 @@ SESS-4	done	cmd sessions search over the JSONL log (the record); decision 2026-1
 SESS-5	done	internal/session flock single-writer lock; read-only attach refuses Append; TestSingleWriterLock
 SESS-6	done	internal/session schema version + migrate-forward loop + SCHEMA_TOO_NEW refusal; TestSchemaTooNew, TestApplyMigrations
 SHELL-1	done	internal/shell Runner.Run: own process group, explicit Dir, env allowlist, timeout; TestRunBasic, TestRunExitCode, TestRunCwd, TestEnvAllowlist
-SHELL-2	done	internal/shell JobManager.Start→job id + List; background mode; TestJobBasicAndExit, TestJobIncrementalAndList
+SHELL-2	done	WIRED: background run_command returns a job id and command_status reads it (JobManager.Start/Status); the TUI shares one JobManager across prompts so a job started on one turn is listed by /jobs on the next, and /jobs stop <id> ends one (JobManager.List/Stop); TestConvoSharesJobsAndPlanAcrossTurns (armed), TestJobBasicAndExit
 SHELL-3	done	internal/shell Status(waitSeconds) returns on exit or new output (sync.Cond + timer), not a full sleep; TestJobIncrementalAndList
 SHELL-4	done	internal/shell ReadySpec readiness by output regex or TCP port poll; TestJobReadyRegex
 SHELL-5	done	internal/shell output capture + ShapeOutput head/tail with omitted count; TestShapeOutput
