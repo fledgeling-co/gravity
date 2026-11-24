@@ -84,6 +84,7 @@ type Model struct {
 	runner       Runner
 	keySink      func(key string) (Runner, error)      // api-key capture: first run and /login (AUTH-7)
 	info         func(name, arg string) (string, bool) // data-backed slash commands (TUI-14)
+	mdCommands   map[string]MarkdownCommand            // Markdown slash commands (EXT-8)
 	authStatus   string
 	capturingKey bool
 	modeSet      func(string)
@@ -162,6 +163,19 @@ func (m Model) showKeyEntry() bool { return m.needKey() || m.capturingKey }
 // (/usage, /cost, /account, /mcp, /policy) with text to show.
 func WithCommandInfo(info func(name, arg string) (string, bool)) Option {
 	return func(m *Model) { m.info = info }
+}
+
+// MarkdownCommand is a user- or plugin-defined slash command whose body is sent
+// to the model when the command is run (EXT-8).
+type MarkdownCommand struct {
+	Description string
+	Body        string
+}
+
+// WithCommands registers Markdown slash commands, keyed by their name including
+// the leading slash (EXT-8). Running one sends its body to the model.
+func WithCommands(cmds map[string]MarkdownCommand) Option {
+	return func(m *Model) { m.mdCommands = cmds }
 }
 
 // modeCycle is the order shift+tab and /mode step through (TUI-11).
@@ -486,6 +500,14 @@ func (m Model) send() (Model, tea.Cmd) {
 		mm, cmd := m.runCommand(text)
 		return mm.(Model), cmd
 	}
+	m.pushHistory(text)
+	return m.runPrompt(text)
+}
+
+// runPrompt dispatches a prompt to the model: the typed text, or a Markdown
+// slash command's body (EXT-8). It commits the previous turn to scrollback,
+// wraps any pasted text (CTX-9), and starts the turn.
+func (m Model) runPrompt(text string) (Model, tea.Cmd) {
 	if m.running {
 		return m, nil // the next prompt waits for this turn; it stays in the input
 	}
@@ -495,7 +517,6 @@ func (m Model) send() (Model, tea.Cmd) {
 	}
 	commit := m.commitThrough(len(m.entries)) // the previous turn goes to scrollback
 	m.entries = append(m.entries, entry{kind: entUser, text: text})
-	m.pushHistory(text)
 	m.ta.Reset()
 	m.palette = nil
 	m.running = true

@@ -78,16 +78,36 @@ func buildAllCommands() []string {
 
 // matchCommands returns the commands that start with prefix (TUI-14), for the
 // palette. A prefix that is not a "/..." token matches nothing.
-func matchCommands(prefix string) []string {
+// mdCommandNames returns the registered Markdown command names, sorted (EXT-8).
+func (m Model) mdCommandNames() []string {
+	if len(m.mdCommands) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m.mdCommands))
+	for n := range m.mdCommands {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func matchCommands(prefix string) []string { return matchCommandsIn(prefix, nil) }
+
+// matchCommandsIn returns the built-in and extra command names that start with
+// prefix (TUI-14, EXT-8). A prefix that is not a "/..." token matches nothing.
+func matchCommandsIn(prefix string, extra []string) []string {
 	if !strings.HasPrefix(prefix, "/") || strings.ContainsRune(prefix, ' ') {
 		return nil
 	}
+	seen := map[string]bool{}
 	var out []string
-	for _, c := range allCommands {
-		if strings.HasPrefix(c, prefix) {
+	for _, c := range append(append([]string{}, allCommands...), extra...) {
+		if !seen[c] && strings.HasPrefix(c, prefix) {
+			seen[c] = true
 			out = append(out, c)
 		}
 	}
+	sort.Strings(out)
 	return out
 }
 
@@ -111,7 +131,7 @@ func commonPrefix(cmds []string) string {
 
 // refreshPalette recomputes the command palette and keeps the selection in range.
 func (m *Model) refreshPalette() {
-	m.palette = matchCommands(m.ta.Value())
+	m.palette = matchCommandsIn(m.ta.Value(), m.mdCommandNames())
 	if m.paletteIdx >= len(m.palette) {
 		m.paletteIdx = 0
 	}
@@ -211,6 +231,14 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
+	// A Markdown slash command (EXT-8): send its body to the model as a prompt.
+	if cmd, ok := m.mdCommands[name]; ok {
+		body := cmd.Body
+		if arg != "" {
+			body = body + "\n\n" + arg
+		}
+		return m.runPrompt(body)
+	}
 	if help, ok := commandHelp[name]; ok {
 		m.note(name + " — " + help)
 		return m, nil
@@ -226,6 +254,17 @@ const paletteWindow = 3
 
 // viewPalette renders the command palette as the bordered "commands" panel of
 // the slash frame: a scrolling window of rows with the selection marked ❯.
+// commandDesc is the one-line help for a command, built-in or Markdown (EXT-8).
+func (m Model) commandDesc(c string) string {
+	if h, ok := commandHelp[c]; ok {
+		return h
+	}
+	if cmd, ok := m.mdCommands[c]; ok {
+		return cmd.Description
+	}
+	return ""
+}
+
 func (m Model) viewPalette() string {
 	n := len(m.palette)
 	if n == 0 {
@@ -243,9 +282,9 @@ func (m Model) viewPalette() string {
 	for i := start; i < end; i++ {
 		c := m.palette[i]
 		if i == m.paletteIdx {
-			rows = append(rows, m.st.Accent.Render("❯ ")+m.st.Strong.Render(pad(c, 14))+m.st.Text.Render(commandHelp[c]))
+			rows = append(rows, m.st.Accent.Render("❯ ")+m.st.Strong.Render(pad(c, 14))+m.st.Text.Render(m.commandDesc(c)))
 		} else {
-			rows = append(rows, "  "+m.st.Accent.Render(pad(c, 14))+m.st.Dim.Render(commandHelp[c]))
+			rows = append(rows, "  "+m.st.Accent.Render(pad(c, 14))+m.st.Dim.Render(m.commandDesc(c)))
 		}
 	}
 	bottom := ""

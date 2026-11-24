@@ -86,7 +86,7 @@ EXT-4	done	The declared tool list is built once at loop assembly and resent ever
 EXT-5	done	internal/ext Decide: exit 0 allows (stdout adds context), non-zero blocks with stdout as reason; TestDecide
 EXT-6	done	internal/acp JSON-RPC message layer + ACP method set (initialize/session.*) + Supported; TestDecode, TestSupported, TestResponses
 EXT-7	done	internal/ext DiscoverSkills from .agents/skills + ~/.config/gravity/skills (SKILL.md), by name, no override; TestDiscoverSkills, TestSkillDirs
-EXT-8	done	internal/ext ParseCommand: slash command Markdown with YAML front matter → description + body; TestParseCommand
+EXT-8	done	WIRED: ext.DiscoverCommands reads *.md slash commands from ~/.config/gravity/commands, .gravity/commands and each plugin's command dirs (user wins), parsed by ParseCommand; AssembleEnvironment loads them, the TUI registers them (WithCommands), they filter into the palette with their description, and running /name sends the body (plus any argument) to the model (TestDiscoverCommands, TestTUI_MarkdownCommandSendsBody; armed)
 EXT-9	done	internal/ext RunHook + Hooks runner wired into internal/runtime loop dispatch: pre_tool can block a call, post_tool observes, bounded timeout non-blocking; TestLoopPreToolHookBlocks/Allows, TestRunHook
 GAPI-1	done	internal/gemapi Registered: native tools always, media tools only when CLI detected or --enable-media-tools; TestRegistered
 GAPI-1a	done	internal/gemapi/subprocess.go SubprocessEnv injects active-account GEMINI_API_KEY and scrubs the CLI own auth vars; SpawnMedia fails fast (no install prompt) when CLI/key absent; TestSubprocessEnv/SpawnMediaFailsFast

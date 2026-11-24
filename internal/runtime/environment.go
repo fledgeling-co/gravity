@@ -28,6 +28,7 @@ type Environment struct {
 	mcpConns    []MCPConn
 	Skills      []ext.Skill
 	SkillsText  string
+	Commands    []ext.Command // Markdown slash commands (EXT-8)
 	Hooks       *ext.Hooks
 	stopSweep   chan struct{}
 }
@@ -74,6 +75,14 @@ func AssembleEnvironment(cctx context.Context, cwd, mcpCfgPath string, store *pl
 	}
 	env.Skills = ext.DiscoverSkills(skillDirs)
 	env.SkillsText = ext.FormatSkills(env.Skills)
+
+	// Markdown slash commands (EXT-8): the workspace and user command dirs, then
+	// each plugin's command dirs. A user command wins over a repo or plugin one.
+	cmdDirs := ext.CommandDirs(cwd, home)
+	for _, c := range contribs {
+		cmdDirs = append(cmdDirs, c.CommandDirs...)
+	}
+	env.Commands = ext.DiscoverCommands(cmdDirs)
 
 	// Hooks: each plugin's hook file, registered into one set. A relative hook
 	// command is resolved against the plugin's own root (not the user's cwd).

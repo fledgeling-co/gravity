@@ -200,3 +200,45 @@ func frontMatterKV(line string) (key, val string, ok bool) {
 	}
 	return strings.TrimSpace(line[:i]), strings.Trim(strings.TrimSpace(line[i+1:]), `"'`), true
 }
+
+// CommandDirs are where Markdown slash commands are discovered (EXT-8), USER DIR
+// FIRST so a user's own command takes priority over a repo command of the same
+// name, mirroring SkillDirs.
+func CommandDirs(repoRoot, home string) []string {
+	return []string{
+		filepath.Join(home, ".config", "gravity", "commands"),
+		filepath.Join(repoRoot, ".gravity", "commands"),
+	}
+}
+
+// DiscoverCommands scans the given directories for *.md files and parses each
+// into a Command (EXT-8). The command name is the file's base name without .md,
+// prefixed with "/". Later directories do not override an earlier command of the
+// same name, so a user command wins over a repo or plugin one. A file that
+// cannot be read is skipped, so one bad command does not sink the set.
+func DiscoverCommands(dirs []string) []Command {
+	seen := map[string]bool{}
+	var out []Command
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+				continue
+			}
+			name := "/" + strings.TrimSuffix(e.Name(), ".md")
+			if seen[name] {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				continue
+			}
+			seen[name] = true
+			out = append(out, ParseCommand(name, string(data)))
+		}
+	}
+	return out
+}

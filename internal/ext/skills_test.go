@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -82,5 +83,38 @@ func TestRunHook(t *testing.T) {
 func TestRunHookFailClosed(t *testing.T) {
 	if !RunHook(context.Background(), "/nonexistent/hook", HookInput{Event: PreTool}, true).Blocked {
 		t.Error("a required (fail-closed) hook that cannot start must block")
+	}
+}
+
+// Markdown commands are discovered from the command dirs, user before repo, with
+// front-matter descriptions parsed (EXT-8).
+func TestDiscoverCommands(t *testing.T) {
+	home := t.TempDir()
+	repo := t.TempDir()
+	udir := filepath.Join(home, ".config", "gravity", "commands")
+	rdir := filepath.Join(repo, ".gravity", "commands")
+	if err := os.MkdirAll(udir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(udir, "review.md"), []byte("---\ndescription: review the diff\n---\nReview the current diff for bugs."), 0o644)
+	os.WriteFile(filepath.Join(rdir, "review.md"), []byte("REPO VERSION should not win"), 0o644)
+	os.WriteFile(filepath.Join(rdir, "ship.md"), []byte("Ship it."), 0o644)
+
+	cmds := DiscoverCommands(CommandDirs(repo, home))
+	byName := map[string]Command{}
+	for _, c := range cmds {
+		byName[c.Name] = c
+	}
+	if len(cmds) != 2 {
+		t.Fatalf("got %d commands, want 2 (review, ship)", len(cmds))
+	}
+	if r := byName["/review"]; r.Description != "review the diff" || !strings.Contains(r.Body, "Review the current diff") {
+		t.Fatalf("/review = %+v; user dir should win over repo", r)
+	}
+	if _, ok := byName["/ship"]; !ok {
+		t.Fatalf("the repo-only command was not discovered: %v", cmds)
 	}
 }

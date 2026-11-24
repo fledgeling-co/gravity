@@ -211,6 +211,7 @@ func tuiOptions() []tui.Option {
 		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),     // /model picker
 		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }), // /think picker (MODEL-5)
 		tui.WithRewind(convo.rewind),                                            // /rewind (EDIT-10, SESS-3)
+		tui.WithCommands(markdownCommands(mcpEnv)),                              // EXT-8: Markdown slash commands
 	}
 
 	// Select the backend by the active account's mode (decision 2026-11-24). A
@@ -271,6 +272,19 @@ func tuiOptions() []tui.Option {
 		}
 	}
 	return append(opts, tui.WithRunner(tuiRunner(cwd, newTransport, mcpEnv, failover, settings, convo)))
+}
+
+// markdownCommands maps the environment's discovered Markdown slash commands by
+// name for the TUI (EXT-8).
+func markdownCommands(env *runtime.Environment) map[string]tui.MarkdownCommand {
+	if env == nil {
+		return nil
+	}
+	out := map[string]tui.MarkdownCommand{}
+	for _, c := range env.Commands {
+		out[c.Name] = tui.MarkdownCommand{Description: c.Description, Body: c.Body}
+	}
+	return out
 }
 
 // apiKeyTransport builds the api-key transport for the TUI, with the MCP tool

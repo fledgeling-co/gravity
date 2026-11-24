@@ -693,3 +693,41 @@ func TestCTX9_PastedTextWrappedForModel(t *testing.T) {
 		t.Fatal("the wrapper leaked into the transcript the user sees")
 	}
 }
+
+// Running a Markdown slash command sends its body to the model as a prompt, and
+// the command appears in the palette with its description (EXT-8).
+func TestTUI_MarkdownCommandSendsBody(t *testing.T) {
+	var gotPrompt string
+	runner := func(ctx context.Context, prompt string) <-chan SessionEvent {
+		gotPrompt = prompt
+		ch := make(chan SessionEvent, 2)
+		ch <- EvDone{Outcome: "done", Text: "did the review"}
+		close(ch)
+		return ch
+	}
+	cmds := map[string]MarkdownCommand{"/review": {Description: "review the diff", Body: "Review the current diff for bugs."}}
+	m := New(true, WithRunner(runner), WithCommands(cmds))
+
+	// It filters into the palette with its description.
+	m = typeStr(m, "/rev")
+	if len(m.palette) == 0 || m.palette[0] != "/review" {
+		t.Fatalf("palette = %v, want /review", m.palette)
+	}
+	if d := m.commandDesc("/review"); d != "review the diff" {
+		t.Fatalf("description = %q", d)
+	}
+
+	// Running it sends the body (plus any argument) as the prompt. Type the whole
+	// command so the palette clears on the space (a prefix with a space matches
+	// nothing), and Enter submits rather than completing the palette selection.
+	m2 := New(true, WithRunner(runner), WithCommands(cmds))
+	m2 = typeStr(m2, "/review focus on auth.ts")
+	m2, cmd := updC(m2, tea.KeyMsg{Type: tea.KeyEnter})
+	m = drainTurn(m2, cmd)
+	if !strings.Contains(gotPrompt, "Review the current diff for bugs.") || !strings.Contains(gotPrompt, "focus on auth.ts") {
+		t.Fatalf("prompt sent to the model = %q, want the command body plus the argument", gotPrompt)
+	}
+	if !strings.Contains(m.transcriptText(), "did the review") {
+		t.Fatalf("the model's reply is missing:\n%s", m.transcriptText())
+	}
+}
