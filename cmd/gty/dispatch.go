@@ -57,6 +57,10 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 		return true, cmdUsage(inv, w)
 	case "models":
 		return true, cmdModels(inv, w)
+	case "research":
+		return true, cmdResearch(inv.Positionals, inv.Flags, inv.Bools["max"], w)
+	case "tts", "music", "video", "transcribe":
+		return true, cmdMedia(inv.Group, inv.Positionals, w)
 	case "mcp":
 		return true, cmdMCPManage(inv, w)
 	case "migrate":
@@ -91,21 +95,18 @@ var implementedGroups = map[string]bool{
 	"policy": true, "sessions": true, "auth": true, "usage": true, "models": true,
 	"mcp": true, "migrate": true, "acp": true, "eval": true,
 	"plugin": true, "marketplace": true, "skills": true,
+	"research": true, "tts": true, "music": true, "video": true, "transcribe": true,
 }
 
 // deferredGroups are CLI-4 groups whose only path needs a live credential or
 // endpoint, each with the reason shown to the user. A group here is deliberately
 // not wired yet; a group in neither map fails the reachability gate.
 var deferredGroups = map[string]string{
-	"research":   "Deep Research needs an api-key account with billing (gty usage --explain)",
-	"agent":      "managed agents need the live Interactions API (gty usage --explain)",
-	"image":      "media tools need an api-key account with billing (gty usage --explain)",
-	"tts":        "media tools need an api-key account with billing (gty usage --explain)",
-	"music":      "media tools need an api-key account with billing (gty usage --explain)",
-	"video":      "media tools need an api-key account with billing (gty usage --explain)",
-	"analyze":    "media tools need an api-key account with billing (gty usage --explain)",
-	"transcribe": "media tools need an api-key account with billing (gty usage --explain)",
-	"files":      "the files API needs an api-key account with billing (gty usage --explain)",
+	"agent":    "managed agents need the live Interactions API (gty usage --explain)",
+	"image":    "image generation needs an api-key account with billing (gty usage --explain)",
+	"analyze":  "analyze needs an api-key account with billing (gty usage --explain)",
+	"generate": "generate needs an api-key account with billing (gty usage --explain)",
+	"files":    "the files API needs an api-key account with billing (gty usage --explain)",
 }
 
 func cmdInfo(w io.Writer) int {

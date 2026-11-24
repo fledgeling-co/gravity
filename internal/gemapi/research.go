@@ -15,8 +15,9 @@ import (
 )
 
 // InteractionsBase is the public Interactions API base (GAPI-3). Deep Research
-// never uses the subscription v1internal surface.
-const InteractionsBase = "https://generativelanguage.googleapis.com/v1beta"
+// never uses the subscription v1internal surface. A var, not a const, so a test
+// can point the runner at a fake endpoint.
+var InteractionsBase = "https://generativelanguage.googleapis.com/v1beta"
 
 // Deep Research models (GAPI-3).
 const (

@@ -1,0 +1,165 @@
+package gemapi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+)
+
+// Running a Deep Research interaction to completion (GAPI-3): create it in
+// background mode, poll its status to a terminal state, and decode the cited
+// report. The HTTP client and the poll interval are injected so the whole state
+// machine is exercised against a fake without an api-key (ENG-3); a live run
+// needs an api-key account with billing (AUTH-16).
+
+// Doer is the subset of *http.Client the runner needs.
+type Doer interface {
+	Do(*http.Request) (*http.Response, error)
+}
+
+// ResearchRunner runs a Deep Research interaction (GAPI-3).
+type ResearchRunner struct {
+	APIKey string
+	Client Doer
+	// Interval is how long to wait between status polls; 0 uses 10s. Deep Research
+	// "can take several minutes", so this is a background job (§11), never blocking.
+	Interval time.Duration
+	// OnStatus is called with each polled status, for a background job's progress;
+	// nil ignores it.
+	OnStatus func(InteractionStatus)
+}
+
+// interactionResponse is the Interactions API's create/get shape (GAPI-3). The
+// fields Gravity reads: the id, the status, the output text and its citations,
+// and an error message when the run failed.
+type interactionResponse struct {
+	Name   string `json:"name"`
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Output []struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		Citations []struct {
+			Title string `json:"title"`
+			URI   string `json:"uri"`
+		} `json:"citations"`
+	} `json:"output"`
+	Error struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// Run creates the research interaction and polls it to a terminal status,
+// returning the cited report (GAPI-3). It stops early when ctx is cancelled —
+// the job can be left and resumed — and returns a structured error on an HTTP or
+// decode failure. A failed interaction returns a report with Status failed and
+// its error, not a Go error, so the caller can show the cause.
+func (r *ResearchRunner) Run(ctx context.Context, question string, max bool) (ResearchReport, error) {
+	body, err := json.Marshal(CreateResearchBody(question, max))
+	if err != nil {
+		return ResearchReport{}, err
+	}
+	req, err := CreateResearchRequest(r.APIKey, string(body))
+	if err != nil {
+		return ResearchReport{}, err
+	}
+	created, err := r.do(ctx, req)
+	if err != nil {
+		return ResearchReport{}, fmt.Errorf("create the research interaction: %w", err)
+	}
+	id := created.ID
+	if id == "" {
+		id = created.Name
+	}
+	if id == "" {
+		return ResearchReport{}, fmt.Errorf("the research interaction returned no id to poll")
+	}
+
+	interval := r.Interval
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	for {
+		cur := InteractionStatus(created.Status)
+		if r.OnStatus != nil {
+			r.OnStatus(cur)
+		}
+		if cur.Terminal() {
+			return report(created), nil
+		}
+		select {
+		case <-ctx.Done():
+			return ResearchReport{Status: cur}, ctx.Err()
+		case <-time.After(interval):
+		}
+		poll, err := PollRequest(r.APIKey, id)
+		if err != nil {
+			return ResearchReport{}, err
+		}
+		created, err = r.do(ctx, poll)
+		if err != nil {
+			return ResearchReport{}, fmt.Errorf("poll the research interaction: %w", err)
+		}
+	}
+}
+
+func (r *ResearchRunner) do(ctx context.Context, req *http.Request) (interactionResponse, error) {
+	client := r.Client
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req.WithContext(ctx))
+	if err != nil {
+		return interactionResponse{}, err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode != http.StatusOK {
+		return interactionResponse{}, fmt.Errorf("interactions API returned %d: %s", resp.StatusCode, sanitize(string(data)))
+	}
+	var ir interactionResponse
+	if err := json.Unmarshal(data, &ir); err != nil {
+		return interactionResponse{}, fmt.Errorf("decode the interaction: %w", err)
+	}
+	return ir, nil
+}
+
+// report flattens an interaction response into a ResearchReport (GAPI-3): its
+// text, its citations, and the error when it failed.
+func report(ir interactionResponse) ResearchReport {
+	rep := ResearchReport{Status: InteractionStatus(ir.Status), Error: ir.Error.Message}
+	for _, o := range ir.Output {
+		for _, c := range o.Content {
+			rep.Text += c.Text
+		}
+		for _, c := range o.Citations {
+			rep.Citations = append(rep.Citations, Citation{Title: c.Title, URI: c.URI})
+		}
+	}
+	return rep
+}
+
+// sanitize strips control characters from a backend error body before it is
+// printed, so a hostile body cannot inject terminal escapes.
+func sanitize(s string) string {
+	const cap = 512
+	out := make([]rune, 0, cap)
+	for _, c := range s {
+		if len(out) >= cap {
+			break
+		}
+		if c == '\n' || c == '\t' {
+			out = append(out, ' ')
+			continue
+		}
+		if c < 0x20 || (c >= 0x7f && c <= 0x9f) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return string(out)
+}
