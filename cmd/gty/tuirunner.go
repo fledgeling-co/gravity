@@ -47,7 +47,7 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 			go func() { ch <- tui.EvErr{Err: terr}; close(ch) }()
 			return ch
 		}
-		l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(false), modelID, runBudget()) // LOOP-4
+		l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(false), modelID, applyAccountCeiling(runBudget(), loadAccounts())) // LOOP-4, AUTH-14
 		if err != nil {
 			go func() { ch <- tui.EvErr{Err: err}; close(ch) }()
 			return ch

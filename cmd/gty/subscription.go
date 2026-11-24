@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lprhodes/gravity/internal/account"
 	"github.com/lprhodes/gravity/internal/agyauth"
 	"github.com/lprhodes/gravity/internal/keyring"
 	"github.com/lprhodes/gravity/internal/model"
@@ -63,6 +64,22 @@ type subscriptionResult struct {
 	Transport    *model.HTTPTransport
 	Blocked      string // non-empty: a terminal reason + fix, no transport
 	TOSViolation bool   // the account should be latched
+	AuthExpired  bool   // the sign-in expired and could not be refreshed (AUTH-9/11)
+}
+
+// readSubscriptionToken reads the subscription token, preferring Gravity's own
+// keychain item (written by gty auth login / --import-agy) and falling back to
+// agy's own item so a fresh agy sign-in works without re-importing (AUTH-7/8).
+func readSubscriptionToken(ctx context.Context, kr keyring.Keyring) (agyauth.AgyToken, error) {
+	store := loadAccounts()
+	if active, ok := store.Active(); ok && active.Mode == account.Subscription {
+		if raw, err := kr.Get(ctx, keyring.Service, active.ID); err == nil {
+			if tok, derr := agyauth.DecodeAgyToken(raw); derr == nil {
+				return tok, nil
+			}
+		}
+	}
+	return agyauth.ReadAgyToken(ctx, kr)
 }
 
 // buildSubscriptionTransport composes the present-as-agy transport for the active
@@ -76,18 +93,27 @@ func buildSubscriptionTransport(modelID string, surface runtime.ToolSurface) sub
 	if err != nil {
 		return subscriptionResult{Blocked: "no OS keychain available for the agy token: " + err.Error()}
 	}
-	tok, err := agyauth.ReadAgyToken(ctx, kr)
+	tok, err := readSubscriptionToken(ctx, kr)
 	if err != nil {
-		return subscriptionResult{Blocked: "no agy subscription token found; sign in with agy, then gty auth login --import-agy (" + err.Error() + ")"}
+		return subscriptionResult{Blocked: "no agy subscription token found; sign in with gty auth login, or sign in with agy then gty auth login --import-agy (" + err.Error() + ")"}
 	}
-	if tok.Expired() {
-		return subscriptionResult{Blocked: "the agy subscription sign-in has expired; sign in again with agy, then gty auth login --import-agy"}
+	// A refreshing token source (AUTH-9): the bootstrap and every model call take a
+	// fresh access token, refreshed before expiry rather than blocking a run on an
+	// expired sign-in.
+	acctID := tok.Email
+	if acctID == "" {
+		acctID = "subscription"
+	}
+	ts := newTokenSource(acctID, tok)
+	access, err := ts.Token()
+	if err != nil {
+		return subscriptionResult{Blocked: err.Error(), AuthExpired: true}
 	}
 	id, err := agyIdentity(tok)
 	if err != nil {
 		return subscriptionResult{Blocked: err.Error()}
 	}
-	boot := agyauth.Bootstrap{Host: model.CloudCodeDailyHost, Identity: id, AuthToken: tok.AccessToken}
+	boot := agyauth.Bootstrap{Host: model.CloudCodeDailyHost, Identity: id, AuthToken: access}
 	binding, err := boot.Binding(ctx)
 	if err != nil {
 		if strings.Contains(err.Error(), "TOS_VIOLATION") || strings.Contains(err.Error(), "Terms of Service") {
@@ -109,7 +135,7 @@ func buildSubscriptionTransport(modelID string, surface runtime.ToolSurface) sub
 	tr := runtime.BuildSubscriptionTransport(nil, runtime.SubscriptionConfig{
 		Host:         model.CloudCodeDailyHost,
 		UserAgent:    id.UserAgent(),
-		Token:        func() (string, error) { return tok.AccessToken, nil },
+		Token:        ts.Token, // AUTH-9: refreshed before expiry, re-stored on refresh
 		SessionID:    conversationSessionID(),
 		CascadeID:    newUUID(),
 		TrajectoryID: newUUID(),

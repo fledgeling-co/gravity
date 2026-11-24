@@ -1,14 +1,12 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"strconv"
 
 	"github.com/lprhodes/gravity/internal/account"
 	"github.com/lprhodes/gravity/internal/config"
-	"github.com/lprhodes/gravity/internal/errs"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/policy"
@@ -81,7 +79,9 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 		transport = t
 	}
 
-	l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(true), modelID, runBudget()) // LOOP-4
+	applyConfigFailover(store)                                                             // AUTH-13: seed the chain from config if unset
+	budget := applyAccountCeiling(runBudget(), store)                                      // AUTH-14
+	l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(true), modelID, budget) // LOOP-4
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		mcpEnv.Close()
@@ -103,17 +103,10 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 	if delegationEnabled() {
 		l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks, l.Limiter) // AGENT-1/2/4
 	}
-	if choice.Mode == account.Subscription && hasActive {
-		l.Failover = func(e error) (model.Transport, string) {
-			var ae *errs.Error
-			if errors.As(e, &ae) && ae.Reason == errs.ReasonTOSViolation {
-				if store.MarkTOSDisabled(active.ID) {
-					_ = store.Save(accountsPath())
-				}
-				return nil, account.DecideRefusal(account.RefusalTOSViolation).Fix
-			}
-			return nil, ""
-		}
+	if hasActive && backend != "gateway" {
+		// Failover chain + TOS latch (AUTH-11/13): a limit refusal advances the chain
+		// and retries; a TOS refusal latches and ends.
+		l.Failover = buildFailover(store, active.ID, transportForActive(mcpEnv, modelID, webSearch))
 	}
 	return l, mcpEnv, 0
 }

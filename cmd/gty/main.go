@@ -254,13 +254,12 @@ func tuiOptions() []tui.Option {
 			return r.Transport, nil
 		}
 		if hasActive {
-			failover = func(err error) (model.Transport, string) {
-				fix, latched := latchTOSViolation(store, active.ID, err)
-				if latched {
-					_ = store.Save(accountsPath())
-				}
-				return nil, fix
-			}
+			applyConfigFailover(store) // AUTH-13: seed the chain from config if unset
+			// Failover chain + TOS latch (AUTH-11/13); the chain advances through the
+			// per-model transport cache so a moved-to account is reused across turns.
+			failover = buildFailover(store, active.ID, func(id string) (model.Transport, error) {
+				return newTransport(id, true)
+			})
 		}
 	} else {
 		apiKey := resolveAPIKey()

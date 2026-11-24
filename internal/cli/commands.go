@@ -18,7 +18,7 @@ var Registry = []Command{
 	{"", nil, "interactive TUI in the current directory, or a headless run with -p"},
 	{"sessions", []string{"list", "describe", "resume", "fork", "search"}, "manage sessions; search uses the FTS index"},
 	{"models", []string{"list", "describe"}, "models the backend serves, with thinking levels and prices"},
-	{"auth", []string{"login", "status", "revoke", "list", "switch"}, "sign in, report or revoke auth, list and switch accounts"},
+	{"auth", []string{"login", "status", "revoke", "list", "switch", "failover", "ceiling"}, "sign in, report or revoke auth, list and switch accounts, failover and spend ceilings"},
 	{"config", []string{"list", "get", "set", "unset", "configurations"}, "settings and named configurations"},
 	{"mcp", []string{"list", "add", "remove", "status"}, "MCP servers"},
 	{"plugin", []string{"list", "install", "uninstall", "update"}, "install and manage plugins from marketplaces"},

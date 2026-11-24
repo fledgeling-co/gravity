@@ -82,6 +82,12 @@ func (s *Store) get(id string) (Account, bool) {
 // List returns the accounts in registration order.
 func (s *Store) List() []Account { return append([]Account{}, s.accounts...) }
 
+// Get returns an account by id.
+func (s *Store) Get(id string) (Account, bool) { return s.get(id) }
+
+// Failover returns the ordered failover chain (AUTH-13).
+func (s *Store) Failover() []string { return append([]string{}, s.failover...) }
+
 // Active returns the active account.
 func (s *Store) Active() (Account, bool) { return s.get(s.activeID) }
 
@@ -168,6 +174,9 @@ func (s *Store) AdvanceFailover() (Account, bool) {
 
 // SetCeiling sets a spend ceiling for an account (AUTH-14).
 func (s *Store) SetCeiling(id string, c Ceiling) { s.ceilings[id] = c }
+
+// Ceiling returns an account's spend ceiling, if one is set (AUTH-14).
+func (s *Store) Ceiling(id string) (Ceiling, bool) { c, ok := s.ceilings[id]; return c, ok }
 
 // CeilingReached reports whether the account's spend ceiling is reached
 // (AUTH-14): the dollar cap for a metered account, or the remaining-quota floor

@@ -63,6 +63,14 @@ func cmdAuth(inv cli.Invocation, w io.Writer) int {
 		}
 		fmt.Fprintf(w, "switched to %s\n", inv.Positionals[0])
 		return outcome.ExitDone
+	case "failover":
+		return cmdAuthFailover(inv.Positionals, store, w)
+	case "ceiling":
+		if len(inv.Positionals) == 0 {
+			fmt.Fprintln(os.Stderr, "gty auth ceiling: needs an account id")
+			return outcome.ExitUsage
+		}
+		return cmdAuthCeiling(inv, inv.Positionals[0], store, w)
 	case "login":
 		return cmdAuthLogin(inv, store, w)
 	default:
@@ -105,12 +113,7 @@ func cmdAuthLogin(inv cli.Invocation, store *account.Store, w io.Writer) int {
 		fmt.Fprintf(w, "imported agy login for %s\n", imported.Account)
 		return outcome.ExitDone
 	}
-	fmt.Fprintln(w, "To sign in with a Google subscription, Gravity opens a browser OAuth flow presenting as agy.")
-	fmt.Fprintln(w, "That step needs a real Google sign-in. Alternatives that work now:")
-	fmt.Fprintln(w, "  gty auth login --import-agy   reuse an existing agy login from the keychain")
-	fmt.Fprintln(w, "  set GEMINI_API_KEY (or store it in the keychain) to use an api-key account")
-	fmt.Fprintln(w, "Run gty usage --explain for the full setup and credits guide.")
-	return outcome.ExitDone
+	return cmdAuthBrowserLogin(store, w)
 }
 
 // cmdUsage handles `gty usage [--explain]` (AUTH-15/16/17). It reports what it can
