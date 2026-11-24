@@ -1,0 +1,159 @@
+package tui
+
+// TUI model scenarios. The Bubble Tea model is driven exactly as the runtime
+// does — Update with key and event messages, read back through View and the
+// model's own state — with the loop injected as a scripted Runner (the same seam
+// the binary wires to the real loop). This exercises the first-run screen, a full
+// streamed turn (prompt echo, model text, tool receipts, the outcome line), Esc
+// interruption, the /plugins management panel, ctrl+c, and input editing, without
+// a terminal or a live model.
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+func upd(m Model, msg tea.Msg) Model {
+	mm, _ := m.Update(msg)
+	return mm.(Model)
+}
+
+func updC(m Model, msg tea.Msg) (Model, tea.Cmd) {
+	mm, c := m.Update(msg)
+	return mm.(Model), c
+}
+
+func typeStr(m Model, s string) Model {
+	return upd(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)})
+}
+
+// pump drives a chain of single event commands to completion, feeding each
+// command's message back into the model, until the turn's channel closes.
+func drainTurn(m Model, cmd tea.Cmd) Model {
+	for i := 0; cmd != nil && i < 200; i++ {
+		msg := cmd()
+		if msg == nil {
+			break
+		}
+		m, cmd = updC(m, msg)
+	}
+	return m
+}
+
+// fakeExt is a scripted ExtensionManager for the /plugins panel.
+type panelExt struct {
+	snap ExtensionSnapshot
+	auto bool
+}
+
+func (f *panelExt) Snapshot() ExtensionSnapshot { return f.snap }
+func (f *panelExt) UpdateAll() (string, error)  { return "updated 1 marketplace", nil }
+func (f *panelExt) ToggleAutoUpdate() (bool, error) {
+	f.auto = !f.auto
+	return f.auto, nil
+}
+
+func TestTUI_FirstRunShowsContext(t *testing.T) {
+	m := New(true, WithContext("gemini-test-model", "auto", "/work/dir"))
+	if m.phase != phaseFirstRun {
+		t.Fatalf("phase = %d, want first-run when the splash is skipped", m.phase)
+	}
+	view := m.View()
+	if !strings.Contains(view, "gemini-test-model") {
+		t.Fatalf("first-run view does not show the model id:\n%s", view)
+	}
+}
+
+func TestTUI_TypeAndRunStreamsTranscript(t *testing.T) {
+	runner := func(ctx context.Context, prompt string) <-chan SessionEvent {
+		ch := make(chan SessionEvent, 8)
+		ch <- EvText{Text: "hello "}
+		ch <- EvText{Text: "world"}
+		ch <- EvTool{Name: "list_dir", OK: true}
+		ch <- EvDone{Outcome: "done"}
+		close(ch)
+		return ch
+	}
+	m := New(true, WithContext("gemini-test", "auto", "/w"), WithRunner(runner))
+	m = typeStr(m, "doit")
+	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = drainTurn(m, cmd)
+
+	joined := strings.Join(m.transcript, "\n")
+	for _, want := range []string{"doit", "hello world", "list_dir", "done"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("transcript is missing %q:\n%s", want, joined)
+		}
+	}
+	if m.running {
+		t.Fatalf("model still marked running after the turn finished")
+	}
+}
+
+func TestTUI_EscInterruptsRunningTurn(t *testing.T) {
+	var gotCtx context.Context
+	runner := func(ctx context.Context, prompt string) <-chan SessionEvent {
+		gotCtx = ctx
+		return make(chan SessionEvent) // blocks forever, so the turn stays running
+	}
+	m := New(true, WithRunner(runner))
+	m = typeStr(m, "hi")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter}) // dispatch; do not pump (it would block)
+	if !m.running {
+		t.Fatalf("turn did not start running")
+	}
+	m = upd(m, tea.KeyMsg{Type: tea.KeyEsc})
+	if gotCtx == nil || gotCtx.Err() == nil {
+		t.Fatalf("Esc did not cancel the running turn's context")
+	}
+}
+
+func TestTUI_PluginsPanelOpensAndCloses(t *testing.T) {
+	ext := &panelExt{snap: ExtensionSnapshot{
+		Marketplaces: []ExtRow{{Name: "fledgeling-marketplace", Detail: "git"}},
+		Plugins:      []ExtRow{{Name: "whats-left", Detail: "installed"}},
+		Skills:       []ExtRow{{Name: "clarify", Detail: "ready"}},
+	}}
+	m := New(true, WithExtensions(ext))
+	m = typeStr(m, "/plugins")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.phase != phasePlugins {
+		t.Fatalf("phase = %d, want the plugins panel", m.phase)
+	}
+	view := m.View()
+	for _, want := range []string{"fledgeling-marketplace", "whats-left", "clarify"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("plugins panel is missing %q:\n%s", want, view)
+		}
+	}
+	m = upd(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	if m.phase != phaseFirstRun {
+		t.Fatalf("q did not leave the panel, phase = %d", m.phase)
+	}
+}
+
+func TestTUI_CtrlCQuits(t *testing.T) {
+	m := New(true)
+	_, cmd := updC(m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	if cmd == nil {
+		t.Fatal("ctrl+c returned no command")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("ctrl+c did not produce a quit")
+	}
+}
+
+func TestTUI_BackspaceEditsInput(t *testing.T) {
+	m := New(true)
+	m = typeStr(m, "abc")
+	if m.input != "abc" {
+		t.Fatalf("input = %q, want abc", m.input)
+	}
+	m = upd(m, tea.KeyMsg{Type: tea.KeyBackspace})
+	if m.input != "ab" {
+		t.Fatalf("input = %q after backspace, want ab", m.input)
+	}
+}

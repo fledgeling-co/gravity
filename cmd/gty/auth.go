@@ -6,7 +6,20 @@ import (
 	"time"
 
 	"github.com/lprhodes/gravity/internal/keyring"
+	"github.com/lprhodes/gravity/internal/model"
 )
+
+// apiHost is the host the api-key backend posts to. It defaults to the public
+// Gemini API and can be pointed at a compatible endpoint — a proxy, an
+// enterprise gateway, or a local server — with GRAVITY_API_HOST (the full scheme
+// and host, e.g. https://proxy.example.com). The streaming path shape is appended
+// by model.APIKeyStreamURL, so the override names the origin only.
+func apiHost() string {
+	if h := os.Getenv("GRAVITY_API_HOST"); h != "" {
+		return h
+	}
+	return model.GeminiAPIHost
+}
 
 // apiKeyAccount is the keyring account the Gemini api-key credential is stored
 // under (AUTH-7). `security add-generic-password -s dev.gravity.cli -a

@@ -75,7 +75,7 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 		if delegationEnabled() {
 			extra = append(extra, delegateDeclaration())
 		}
-		t, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearch, extra...)
+		t, err := runtime.BuildAPIKeyTransport(nil, apiHost(), modelID, apiKey, webSearch, extra...)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "gty:", err)
 			mcpEnv.Close()

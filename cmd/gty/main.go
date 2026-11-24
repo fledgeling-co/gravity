@@ -158,7 +158,7 @@ func tuiOptions() []tui.Option {
 		if delegationEnabled() {
 			extra = append(extra, delegateDeclaration())
 		}
-		apiTransport, err := runtime.BuildAPIKeyTransport(nil, model.GeminiAPIHost, modelID, apiKey, webSearch, extra...)
+		apiTransport, err := runtime.BuildAPIKeyTransport(nil, apiHost(), modelID, apiKey, webSearch, extra...)
 		if err != nil {
 			return opts
 		}
