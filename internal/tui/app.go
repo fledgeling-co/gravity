@@ -30,6 +30,7 @@ const (
 	phaseSplash phase = iota
 	phaseFirstRun
 	phasePlugins
+	phaseHelp
 )
 
 type tickMsg struct{}
@@ -77,10 +78,14 @@ type Model struct {
 
 	// session
 	runner           Runner
-	keySink          func(key string) (Runner, error) // first-run api-key capture (AUTH-7)
-	authStatus       string                           // status/error under the key prompt
+	keySink          func(key string) (Runner, error)      // first-run api-key capture (AUTH-7)
+	info             func(name, arg string) (string, bool) // data-backed slash commands (TUI-14)
+	authStatus       string                                // status/error under the key prompt
+	capturingKey     bool                                  // /login asked to (re)enter a key
 	cwd, model, mode string
 	input            string
+	palette          []string // command-palette matches for the current input (TUI-14)
+	paletteIdx       int
 	transcript       []string
 	cur              strings.Builder // the model's in-progress reply this turn
 	running          bool
@@ -115,6 +120,17 @@ func WithKeyEntry(sink func(key string) (Runner, error)) Option {
 // needKey reports whether the first-run screen should ask for an api key: there
 // is no runner yet, but a sink that can create one from a key is wired.
 func (m Model) needKey() bool { return m.runner == nil && m.keySink != nil }
+
+// showKeyEntry reports whether the key-entry prompt should be shown: on first run
+// with no runner, or when /login asked to (re)enter a key.
+func (m Model) showKeyEntry() bool { return m.needKey() || m.capturingKey }
+
+// WithCommandInfo wires the provider that answers data-backed slash commands
+// (/usage, /model, /policy, /account, …) with text to display, so the TUI need
+// not import the cmd layer. It returns (text, true) when it handled the command.
+func WithCommandInfo(info func(name, arg string) (string, bool)) Option {
+	return func(m *Model) { m.info = info }
+}
 
 // New builds the root model. The splash is skipped when asked, or when the
 // terminal has no colour (the glow and fades need colour to read).
@@ -171,27 +187,34 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.Type {
-	case tea.KeyCtrlC:
+	if msg.Type == tea.KeyCtrlC {
 		if m.cancel != nil {
 			m.cancel()
 		}
 		return m, tea.Quit
-	case tea.KeyEsc:
-		if m.running && m.cancel != nil {
-			m.cancel() // interrupt the running turn (TUI)
-			return m, nil
-		}
-		m.input = ""
-		return m, nil
 	}
-
 	if m.phase == phaseSplash {
 		m.phase = phaseFirstRun // any key skips the splash
 		return m, nil
 	}
 	if m.phase == phasePlugins {
 		return m.handlePluginsKey(msg)
+	}
+	if m.phase == phaseHelp {
+		if msg.Type == tea.KeyEsc || (msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == 'q') {
+			m.phase = phaseFirstRun
+		}
+		return m, nil
+	}
+	// Esc: interrupt a running turn, else clear the input and close the palette.
+	if msg.Type == tea.KeyEsc {
+		if m.running && m.cancel != nil {
+			m.cancel()
+			return m, nil
+		}
+		m.input = ""
+		m.palette = nil
+		return m, nil
 	}
 	if m.running {
 		return m, nil // keystrokes are ignored while a turn runs, except Esc/ctrl+c
@@ -200,37 +223,59 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 	case tea.KeyEnter:
 		return m.send()
+	case tea.KeyTab:
+		// Complete the command as far as is unambiguous, then to the selection.
+		if len(m.palette) > 0 {
+			if p := commonPrefix(m.palette); len(p) > len(m.input) {
+				m.input = p
+			} else {
+				m.input = m.palette[m.paletteIdx]
+			}
+			m.refreshPalette()
+		}
+		return m, nil
+	case tea.KeyUp:
+		if n := len(m.palette); n > 0 {
+			m.paletteIdx = (m.paletteIdx - 1 + n) % n
+		}
+		return m, nil
+	case tea.KeyDown:
+		if n := len(m.palette); n > 0 {
+			m.paletteIdx = (m.paletteIdx + 1) % n
+		}
+		return m, nil
 	case tea.KeyBackspace, tea.KeyDelete:
 		if n := len(m.input); n > 0 {
 			r := []rune(m.input)
 			m.input = string(r[:len(r)-1])
 		}
+		m.refreshPalette()
 		return m, nil
 	case tea.KeySpace:
 		m.input += " "
+		m.refreshPalette()
 		return m, nil
 	case tea.KeyRunes:
 		m.input += string(msg.Runes)
+		m.refreshPalette()
 		return m, nil
 	}
 	return m, nil
 }
 
-// send dispatches the typed prompt to the runner and begins streaming events.
+// send dispatches the submitted input: a slash command to an action, a typed key
+// to the key sink, otherwise a prompt to the model.
 func (m Model) send() (tea.Model, tea.Cmd) {
 	prompt := strings.TrimSpace(m.input)
 	if prompt == "" {
 		return m, nil
 	}
-	// A management slash command opens a panel instead of a model turn (§15.2).
-	switch prompt {
-	case "/plugins", "/skills", "/marketplaces":
-		m.input = ""
-		return m.enterPlugins()
+	// A slash command dispatches to an action, never to the model (TUI-14).
+	if strings.HasPrefix(prompt, "/") {
+		return m.runCommand(prompt)
 	}
-	// First-run api-key capture: with no runner yet, the typed value is the key.
-	// Store it and wire the live runner, so the next prompt is a real task.
-	if m.needKey() {
+	// Key capture: with no runner yet (or after /login), the typed value is the key.
+	if m.showKeyEntry() {
 		runner, err := m.keySink(prompt)
 		m.input = ""
 		if err != nil {
@@ -238,8 +283,9 @@ func (m Model) send() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.runner = runner
+		m.capturingKey = false
 		m.authStatus = ""
-		m.transcript = append(m.transcript, m.st.Dim.Render("· API key saved. Ask it to build, fix or explain something."))
+		m.note("API key saved. Ask it to build, fix or explain something.")
 		return m, nil
 	}
 	if m.runner == nil {
@@ -247,6 +293,7 @@ func (m Model) send() (tea.Model, tea.Cmd) {
 	}
 	m.transcript = append(m.transcript, m.st.Accent.Render("› ")+prompt)
 	m.input = ""
+	m.palette = nil
 	m.running = true
 	m.cur.Reset()
 
@@ -308,15 +355,22 @@ func (m Model) View() string {
 	if m.phase == phasePlugins {
 		return m.viewPlugins()
 	}
+	if m.phase == phaseHelp {
+		return m.pin(m.viewHelp())
+	}
 	cw := m.w - 2
 	if cw < 20 {
 		cw = 78
 	}
 	// Empty transcript and idle → the first-run screen with the live header.
 	if len(m.transcript) == 0 && !m.running {
-		return "\n" + firstrun.View(m.st, cw, firstrun.Context{
+		body := firstrun.View(m.st, cw, firstrun.Context{
 			Model: m.model, Mode: m.mode, Dir: m.cwd, Input: m.input,
-			NeedKey: m.needKey(), Status: m.authStatus}) + "\n"
+			NeedKey: m.showKeyEntry(), Status: m.authStatus})
+		if pal := m.viewPalette(); pal != "" {
+			body += "\n" + pal
+		}
+		return m.pin("\n" + body + "\n")
 	}
 	var b strings.Builder
 	for _, line := range m.transcript {
@@ -331,8 +385,25 @@ func (m Model) View() string {
 		b.WriteString(m.st.Dim.Render("⏺ running… (esc to interrupt)"))
 	} else {
 		b.WriteString(m.st.Accent.Render("› ") + m.st.Text.Render(m.input))
+		if pal := m.viewPalette(); pal != "" {
+			b.WriteString("\n" + pal)
+		}
 	}
-	return "\n" + b.String() + "\n"
+	return m.pin("\n" + b.String() + "\n")
+}
+
+// pin pads the top so content sits at the bottom of the alt-screen viewport, so
+// the input stays on the prompt line rather than floating at the top of an empty
+// screen (TUI-6). When content is taller than the viewport it is returned as-is.
+func (m Model) pin(content string) string {
+	if m.h <= 0 {
+		return content
+	}
+	lines := strings.Count(content, "\n") + 1
+	if pad := m.h - lines; pad > 0 {
+		return strings.Repeat("\n", pad) + content
+	}
+	return content
 }
 
 // center pads a block of blockW×blockH so it sits in the middle of w×h.

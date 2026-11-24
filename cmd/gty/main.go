@@ -15,6 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/lprhodes/gravity/internal/account"
+	"github.com/lprhodes/gravity/internal/cli"
 	"github.com/lprhodes/gravity/internal/keyring"
 	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
@@ -120,14 +121,30 @@ func tuiOptions() []tui.Option {
 	if m := os.Getenv("GRAVITY_MODEL_DEFAULT"); m != "" {
 		modelID = m
 	}
+	mcpEnv := buildEnvironment(cwd)
+	webSearch := webSearchEnabled() && runtime.ModeAsk.AllowsExternalTools()
+	// The key sink stores a Gemini key in the keychain and returns a wired runner;
+	// it backs both first-run capture and the /login command, so it is always wired.
+	keySink := func(key string) (tui.Runner, error) {
+		if err := storeAPIKey(key); err != nil {
+			return nil, err
+		}
+		t, err := apiKeyTransport(mcpEnv, modelID, key, webSearch)
+		if err != nil {
+			return nil, err
+		}
+		return tuiRunner(cwd, modelID, t, mcpEnv, nil), nil
+	}
 	opts := []tui.Option{
 		tui.WithContext(modelID, "ask", cwd),
-		tui.WithExtensions(newExtManager(cwd)), // /plugins panel, independent of the loop
+		tui.WithExtensions(newExtManager(cwd)),         // /plugins panel
+		tui.WithKeyEntry(keySink),                      // /login and first-run key capture
+		tui.WithCommandInfo(commandInfo(cwd, modelID)), // /usage, /account, /mcp, /policy, /model
 	}
 
-	// Select the backend by the active account's mode, as headless does (decision
-	// 2026-11-24, option N). A subscription account latched for a ToS violation is
-	// blocked here; an account with no credential falls through to key capture.
+	// Select the backend by the active account's mode (decision 2026-11-24). A
+	// subscription account latched for a ToS violation is blocked; an account with
+	// no credential falls through to the key capture wired above.
 	store, _ := account.Load(accountsPath())
 	active, hasActive := account.Account{}, false
 	if store != nil {
@@ -137,8 +154,6 @@ func tuiOptions() []tui.Option {
 	if choice.Blocked != "" {
 		return opts
 	}
-	mcpEnv := buildEnvironment(cwd)
-	webSearch := webSearchEnabled() && runtime.ModeAsk.AllowsExternalTools()
 
 	var transport model.Transport
 	var failover func(error) (model.Transport, string)
@@ -163,19 +178,7 @@ func tuiOptions() []tui.Option {
 	} else {
 		apiKey := resolveAPIKey()
 		if apiKey == "" {
-			// No credential: capture a key on the first-run screen, store it in the
-			// keychain, and return the now-wired runner (AUTH-7).
-			sink := func(key string) (tui.Runner, error) {
-				if err := storeAPIKey(key); err != nil {
-					return nil, err
-				}
-				t, err := apiKeyTransport(mcpEnv, modelID, key, webSearch)
-				if err != nil {
-					return nil, err
-				}
-				return tuiRunner(cwd, modelID, t, mcpEnv, nil), nil
-			}
-			return append(opts, tui.WithKeyEntry(sink))
+			return opts // no credential yet; first-run key capture (keySink) is wired
 		}
 		t, err := apiKeyTransport(mcpEnv, modelID, apiKey, webSearch)
 		if err != nil {
@@ -210,6 +213,35 @@ func storeAPIKey(key string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return kr.Set(ctx, keyring.Service, apiKeyAccount, key)
+}
+
+// commandInfo answers the data-backed TUI slash commands (TUI-14) by calling the
+// same read-only logic the CLI subcommands use and returning the text to show. It
+// returns (_, false) for a command it does not own, so the TUI falls back to the
+// command's one-line help.
+func commandInfo(cwd, modelID string) func(name, arg string) (string, bool) {
+	return func(name, arg string) (string, bool) {
+		var b strings.Builder
+		switch name {
+		case "/usage", "/cost":
+			cmdUsage(cli.Invocation{}, &b)
+		case "/account":
+			cmdAuth(cli.Invocation{Command: "status"}, &b)
+		case "/mcp":
+			cmdMCPManage(cli.Invocation{Command: "list"}, &b)
+		case "/model":
+			fmt.Fprintf(&b, "model: %s  (change with: gty config set model.default <id>)", modelID)
+		case "/policy":
+			if arg == "" {
+				fmt.Fprint(&b, "check an action with /policy <command> — e.g. /policy rm -rf /")
+			} else {
+				cmdPolicyCheck(cli.Invocation{Command: "check", Positionals: []string{arg}}, &b)
+			}
+		default:
+			return "", false
+		}
+		return strings.TrimRight(b.String(), "\n"), true
+	}
 }
 
 // tuiRunner builds the TUI's loop runner over one transport. One session spans

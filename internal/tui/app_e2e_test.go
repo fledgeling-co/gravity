@@ -217,3 +217,84 @@ var errKeyRejected = errTest("keychain is locked")
 type errTest string
 
 func (e errTest) Error() string { return string(e) }
+
+func TestTUI_SlashHelpPanel(t *testing.T) {
+	m := New(true)
+	m = typeStr(m, "/help")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.phase != phaseHelp {
+		t.Fatalf("phase = %d, want the help panel", m.phase)
+	}
+	if !strings.Contains(m.View(), "/plugins") {
+		t.Fatalf("help panel does not list commands:\n%s", m.View())
+	}
+	m = upd(m, tea.KeyMsg{Type: tea.KeyEsc})
+	if m.phase != phaseFirstRun {
+		t.Fatalf("esc did not close the help panel")
+	}
+}
+
+func TestTUI_PaletteAutocompletes(t *testing.T) {
+	m := New(true)
+	m = typeStr(m, "/plu")
+	if len(m.palette) != 1 || m.palette[0] != "/plugins" {
+		t.Fatalf("palette = %v, want [/plugins]", m.palette)
+	}
+	if !strings.Contains(m.View(), "/plugins") {
+		t.Fatalf("palette is not rendered under the input:\n%s", m.View())
+	}
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyTab})
+	if m.input != "/plugins" {
+		t.Fatalf("tab did not complete the command: %q", m.input)
+	}
+}
+
+func TestTUI_UnknownSlashNotSentToModel(t *testing.T) {
+	called := false
+	runner := func(ctx context.Context, p string) <-chan SessionEvent {
+		called = true
+		ch := make(chan SessionEvent)
+		close(ch)
+		return ch
+	}
+	m := New(true, WithRunner(runner))
+	m = typeStr(m, "/bogus")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if called {
+		t.Fatalf("a slash command was sent to the model")
+	}
+	if !strings.Contains(strings.Join(m.transcript, "\n"), "unknown command") {
+		t.Fatalf("no unknown-command note: %v", m.transcript)
+	}
+}
+
+func TestTUI_LoginCommandAsksForKey(t *testing.T) {
+	sink := func(key string) (Runner, error) {
+		return func(context.Context, string) <-chan SessionEvent { ch := make(chan SessionEvent); close(ch); return ch }, nil
+	}
+	runner := func(ctx context.Context, p string) <-chan SessionEvent { ch := make(chan SessionEvent); close(ch); return ch }
+	m := New(true, WithRunner(runner), WithKeyEntry(sink))
+	if m.showKeyEntry() {
+		t.Fatalf("key entry should be hidden while a runner exists")
+	}
+	m = typeStr(m, "/login")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.capturingKey || !strings.Contains(m.View(), "Gemini API key") {
+		t.Fatalf("/login did not open key entry:\n%s", m.View())
+	}
+}
+
+func TestTUI_CommandInfoShown(t *testing.T) {
+	info := func(name, arg string) (string, bool) {
+		if name == "/model" {
+			return "model: gemini-x", true
+		}
+		return "", false
+	}
+	m := New(true, WithCommandInfo(info))
+	m = typeStr(m, "/model")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(strings.Join(m.transcript, "\n"), "model: gemini-x") {
+		t.Fatalf("command info was not shown: %v", m.transcript)
+	}
+}

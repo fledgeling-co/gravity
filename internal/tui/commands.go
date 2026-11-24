@@ -1,0 +1,206 @@
+package tui
+
+import (
+	"sort"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// Slash commands (TUI-14): the palette's command set, its filter, and the
+// dispatch from a submitted "/command arg" to an action. The command names come
+// from the glyph registry (the single source), plus the few the TUI owns
+// directly (/login, /marketplaces, /clear, /quit). A command either acts in the
+// model here or, for one backed by cmd-layer data, is answered by the injected
+// info provider and shown in a panel — never sent to the model as a prompt.
+
+// commandHelp is the one-line help shown in the palette and the /help panel.
+var commandHelp = map[string]string{
+	"/help":         "show the list of commands",
+	"/login":        "add or replace your Gemini API key",
+	"/model":        "show or switch the model",
+	"/mode":         "switch permission mode (ask/accept-edits/auto/plan)",
+	"/think":        "switch the thinking level",
+	"/usage":        "show credits and quota",
+	"/cost":         "show this session's token cost",
+	"/account":      "show the signed-in account",
+	"/mcp":          "show MCP servers and tools",
+	"/policy":       "show the active permission policy",
+	"/plugins":      "manage plugins",
+	"/skills":       "list available skills",
+	"/marketplaces": "manage plugin marketplaces",
+	"/compact":      "compact the conversation to free context",
+	"/jobs":         "show background jobs",
+	"/agents":       "show subagents",
+	"/plan":         "show the current plan",
+	"/fork":         "fork this session",
+	"/rewind":       "rewind to an earlier turn",
+	"/clear":        "clear the screen",
+	"/quit":         "quit gravity",
+	"/research":     "deep research (needs an api-key account with billing)",
+	"/image":        "generate an image (needs billing)",
+	"/tts":          "text to speech (needs billing)",
+	"/video":        "generate video (needs billing)",
+	"/analyze":      "analyze media (needs billing)",
+	"/transcribe":   "transcribe audio (needs billing)",
+	"/files":        "manage uploaded files (needs billing)",
+}
+
+// ownCommands are the commands the TUI dispatches directly (not in the glyph
+// registry, which lists the model/session commands).
+var ownCommands = []string{"/login", "/marketplaces", "/clear", "/quit"}
+
+// allCommands is the sorted union of the glyph registry and the TUI's own
+// commands, computed once.
+var allCommands = buildAllCommands()
+
+func buildAllCommands() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, c := range SlashCommands {
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	for _, c := range ownCommands {
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// matchCommands returns the commands that start with prefix (TUI-14), for the
+// palette. A prefix that is not a "/..." token matches nothing.
+func matchCommands(prefix string) []string {
+	if !strings.HasPrefix(prefix, "/") || strings.ContainsRune(prefix, ' ') {
+		return nil
+	}
+	var out []string
+	for _, c := range allCommands {
+		if strings.HasPrefix(c, prefix) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// commonPrefix returns the longest shared prefix of the given commands, used by
+// Tab to complete as far as is unambiguous.
+func commonPrefix(cmds []string) string {
+	if len(cmds) == 0 {
+		return ""
+	}
+	p := cmds[0]
+	for _, c := range cmds[1:] {
+		for !strings.HasPrefix(c, p) {
+			p = p[:len(p)-1]
+			if p == "" {
+				return ""
+			}
+		}
+	}
+	return p
+}
+
+// refreshPalette recomputes the command palette and keeps the selection in range.
+func (m *Model) refreshPalette() {
+	m.palette = matchCommands(m.input)
+	if m.paletteIdx >= len(m.palette) {
+		m.paletteIdx = 0
+	}
+}
+
+// runCommand dispatches a submitted "/command arg" (TUI-14). It returns the
+// updated model and an optional tea.Cmd. An unknown command is reported rather
+// than sent to the model.
+func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
+	name, arg := input, ""
+	if i := strings.IndexByte(input, ' '); i >= 0 {
+		name, arg = input[:i], strings.TrimSpace(input[i+1:])
+	}
+	m.input = ""
+	m.palette = nil
+
+	switch name {
+	case "/help":
+		m.phase = phaseHelp
+		return m, nil
+	case "/login", "/key":
+		if m.keySink == nil {
+			m.note("key entry is not available in this session")
+			return m, nil
+		}
+		m.capturingKey = true
+		m.authStatus = ""
+		return m, nil
+	case "/plugins", "/skills", "/marketplaces":
+		return m.enterPlugins()
+	case "/clear":
+		m.transcript = nil
+		return m, nil
+	case "/quit":
+		return m, tea.Quit
+	}
+
+	// A command backed by cmd-layer data is answered by the info provider and
+	// shown as a transcript note (so it reads with the conversation).
+	if m.info != nil {
+		if text, ok := m.info(name, arg); ok {
+			m.note(text)
+			return m, nil
+		}
+	}
+	if help, ok := commandHelp[name]; ok {
+		m.note(name + " — " + help)
+		return m, nil
+	}
+	m.note("unknown command " + name + " — type /help for the list")
+	return m, nil
+}
+
+// note appends a dim informational line to the transcript.
+func (m *Model) note(s string) {
+	m.transcript = append(m.transcript, m.st.Dim.Render("· "+s))
+}
+
+// viewHelp renders the /help panel: every command with its one-line help.
+func (m Model) viewHelp() string {
+	var b strings.Builder
+	b.WriteString(m.st.Accent.Render("commands"))
+	b.WriteString("\n\n")
+	for _, c := range allCommands {
+		b.WriteString("  " + m.st.Text.Render(pad(c, 15)) + m.st.Dim.Render(commandHelp[c]) + "\n")
+	}
+	b.WriteString("\n" + m.st.Dim.Render("esc or q to close"))
+	return "\n" + b.String() + "\n"
+}
+
+// viewPalette renders the command palette under the input (TUI-14): the matching
+// commands with the selected one marked.
+func (m Model) viewPalette() string {
+	if len(m.palette) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, c := range m.palette {
+		marker := "  "
+		line := m.st.Dim.Render(pad(c, 15) + commandHelp[c])
+		if i == m.paletteIdx {
+			marker = m.st.Accent.Render("› ")
+			line = m.st.Text.Render(pad(c, 15)) + m.st.Dim.Render(commandHelp[c])
+		}
+		b.WriteString(marker + line + "\n")
+	}
+	return b.String()
+}
+
+func pad(s string, n int) string {
+	if len(s) >= n {
+		return s + " "
+	}
+	return s + strings.Repeat(" ", n-len(s))
+}
