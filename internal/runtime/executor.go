@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/lprhodes/gravity/internal/edit"
+	"github.com/lprhodes/gravity/internal/errs"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/plan"
 	"github.com/lprhodes/gravity/internal/redact"
@@ -34,6 +35,9 @@ import (
 type ToolResult struct {
 	Output  string
 	IsError bool
+	// Artifact is where the full output was saved when it overflowed the cap
+	// (TOOL-4); "" when it fit.
+	Artifact string
 }
 
 // Executor runs a model-issued tool call against the real subsystems. It owns no
@@ -52,6 +56,9 @@ type Executor struct {
 	// Sandbox is the OS sandbox every command runs under (SBX-1); the zero value
 	// (StateNone) runs unwrapped, which only an explicit --no-sandbox should pick.
 	Sandbox sandbox.State
+	// CommandRefusal, when set, refuses every model command with it: no boundary
+	// is available and none was explicitly waived (SBX-5, fail closed).
+	CommandRefusal error
 	// Home is the user's home, for the sandbox's credential read-deny rules (SBX-3).
 	Home string
 	// MCP routes a namespaced server tool name to its MCP client (EXT-1); nil means
@@ -84,6 +91,16 @@ type Executor struct {
 	// Network is the sandboxed commands' allowlist and its proxy (SBX-4); the
 	// zero value is no network.
 	Network sandbox.NetworkPolicy
+}
+
+// SetSandbox records the sandbox decision (SBX-5): the boundary commands run
+// under, and the refusal that stops them when there is none.
+func (e *Executor) SetSandbox(state sandbox.State, refusal *errs.Error) {
+	e.Sandbox = state
+	e.CommandRefusal = nil
+	if refusal != nil { // a nil *errs.Error must not become a non-nil error
+		e.CommandRefusal = refusal
+	}
 }
 
 // Execute runs a tool call, then applies the two rules every output obeys: the
@@ -121,6 +138,7 @@ func (e *Executor) capResult(tool string, res ToolResult) ToolResult {
 			cerr := f.Close()
 			if werr == nil && cerr == nil {
 				res.Output = c.Shown + fmt.Sprintf("\n(full output, %d bytes: %s)", c.TotalBytes, f.Name())
+				res.Artifact = f.Name()
 				return res
 			}
 		}
@@ -164,12 +182,9 @@ func (e *Executor) diagnose(path string) string {
 	run.Dir = e.WS.Root
 	if e.Sandbox == sandbox.StateBwrap || e.Sandbox == sandbox.StatePartial {
 		state, root, home := e.Sandbox, e.WS.Root, e.Home
-		run.Wrap = func(argv []string) []string {
+		run.Wrap = func(argv []string) ([]string, error) {
 			wrapped, _, werr := sandbox.WrapCommand(state, root, home, sandbox.NetworkPolicy{}, argv)
-			if werr != nil {
-				return argv
-			}
-			return wrapped
+			return wrapped, werr // a server that cannot be sandboxed is not started
 		}
 	}
 	ds, err := run.Diagnose(context.Background(), "file://"+abs, string(data), 10*time.Second)
@@ -210,6 +225,9 @@ func (e *Executor) execute(ctx context.Context, call model.FunctionCall) ToolRes
 	case "write_to_file":
 		return e.writeFile(call.Args)
 	case "run_command":
+		if e.CommandRefusal != nil {
+			return errResult("%v", e.CommandRefusal)
+		}
 		return e.runCommand(ctx, call.Args)
 	case "command_status":
 		return e.commandStatus(call.Args)
@@ -618,12 +636,9 @@ func (e *Executor) runCommand(ctx context.Context, args map[string]any) ToolResu
 	if e.Sandbox == sandbox.StateBwrap || e.Sandbox == sandbox.StatePartial {
 		state, root, home, network := e.Sandbox, e.WS.Root, e.Home, e.Network
 		opts.Env = append(opts.Env, network.ProxyEnv()...) // SBX-4: clients go through the allowlist proxy
-		opts.Wrap = func(argv []string) []string {
+		opts.Wrap = func(argv []string) ([]string, error) {
 			wrapped, _, err := sandbox.WrapCommand(state, root, home, network, argv)
-			if err != nil {
-				return argv
-			}
-			return wrapped
+			return wrapped, err // never run unwrapped when the sandbox cannot be applied (SBX-5)
 		}
 	}
 	if argBool(args, "background") {
@@ -672,11 +687,13 @@ func (e *Executor) updatePlan(args map[string]any) ToolResult {
 		return errResult("update_plan needs items")
 	}
 	np := &plan.Plan{}
-	for _, ri := range rawItems {
+	for i, ri := range rawItems {
 		m, _ := ri.(map[string]any)
 		id := argString(m, "id")
-		if id == "" {
-			continue
+		if id == "" || argString(m, "text") == "" {
+			// A malformed item is the model's to fix; dropping it would report a plan
+			// it did not get.
+			return errResult("update_plan item %d needs an id and a text", i+1)
 		}
 		if err := np.Add(id, argString(m, "text")); err != nil {
 			return errResult("%v", err)

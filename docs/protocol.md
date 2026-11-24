@@ -10,14 +10,14 @@ specific fields sit under `data`. Implementation: `internal/protocol`.
 
 | `type` | `data` fields |
 |---|---|
-| `turn_start` | — |
+| `turn_start` | — (one per model call; `turn` counts from 1) |
 | `model_delta` | `text` — a streamed fragment of the model's reply |
-| `tool_call` | `name`, `args` (object) |
+| `tool_call` | `name`, `args` (object) — every call the model makes, before the permission gate decides it |
 | `tool_result` | `name`, `ok` (bool), `bytes` (int), `artifact` (path, present only when output overflowed TOOL-4) |
-| `plan_update` | the current plan (todo list) |
-| `topic_update` | the session's current topic |
-| `usage` | `input`, `cached`, `output`, `thought` (token counts), `dollars` |
-| `outcome` | `outcome` (one of §CLI-5's names), `exit_code` |
+| `plan_update` | `items`: each `{id, text, status}`, after `update_plan` succeeds |
+| `topic_update` | `title`, and `summary` when given, after `update_topic` succeeds |
+| `usage` | `input`, `cached`, `output`, `thought` (token counts), `dollars` (0 when the model's price is unknown) — one per model call |
+| `outcome` | `outcome` (one of §CLI-5's names), `exit_code`, and `reason` when the outcome carries one |
 
 The type set is closed: a consumer may treat an unknown `type` as a non-fatal
 forward-compatible event, but Gravity emits only the eight above. Errors follow

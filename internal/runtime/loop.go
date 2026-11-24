@@ -16,6 +16,7 @@ import (
 	gctx "github.com/lprhodes/gravity/internal/ctx"
 	"github.com/lprhodes/gravity/internal/diag"
 	"github.com/lprhodes/gravity/internal/edit"
+	"github.com/lprhodes/gravity/internal/errs"
 	"github.com/lprhodes/gravity/internal/ext"
 	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
@@ -107,6 +108,12 @@ type Loop struct {
 	// OnUsage receives each model call's token usage, for the context and cost
 	// shelves (TUI-7); nil ignores it.
 	OnUsage func(u model.Usage)
+	// OnTurnStart is called before each model call with the run's 1-based turn
+	// number (CLI-6 turn_start); nil ignores it.
+	OnTurnStart func(turn int)
+	// OnToolCall receives every tool call the model makes, before the gate
+	// decides it (CLI-6 tool_call); nil ignores it.
+	OnToolCall func(call model.FunctionCall)
 	// OnRetry is told each time a model call is retried after a retryable status,
 	// so a renderer can say why the turn paused (MODEL-8); nil ignores it.
 	OnRetry func(ev model.RetryEvent)
@@ -200,7 +207,8 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 	contents := append(append([]model.Content{}, l.History...), model.Content{Role: model.RoleUser, Parts: userParts})
 	// Persist the whole exchange back as history so the next prompt continues it (SESS-1).
 	defer func() { l.History = contents }()
-	l.record(session.EventUserTurn, map[string]any{"text": userPrompt, "model": l.Model, "prompt_hash": l.PromptHash})
+	l.record(session.EventUserTurn, map[string]any{"text": userPrompt, "model": l.Model, "prompt_hash": l.PromptHash,
+		"sandbox": string(l.Exec.Sandbox)}) // SBX-5: the boundary is recorded on every run
 	if l.Logger != nil {
 		l.Logger.Info("run start", map[string]string{"model": l.Model, "mode": string(l.Mode),
 			"prompt_bytes": fmt.Sprintf("%d", len(userPrompt)), "prompt_hash": l.PromptHash})
@@ -217,6 +225,9 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 			return l.end(outcome.BudgetExhausted, name, finalText), nil
 		}
 		l.spent.Turns++
+		if l.OnTurnStart != nil {
+			l.OnTurnStart(l.spent.Turns)
+		}
 
 		// Keep the working view under budget (CTX-3/4/5): mask old tool observations
 		// to placeholders, then compact the middle of the transcript when it would
@@ -531,6 +542,9 @@ func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) ([]mode
 func (l *Loop) prepare(ctx context.Context, tr *toolRun) string {
 	c := tr.call
 	l.record(session.EventToolCall, map[string]any{"name": c.Name, "args": c.Args})
+	if l.OnToolCall != nil {
+		l.OnToolCall(c)
+	}
 
 	// Permission gate (§12.2) + policy (POL): never execute a call the mode or a
 	// policy rule forbids; a deterministically destructive command needs approval
@@ -721,15 +735,15 @@ func AssembleLoop(root string, transport model.Transport, systemInstruction, mod
 	run := shell.New()
 	home, _ := os.UserHomeDir()
 	exec := &Executor{
-		WS:      ws,
-		Edit:    edit.NewEngine(ws, edit.NewTracker()),
-		Shell:   run,
-		Jobs:    shell.NewJobManager(run),
-		Plan:    &plan.Plan{},
-		Ignore:  workspace.NewIgnorer(".git/", "node_modules/", ".gravity/"),
-		Sandbox: DetectSandbox(),
-		Home:    home,
+		WS:     ws,
+		Edit:   edit.NewEngine(ws, edit.NewTracker()),
+		Shell:  run,
+		Jobs:   shell.NewJobManager(run),
+		Plan:   &plan.Plan{},
+		Ignore: workspace.NewIgnorer(".git/", "node_modules/", ".gravity/"),
+		Home:   home,
 	}
+	exec.SetSandbox(DecideSandbox("auto")) // the caller re-decides with the user's sandbox.mode
 	cfgDir := config.ConfigDir()
 	global, project := gctx.DiscoverInstructions(home, cfgDir, root)
 	return &Loop{
@@ -755,18 +769,52 @@ func dataBearingParts(parts []model.Part) []model.Part {
 	return out
 }
 
-// DetectSandbox picks the OS sandbox commands run under (SBX-1, SBX-5): the full
-// sandbox when bubblewrap (Linux) or sandbox-exec (macOS) is present. With
-// neither it returns StateNone, and the permission gate still decides whether a
-// command runs at all.
+// DetectSandbox picks the OS sandbox commands run under by detection alone
+// (SBX-1): the full sandbox when bubblewrap (Linux) or sandbox-exec (macOS) is
+// present, else StateNone. The run's real decision, with the user's setting and
+// the refusal when there is no boundary, is DecideSandbox.
 func DetectSandbox() sandbox.State {
+	st, _ := DecideSandbox("auto")
+	return st
+}
+
+// DecideSandbox applies sandbox.mode to what this machine offers (SBX-5). auto
+// uses the best boundary available; none and host are the explicit, recorded
+// overrides ("I accept no boundary", "an external one exists"); bwrap and
+// partial demand at least that boundary. With no boundary and no override it
+// fails closed: the returned refusal stops model commands from running at all,
+// while read-only work continues. It never downgrades on detection.
+func DecideSandbox(mode string) (sandbox.State, *errs.Error) {
+	avail := sandbox.Availability{}
 	for _, tool := range []string{"bwrap", "sandbox-exec"} {
 		if _, err := exec.LookPath(tool); err == nil {
-			out, _ := sandbox.Decide(sandbox.Availability{Full: true}, sandbox.Flags{})
-			return out.State
+			avail.Full = true
 		}
 	}
-	return sandbox.StateNone
+	flags := sandbox.Flags{}
+	switch mode {
+	case "none":
+		flags.NoSandbox = true
+	case "host":
+		flags.HostIsSandboxed = true
+	case "bwrap":
+		if !avail.Full {
+			return sandbox.StateNone, errs.New(errs.ReasonSandboxUnavailable,
+				"sandbox.mode is bwrap, but no full OS sandbox is available, so model commands were not run",
+				map[string]string{"fix": "install bubblewrap, or set sandbox.mode to auto"})
+		}
+	case "partial":
+		if !avail.Full && !avail.Partial {
+			return sandbox.StateNone, errs.New(errs.ReasonSandboxUnavailable,
+				"sandbox.mode is partial, but no sandbox is available, so model commands were not run",
+				map[string]string{"fix": "install bubblewrap, or set sandbox.mode to auto"})
+		}
+	}
+	out, refusal := sandbox.Decide(avail, flags)
+	if !out.CommandsAllowed {
+		return out.State, refusal
+	}
+	return out.State, nil
 }
 
 // endsWithQuestion reports whether the model's reply ends by asking the user a

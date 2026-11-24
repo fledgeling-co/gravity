@@ -95,7 +95,11 @@ func (jm *JobManager) Start(command string, opts Options, ready ReadySpec) (stri
 
 	argv := []string{"sh", "-c", command}
 	if opts.Wrap != nil {
-		argv = opts.Wrap(argv) // sandbox the background command too (SBX-1)
+		wrapped, err := opts.Wrap(argv) // sandbox the background command too (SBX-1)
+		if err != nil {
+			return "", fmt.Errorf("not started: the command could not be sandboxed: %w", err)
+		}
+		argv = wrapped
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = opts.Dir

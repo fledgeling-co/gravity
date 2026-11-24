@@ -199,7 +199,7 @@ func apiLoop(t *testing.T, replies ...fakeReply) (*Loop, string, *fakeModel) {
 		t.Fatalf("AssembleLoop: %v", err)
 	}
 	l.Mode = ModeAuto
-	l.Exec.Sandbox = sandbox.StateNone
+	l.Exec.SetSandbox(sandbox.StateNone, nil) // tests waive the boundary explicitly
 	return l, ws, f
 }
 

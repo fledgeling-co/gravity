@@ -88,6 +88,8 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 		return nil, nil, outcome.ExitError
 	}
 	l.Mode = mode
+	l.Thinking = sessionThinking() // thinking.level (MODEL-5)
+	applySandbox(l.Exec)           // sandbox.mode (SBX-5)
 	configureRun(l, surface, modelID, true)
 	l.Logger = diagLog                 // diagnostic log (LOG-1)
 	l.Exec.Redactor = redactorFor(cwd) // WS-6/SEC-2: one redaction path for every tool output

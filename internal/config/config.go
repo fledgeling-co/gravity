@@ -65,7 +65,7 @@ type Spec struct {
 // registry is every known key. An unknown key is an error (CFG-4).
 var registry = map[string]Spec{
 	"model.default":  {Default: "", Doc: "default model id; empty means the backend's default (MODEL-11)"},
-	"thinking.level": {Default: "medium", Doc: "thinking level (MODEL-5)", Enum: []string{"low", "medium", "high"}},
+	"thinking.level": {Default: "", Doc: "the session's thinking level; empty uses the model's own default (MODEL-5)", Enum: []string{"", "low", "medium", "high", "xhigh"}},
 	"permission.mode": {Default: "ask", Doc: "permission mode (§12.2)", Sensitive: true,
 		Enum: []string{"auto", "accept-edits", "ask", "plan"}}, // loosest→strictest
 	"sandbox.mode": {Default: "auto", Doc: "sandbox (SBX)", Sensitive: true,
@@ -215,9 +215,10 @@ func repoStricter(spec Spec, rv, tv string) bool {
 		ri, ti := enumRank(spec.Enum, rv), enumRank(spec.Enum, tv)
 		return ri > ti
 	}
-	// numeric budget: smaller is stricter, 0 (unlimited) is loosest
-	rn, err1 := strconv.Atoi(rv)
-	tn, err2 := strconv.Atoi(tv)
+	// numeric budget: smaller is stricter, 0 (unlimited) is loosest; dollars are
+	// fractional, so compare as numbers rather than integers
+	rn, err1 := strconv.ParseFloat(rv, 64)
+	tn, err2 := strconv.ParseFloat(tv, 64)
 	if err1 != nil || err2 != nil {
 		return false
 	}

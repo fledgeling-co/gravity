@@ -116,7 +116,7 @@ func cmdInfo(w io.Writer) int {
 	fmt.Fprintf(w, "sessions root: %s\n", session.DefaultRoot())
 	fmt.Fprintf(w, "home:          %s\n", home)
 	fmt.Fprintf(w, "colour:        truecolor=%v no-color=%v\n", caps.TrueColor, caps.NoColor)
-	fmt.Fprintf(w, "default model: %s\n", defaultModel)
+	fmt.Fprintf(w, "default model: %s\n", defaultModelID())
 	return outcome.ExitDone
 }
 
@@ -138,13 +138,17 @@ func cmdToolsList(w io.Writer) int {
 }
 
 func cmdConfig(inv cli.Invocation, w io.Writer) int {
-	r := config.New()
+	cwd, _ := os.Getwd()
+	repo := inv.Bools["repo"]
+	fail := func(err error) int {
+		fmt.Fprintln(os.Stderr, "gty:", err)
+		return outcome.ExitError
+	}
 	switch inv.Command {
 	case "list", "":
-		resolved, err := r.List()
+		resolved, err := configResolver().List()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "gty:", err)
-			return outcome.ExitError
+			return fail(err)
 		}
 		for _, rv := range resolved {
 			fmt.Fprintf(w, "%-28s %-12s (%s)\n", rv.Key, rv.Value, rv.Source)
@@ -154,10 +158,9 @@ func cmdConfig(inv cli.Invocation, w io.Writer) int {
 			fmt.Fprintln(os.Stderr, "gty config get: needs a key")
 			return outcome.ExitUsage
 		}
-		res, err := r.Resolve(inv.Positionals[0])
+		res, err := configResolver().Resolve(inv.Positionals[0])
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "gty:", err)
-			return outcome.ExitError
+			return fail(err)
 		}
 		fmt.Fprintf(w, "%s = %s (%s)\n", res.Key, res.Value, res.Source)
 	case "set":
@@ -165,13 +168,105 @@ func cmdConfig(inv cli.Invocation, w io.Writer) int {
 			fmt.Fprintln(os.Stderr, "gty config set: needs a key and a value")
 			return outcome.ExitUsage
 		}
-		if err := r.Set(inv.Positionals[0], inv.Positionals[1]); err != nil {
+		key, val := inv.Positionals[0], inv.Positionals[1]
+		if repo {
+			if err := config.WriteRepo(cwd, key, val); err != nil {
+				return fail(err)
+			}
+			fmt.Fprintf(w, "set %s = %s in %s\n", key, val, config.RepoSettingsPath(cwd))
+			// A repository may only tighten a security setting (CFG-3); say so when
+			// this value does not take effect.
+			if res, err := configResolver().Resolve(key); err == nil && res.Source != config.LayerRepo {
+				fmt.Fprintf(w, "note: a repository can only make %s stricter, so it stays %s (from %s)\n", key, res.Value, res.Source)
+			}
+			break
+		}
+		if err := config.WriteUser(selectedConfig, key, val); err != nil {
+			return fail(err)
+		}
+		fmt.Fprintf(w, "set %s = %s in configuration %s\n", key, val, configName())
+	case "unset":
+		if len(inv.Positionals) == 0 {
+			fmt.Fprintln(os.Stderr, "gty config unset: needs a key")
+			return outcome.ExitUsage
+		}
+		key := inv.Positionals[0]
+		var err error
+		where := "configuration " + configName()
+		if repo {
+			err, where = config.UnsetRepo(cwd, key), config.RepoSettingsPath(cwd)
+		} else {
+			err = config.UnsetUser(selectedConfig, key)
+		}
+		if err != nil {
+			return fail(err)
+		}
+		fmt.Fprintf(w, "unset %s in %s\n", key, where)
+	case "configurations":
+		return cmdConfigurations(inv, w)
+	default:
+		fmt.Fprintf(os.Stderr, "gty config: unknown subcommand %q\n", inv.Command)
+		return outcome.ExitUsage
+	}
+	return outcome.ExitDone
+}
+
+// configName is the configuration this command writes: --config, or the active one.
+func configName() string {
+	if selectedConfig != "" {
+		return selectedConfig
+	}
+	return config.ActiveConfigurationName()
+}
+
+// cmdConfigurations handles `gty config configurations create|activate|list`
+// (CFG-2): separate named profiles, one active.
+func cmdConfigurations(inv cli.Invocation, w io.Writer) int {
+	sub, name := "list", ""
+	if len(inv.Positionals) > 0 {
+		sub = inv.Positionals[0]
+	}
+	if len(inv.Positionals) > 1 {
+		name = inv.Positionals[1]
+	}
+	switch sub {
+	case "list":
+		names, err := config.ListConfigurations()
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "gty:", err)
 			return outcome.ExitError
 		}
-		fmt.Fprintf(w, "set %s = %s (user layer)\n", inv.Positionals[0], inv.Positionals[1])
+		active := config.ActiveConfigurationName()
+		if len(names) == 0 {
+			fmt.Fprintf(w, "no configurations yet; %s is used and is created by the first gty config set\n", active)
+			return outcome.ExitDone
+		}
+		for _, n := range names {
+			mark := "  "
+			if n == active {
+				mark = "❯ "
+			}
+			fmt.Fprintln(w, mark+n)
+		}
+	case "create", "activate":
+		if name == "" {
+			fmt.Fprintf(os.Stderr, "gty config configurations %s: needs a name\n", sub)
+			return outcome.ExitUsage
+		}
+		var err error
+		if sub == "create" {
+			err = config.CreateConfiguration(name)
+		} else {
+			err = config.ActivateConfiguration(name)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gty:", err)
+			return outcome.ExitError
+		}
+		verb := map[string]string{"create": "created", "activate": "activated"}[sub]
+		fmt.Fprintf(w, "%s configuration %s\n", verb, name)
 	default:
-		fmt.Fprintf(os.Stderr, "gty config: unknown subcommand %q\n", inv.Command)
+		fmt.Fprintf(os.Stderr, "gty config configurations: unknown subcommand %q (use list, create or activate)\n", sub)
 		return outcome.ExitUsage
 	}
 	return outcome.ExitDone

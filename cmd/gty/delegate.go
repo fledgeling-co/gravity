@@ -80,6 +80,7 @@ func makeDelegate(transport model.Transport, cwd, modelID string, parentMode run
 				sub.Exec.AllowedTools = allow
 				sub.Price = modelPrice(modelID)
 				sub.PromptHash = prompt.Hash(true)
+				applySandbox(sub.Exec)               // the parent's boundary (SBX-5)
 				sub.Exec.Redactor = redactorFor(cwd) // subagents share the one redaction path
 				sub.Exec.Rescan = secretRescan(cwd)
 				sub.Policy = loadPolicy(cwd) // and the same policy (POL-1)

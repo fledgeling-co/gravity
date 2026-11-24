@@ -16,7 +16,7 @@ func TestEmitOnePerLine(t *testing.T) {
 	if err := w.ModelDelta(1, "hello"); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.Outcome(1, "done", 0); err != nil {
+	if err := w.Outcome(1, "done", 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")

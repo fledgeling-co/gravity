@@ -36,8 +36,8 @@ type Options struct {
 	Env     []string      // extra KEY=VALUE pairs, added after the allowlist
 	Timeout time.Duration // 0 → DefaultTimeout
 	// Wrap, when set, rewrites the argv before it runs — the sandbox wrapper
-	// (SBX-1) prefixes sandbox-exec or bwrap. nil runs the command unwrapped.
-	Wrap func(argv []string) []string
+	// (SBX-1). An error refuses the command: it is never run unwrapped.
+	Wrap func(argv []string) ([]string, error)
 }
 
 // Result is the outcome of a foreground run.
@@ -81,7 +81,12 @@ func (r *Runner) Run(ctx context.Context, command string, opts Options) Result {
 
 	argv := []string{"sh", "-c", command}
 	if opts.Wrap != nil {
-		argv = opts.Wrap(argv)
+		wrapped, err := opts.Wrap(argv)
+		if err != nil {
+			// The sandbox could not be applied: refuse rather than run unconfined (SBX-5).
+			return Result{ExitCode: -1, Output: "not run: the command could not be sandboxed: " + err.Error()}
+		}
+		argv = wrapped
 	}
 	cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
 	cmd.Dir = opts.Dir

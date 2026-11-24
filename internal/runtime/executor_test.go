@@ -8,8 +8,11 @@ import (
 	"testing"
 
 	"github.com/lprhodes/gravity/internal/edit"
+	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/plan"
+	"github.com/lprhodes/gravity/internal/sandbox"
 	"github.com/lprhodes/gravity/internal/shell"
 	"github.com/lprhodes/gravity/internal/workspace"
 )
@@ -179,5 +182,44 @@ func TestDiagnoseRouting(t *testing.T) {
 	e.LSP = []edit.LSPServer{{Langs: []string{".py"}, Command: "/nonexistent-lsp", LanguageID: "python"}}
 	if d := e.diagnose("a.go"); d != "" {
 		t.Errorf("a .py server should not diagnose a .go file, got %q", d)
+	}
+}
+
+// With no boundary and no override, model commands are refused, not run
+// unconfined (SBX-5); read-only tools still work.
+func TestExecutorRefusesCommandsWithoutABoundary(t *testing.T) {
+	ws := t.TempDir()
+	l, err := AssembleLoop(ws, nil, "S", "m", loop.Budget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Exec.SetSandbox(sandbox.StateNone, errs.New(errs.ReasonSandboxUnavailable, "no sandbox is available", nil))
+	res := l.Exec.Execute(context.Background(), model.FunctionCall{Name: "run_command", Args: map[string]any{"command": "touch ran"}})
+	if !res.IsError || !strings.Contains(res.Output, "no sandbox") {
+		t.Fatalf("a command ran without a boundary: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "ran")); err == nil {
+		t.Fatal("the refused command still ran")
+	}
+	if res := l.Exec.Execute(context.Background(), model.FunctionCall{Name: "list_dir", Args: map[string]any{"path": "."}}); res.IsError {
+		t.Fatalf("read-only work should continue without a boundary: %+v", res)
+	}
+	l.Exec.SetSandbox(sandbox.StateNone, nil) // the explicit --no-sandbox waiver
+	if res := l.Exec.Execute(context.Background(), model.FunctionCall{Name: "run_command", Args: map[string]any{"command": "true"}}); res.IsError {
+		t.Fatalf("an explicit waiver should let commands run: %+v", res)
+	}
+}
+
+// An update_plan item missing its id or text is an error the model sees, never
+// a silent drop reported as success.
+func TestUpdatePlanRejectsMalformedItems(t *testing.T) {
+	l, err := AssembleLoop(t.TempDir(), nil, "S", "m", loop.Budget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := l.Exec.Execute(context.Background(), model.FunctionCall{Name: "update_plan", Args: map[string]any{
+		"items": []any{map[string]any{"id": "1", "text": "ok"}, map[string]any{"text": "no id"}}}})
+	if !res.IsError || !strings.Contains(res.Output, "item 2") {
+		t.Fatalf("result = %+v", res)
 	}
 }

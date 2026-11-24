@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sync"
+	"time"
 
+	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/protocol"
 )
@@ -92,20 +95,55 @@ func runJSON(ctx context.Context, l *Loop, prompt string, w io.Writer) int {
 	return out.ExitCode
 }
 
+// runStreamJSON emits every event of the run as it happens (CLI-6): each turn's
+// start, streamed text, every tool call and its result, plan and topic updates,
+// each model call's usage, and the outcome.
 func runStreamJSON(ctx context.Context, l *Loop, prompt string, w io.Writer) int {
 	pw := protocol.NewWriter(w)
+	var mu sync.Mutex // reads run concurrently (LOOP-2), so callbacks may overlap
 	turn := 0
-	_ = pw.TurnStart(turn)
-	// stream model text as it arrives
-	l.OnText = func(s string) { _ = pw.ModelDelta(turn, s) }
+	cur := func() int { mu.Lock(); defer mu.Unlock(); return turn }
+	l.OnTurnStart = func(t int) {
+		mu.Lock()
+		turn = t
+		mu.Unlock()
+		_ = pw.TurnStart(t)
+	}
+	l.OnText = func(s string) { _ = pw.ModelDelta(cur(), s) }
+	l.OnToolCall = func(c model.FunctionCall) { _ = pw.ToolCall(cur(), c.Name, c.Args) }
+	l.OnToolResult = func(c model.FunctionCall, r ToolResult, _ time.Duration) {
+		t := cur()
+		_ = pw.ToolResult(t, c.Name, !r.IsError, len(r.Output), r.Artifact)
+		if r.IsError {
+			return
+		}
+		switch c.Name {
+		case "update_plan":
+			var items []map[string]any
+			if l.Exec != nil && l.Exec.Plan != nil {
+				for _, it := range l.Exec.Plan.Items {
+					items = append(items, map[string]any{"id": it.ID, "text": it.Text, "status": string(it.Status)})
+				}
+			}
+			_ = pw.PlanUpdate(t, items)
+		case "update_topic":
+			title, _ := c.Args["title"].(string)
+			summary, _ := c.Args["summary"].(string)
+			_ = pw.TopicUpdate(t, title, summary)
+		}
+	}
+	l.OnUsage = func(u model.Usage) {
+		dollars := 0.0
+		if l.Price != nil {
+			dollars = u.Cost(*l.Price)
+		}
+		_ = pw.Usage(cur(), u.InputTokens, u.CachedInputTokens, u.OutputTokens, u.ThoughtTokens, dollars)
+	}
 	res, runErr := l.Run(ctx, prompt)
-	if res.Usage.Total() > 0 {
-		_ = pw.Usage(turn, res.Usage.InputTokens, res.Usage.CachedInputTokens, res.Usage.OutputTokens, res.Usage.ThoughtTokens, 0)
-	}
-	o := res.Outcome
+	o, reason := res.Outcome, res.Reason
 	if runErr != nil {
-		o = outcome.Error
+		o, reason = outcome.Error, runErr.Error()
 	}
-	_ = pw.Outcome(turn, string(o), o.ExitCode())
+	_ = pw.Outcome(cur(), string(o), o.ExitCode(), reason)
 	return o.ExitCode()
 }

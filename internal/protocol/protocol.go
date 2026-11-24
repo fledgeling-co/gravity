@@ -108,8 +108,27 @@ func (w *Writer) Usage(turn, input, cached, output, thought int, dollars float64
 	}})
 }
 
-func (w *Writer) Outcome(turn int, outcome string, exitCode int) error {
-	return w.Emit(Event{Type: Outcome, Turn: turn, Data: map[string]any{
-		"outcome": outcome, "exit_code": exitCode,
-	}})
+// PlanUpdate reports the plan after update_plan changed it: each item's id,
+// text and status.
+func (w *Writer) PlanUpdate(turn int, items []map[string]any) error {
+	return w.Emit(Event{Type: PlanUpdate, Turn: turn, Data: map[string]any{"items": items}})
+}
+
+// TopicUpdate reports the session's topic after update_topic set it.
+func (w *Writer) TopicUpdate(turn int, title, summary string) error {
+	d := map[string]any{"title": title}
+	if summary != "" {
+		d["summary"] = summary
+	}
+	return w.Emit(Event{Type: TopicUpdate, Turn: turn, Data: d})
+}
+
+// Outcome ends the stream with the run's outcome, its exit code, and the reason
+// when the outcome carries one (a blocker, the budget that ran out).
+func (w *Writer) Outcome(turn int, outcome string, exitCode int, reason string) error {
+	d := map[string]any{"outcome": outcome, "exit_code": exitCode}
+	if reason != "" {
+		d["reason"] = reason
+	}
+	return w.Emit(Event{Type: Outcome, Turn: turn, Data: d})
 }

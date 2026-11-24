@@ -2,6 +2,8 @@ package shell
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -80,5 +82,22 @@ func TestShapeOutput(t *testing.T) {
 	}
 	if strings.Count(out, "\n") > 20 {
 		t.Error("shaped output still too long")
+	}
+}
+
+// A sandbox wrap that fails refuses the command; it never runs unwrapped
+// (SBX-5).
+func TestWrapFailureRefusesTheCommand(t *testing.T) {
+	dir := t.TempDir()
+	wrapErr := func([]string) ([]string, error) { return nil, errors.New("profile rejected") }
+	res := New().Run(context.Background(), "touch ran", Options{Dir: dir, Wrap: wrapErr})
+	if res.ExitCode == 0 || !strings.Contains(res.Output, "could not be sandboxed") {
+		t.Fatalf("result = %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
+		t.Fatal("the command ran unwrapped after the wrap failed")
+	}
+	if _, err := NewJobManager(New()).Start("touch ran2", Options{Dir: dir, Wrap: wrapErr}, ReadySpec{}); err == nil {
+		t.Fatal("a background command started unwrapped after the wrap failed")
 	}
 }

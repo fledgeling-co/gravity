@@ -31,7 +31,7 @@ type LSPServer struct {
 	Dir string
 	// Wrap, when set, rewrites the argv before the server runs — the sandbox
 	// wrapper, so a language server is confined like any other subprocess (SBX-1).
-	Wrap func(argv []string) []string
+	Wrap func(argv []string) ([]string, error)
 }
 
 // LSPDiagnostic is one diagnostic, flattened from the protocol.
@@ -55,7 +55,11 @@ func (s LSPServer) Diagnose(ctx context.Context, uri, text string, timeout time.
 
 	argv := append([]string{s.Command}, s.Args...)
 	if s.Wrap != nil {
-		argv = s.Wrap(argv)
+		wrapped, err := s.Wrap(argv)
+		if err != nil {
+			return nil, fmt.Errorf("language server not started: it could not be sandboxed: %w", err)
+		}
+		argv = wrapped
 	}
 	cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
 	cmd.Dir = s.Dir

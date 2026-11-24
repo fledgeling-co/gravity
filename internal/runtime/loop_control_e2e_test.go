@@ -307,3 +307,60 @@ func TestLOOP8_ThinkingByPhase(t *testing.T) {
 		}
 	}
 }
+
+// --- CLI-6 stream-json carries every event type ---------------------------------
+
+func TestCLI6_StreamJSONEmitsEveryEvent(t *testing.T) {
+	l, _, _ := apiLoop(t,
+		fakeReply{calls: []model.FunctionCall{
+			fc("update_topic", map[string]any{"title": "Rate limiter"}),
+			fc("update_plan", map[string]any{"items": []any{map[string]any{"id": "1", "text": "add the limiter", "status": "done"}}}),
+		}, inTok: 100, outTok: 20},
+		fakeReply{calls: []model.FunctionCall{fc("list_dir", map[string]any{"path": "."})}, inTok: 120, outTok: 10},
+		fakeReply{text: "All set.", inTok: 140, outTok: 5},
+	)
+	l.Price = &model.Price{InputPerM: 2, OutputPerM: 10}
+	var b strings.Builder
+	code := RunHeadless(context.Background(), l, "go", FormatStreamJSON, &b)
+	if code != outcome.ExitDone {
+		t.Fatalf("exit = %d\n%s", code, b.String())
+	}
+	seen := map[string]int{}
+	turns := map[float64]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(b.String()), "\n") {
+		var ev struct {
+			Schema int            `json:"schema"`
+			Type   string         `json:"type"`
+			Turn   float64        `json:"turn"`
+			Data   map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("not JSON: %q", line)
+		}
+		if ev.Schema != 1 {
+			t.Fatalf("event without schema 1: %q", line)
+		}
+		seen[ev.Type]++
+		turns[ev.Turn] = true
+		if ev.Type == "plan_update" {
+			items, _ := ev.Data["items"].([]any)
+			if len(items) != 1 {
+				t.Fatalf("plan_update should carry the plan: %q", line)
+			}
+		}
+		if ev.Type == "usage" && ev.Data["dollars"].(float64) <= 0 {
+			t.Fatalf("usage should price a priced model: %q", line)
+		}
+	}
+	for _, typ := range []string{"turn_start", "model_delta", "tool_call", "tool_result", "plan_update", "topic_update", "usage", "outcome"} {
+		if seen[typ] == 0 {
+			t.Fatalf("stream-json never emitted %s:\n%s", typ, b.String())
+		}
+	}
+	if seen["turn_start"] != 3 || seen["tool_call"] != 3 || seen["tool_result"] != 3 || seen["usage"] != 3 {
+		t.Fatalf("counts = %v, want 3 turns, 3 calls, 3 results, 3 usages", seen)
+	}
+	if turns[0] || !turns[1] || !turns[3] {
+		t.Fatalf("turns should be numbered from 1: %v", turns)
+	}
+}

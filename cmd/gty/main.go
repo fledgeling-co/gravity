@@ -46,7 +46,7 @@ func main() {
 func run(args []string) int {
 	promptText := ""
 	format := "text"
-	permission := "ask"   // the safe default (config permission.mode, §12.2)
+	permission := ""      // --permission; "" takes permission.mode (default ask, §12.2)
 	backend := ""         // --backend override: "", "subscription" or "api-key"
 	screenReader := false // --screen-reader: linear accessible session (TUI-13)
 	review := false       // --review: post-run diff review subagent (VER-2)
@@ -85,6 +85,15 @@ func run(args []string) int {
 			verbosity = a[len("--verbosity="):]
 		case strings.HasPrefix(a, "--log-file="):
 			logFile = a[len("--log-file="):]
+		case strings.HasPrefix(a, "--config="):
+			selectedConfig = a[len("--config="):] // CFG-2: one configuration for this command
+		case a == "--config" && i+1 < len(args):
+			selectedConfig = args[i+1]
+			i++
+		case a == "--no-sandbox":
+			flagLayer["sandbox.mode"] = "none" // SBX-5: the recorded "I accept no boundary"
+		case a == "--host-is-sandboxed":
+			flagLayer["sandbox.mode"] = "host" // SBX-5: an external boundary exists
 		case a == "--screen-reader":
 			screenReader = true
 		case a == "--review":
@@ -97,6 +106,18 @@ func run(args []string) int {
 	if len(rest) > 0 && rest[0] == "splash" {
 		runSplashDemo(rest[1:])
 		return 0
+	}
+
+	// Settings the files carry but Gravity refused are named before anything runs
+	// (CFG-4); a --config naming no configuration stops here.
+	if !reportConfigProblems(os.Stderr) {
+		return outcome.ExitUsage
+	}
+	if permission == "" {
+		permission = defaultPermission()
+	}
+	if !splashEnabled() {
+		noSplash = true
 	}
 
 	// Open the diagnostic log (LOG-1) before any run; a bad --verbosity is a usage
@@ -138,17 +159,14 @@ func run(args []string) int {
 // without leaving the TUI. The /plugins panel works regardless.
 func tuiOptions() []tui.Option {
 	cwd, _ := os.Getwd()
-	modelID := defaultModel
-	if m := os.Getenv("GRAVITY_MODEL_DEFAULT"); m != "" {
-		modelID = m
-	}
+	modelID := defaultModelID() // model.default (MODEL-11)
 	mcpEnv := buildEnvironment(cwd)
 	// Session settings the user changes from the TUI; the runner reads each at the
 	// start of a turn, so a change applies to the next prompt.
 	var curMode, curModel, curThink atomic.Value
-	curMode.Store("ask")    // /mode and shift+tab (TUI-11)
-	curModel.Store(modelID) // /model
-	curThink.Store("")      // /think; "" = the model's default (MODEL-5)
+	curMode.Store(defaultPermission())        // permission.mode, then /mode and shift+tab (TUI-11)
+	curModel.Store(modelID)                   // /model
+	curThink.Store(string(sessionThinking())) // thinking.level, then /think; "" = the model's default (MODEL-5)
 	modeOf := func() string { return curMode.Load().(string) }
 	modelOf := func() string { return curModel.Load().(string) }
 	thinkOf := func() string { return curThink.Load().(string) }
@@ -478,10 +496,7 @@ func runHeadless(promptText, format, permission, backend string, review bool) in
 		fmt.Fprintf(os.Stderr, "gty: unknown --backend %q (use subscription, api-key or gateway)\n", backend)
 		return outcome.ExitUsage
 	}
-	modelID := defaultModel
-	if m := os.Getenv("GRAVITY_MODEL_DEFAULT"); m != "" {
-		modelID = m
-	}
+	modelID := defaultModelID() // model.default (MODEL-11)
 	cwd, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
