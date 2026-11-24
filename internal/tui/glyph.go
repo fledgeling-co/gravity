@@ -42,7 +42,7 @@ func Label(name string) string {
 // SlashCommands are the built-in slash commands (TUI-14, §16.3).
 var SlashCommands = []string{
 	"/plan", "/mode", "/model", "/think", "/jobs", "/agents", "/rewind", "/fork",
-	"/compact", "/cost", "/usage", "/account", "/research", "/image", "/tts",
+	"/compact", "/resume", "/cost", "/usage", "/account", "/research", "/image", "/tts",
 	"/video", "/analyze", "/transcribe", "/files", "/mcp", "/plugins", "/skills", "/policy", "/help",
 }
 

@@ -188,6 +188,14 @@ scenario("33-retry", [
     expect={"waiting": ["busy (503)", "retry 1 of 4"], "answered": ["busy (503)", "explains how to run"]},
     reject={"answered": ["✗"]})
 
+scenario("34-resume-offer", [
+    ["shot", "offer"], ["type", "/resume"], ["key", "enter"], ["wait", 0.4], ["shot", "resumed"],
+], args=["--no-splash"],
+    seed_session={"id": "prev-session", "history": '[{"role":"user","parts":[{"text":"add a rate limiter"}]},{"role":"model","parts":[{"text":"Added the limiter and the tests pass."}]},{"role":"user","parts":[{"text":"now log blocked attempts"}]}]',
+                  "events": '{"seq":1,"type":"session_start"}\n'},
+    expect={"offer": ["previous session", "3 turns", "/resume"],
+            "resumed": ["resumed", "3 turns"]})
+
 scenario("17-done-summary", [
     ["key", "shift+tab"], ["key", "shift+tab"], ["type", PROMPT], ["key", "enter"], ["wait", 2.5],
     ["shot", "done"],

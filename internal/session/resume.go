@@ -96,3 +96,23 @@ func lockedByLiveWriter(sdir string) bool {
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	return false
 }
+
+const historyName = "history.json"
+
+// SaveHistory writes the raw conversation bytes to the session dir at 0600, the
+// same protection as the event log, so a later launch can replay it (TUI-15).
+// The caller serialises the conversation; this stays type-agnostic to keep the
+// session package below the model layer.
+func (s *Session) SaveHistory(data []byte) error {
+	return os.WriteFile(filepath.Join(s.Dir, historyName), data, 0o600)
+}
+
+// HistoryBytes reads the saved conversation for a session id under root without
+// attaching to it (TUI-15), for the resume offer.
+func HistoryBytes(root, id string) ([]byte, bool) {
+	data, err := os.ReadFile(filepath.Join(root, id, historyName))
+	if err != nil {
+		return nil, false
+	}
+	return data, true
+}

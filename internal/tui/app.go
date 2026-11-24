@@ -85,6 +85,7 @@ type Model struct {
 	keySink      func(key string) (Runner, error)      // api-key capture: first run and /login (AUTH-7)
 	info         func(name, arg string) (string, bool) // data-backed slash commands (TUI-14)
 	mdCommands   map[string]MarkdownCommand            // Markdown slash commands (EXT-8)
+	resumeNote   string                                // a startup offer to resume the previous session (TUI-15)
 	authStatus   string
 	capturingKey bool
 	modeSet      func(string)
@@ -176,6 +177,12 @@ type MarkdownCommand struct {
 // the leading slash (EXT-8). Running one sends its body to the model.
 func WithCommands(cmds map[string]MarkdownCommand) Option {
 	return func(m *Model) { m.mdCommands = cmds }
+}
+
+// WithResume sets the startup offer shown when a resumable session exists for
+// this directory (TUI-15); "" shows nothing. Running /resume continues it.
+func WithResume(note string) Option {
+	return func(m *Model) { m.resumeNote = note }
 }
 
 // modeCycle is the order shift+tab and /mode step through (TUI-11).
@@ -282,6 +289,9 @@ func New(noSplash bool, opts ...Option) Model {
 	}
 	for _, o := range opts {
 		o(&m)
+	}
+	if m.resumeNote != "" {
+		m.note(m.resumeNote) // TUI-15: the resume offer sits above the input on launch
 	}
 	m.layoutInput()
 	return m

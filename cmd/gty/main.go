@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -26,6 +27,7 @@ import (
 	"github.com/lprhodes/gravity/internal/plan"
 	"github.com/lprhodes/gravity/internal/policy"
 	"github.com/lprhodes/gravity/internal/runtime"
+	"github.com/lprhodes/gravity/internal/session"
 	"github.com/lprhodes/gravity/internal/shell"
 	"github.com/lprhodes/gravity/internal/theme"
 	"github.com/lprhodes/gravity/internal/tui"
@@ -175,6 +177,19 @@ func tuiOptions() []tui.Option {
 	settings := tuiSettings{mode: modeOf, model: modelOf, think: thinkOf}
 	// The conversation and edit history threaded across prompts (memory + /rewind).
 	convo := newTuiConvo(cwd)
+	// A resumable session for this directory, offered on startup (TUI-15).
+	var resumeNote string
+	if cand, ok := session.FindResumeCandidate(session.DefaultRoot(), cwd); ok {
+		if data, has := session.HistoryBytes(session.DefaultRoot(), cand.ID); has {
+			var hist []model.Content
+			if json.Unmarshal(data, &hist) == nil && len(hist) > 0 {
+				convo.resumeRoot = session.DefaultRoot()
+				convo.resumeID = cand.ID
+				convo.resumeTurns = len(hist)
+				resumeNote = fmt.Sprintf("Found a previous session here (%d turns). Type /resume to continue it, or just start a new one.", len(hist))
+			}
+		}
+	}
 	// The key sink stores a Gemini key in the keychain and returns a wired runner;
 	// it backs both first-run capture and the /login command, so it is always wired.
 	keySink := func(key string) (tui.Runner, error) {
@@ -214,6 +229,7 @@ func tuiOptions() []tui.Option {
 		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }), // /think picker (MODEL-5)
 		tui.WithRewind(convo.rewind),                                            // /rewind (EDIT-10, SESS-3)
 		tui.WithCommands(markdownCommands(mcpEnv)),                              // EXT-8: Markdown slash commands
+		tui.WithResume(resumeNote),                                              // TUI-15: resume the previous session
 	}
 
 	// Select the backend by the active account's mode (decision 2026-11-24). A
@@ -354,6 +370,8 @@ func commandInfo(cwd string, modelOf func() string, convo *tuiConvo) func(name, 
 			}
 		case "/compact": // CTX-5: free context now
 			fmt.Fprint(&b, convo.compact())
+		case "/resume": // TUI-15: continue the previous session in this directory
+			fmt.Fprint(&b, convo.resume())
 		default:
 			return "", false
 		}
@@ -377,6 +395,11 @@ type tuiConvo struct {
 	plan     *plan.Plan        // the todo list, shared across prompts (PLAN-1)
 	turn     int
 	marks    []int // len(history) at the start of each prompt
+
+	sess        *session.Session // the live session, to save the conversation (TUI-15)
+	resumeRoot  string           // where a resumable session lives (TUI-15)
+	resumeID    string           // the resumable session's id, "" when none
+	resumeTurns int              // how many turns it holds, for the offer
 }
 
 // shareTracker gives the loop's edit engine the conversation's read tracker, so
@@ -488,7 +511,40 @@ func (c *tuiConvo) begin() ([]model.Content, *edit.History, int) {
 func (c *tuiConvo) commit(history []model.Content) {
 	c.mu.Lock()
 	c.history = history
+	sess := c.sess
 	c.mu.Unlock()
+	// Persist the conversation so a later launch can resume it (TUI-15). The
+	// history the model saw is already redacted (WS-6) and the file sits at 0600
+	// in the session dir, the same protection as the event log.
+	if sess != nil {
+		if data, err := json.Marshal(history); err == nil {
+			_ = sess.SaveHistory(data)
+		}
+	}
+}
+
+// resume loads a saved conversation into this convo so the next prompt continues
+// it (TUI-15), returning a note. It is a no-op when there is nothing to resume.
+func (c *tuiConvo) resume() string {
+	c.mu.Lock()
+	root, id := c.resumeRoot, c.resumeID
+	c.mu.Unlock()
+	if id == "" {
+		return "no previous session to resume in this directory"
+	}
+	data, ok := session.HistoryBytes(root, id)
+	if !ok {
+		return "the previous session has no saved conversation to resume"
+	}
+	var hist []model.Content
+	if err := json.Unmarshal(data, &hist); err != nil || len(hist) == 0 {
+		return "the previous session's conversation could not be read"
+	}
+	c.mu.Lock()
+	c.history = hist
+	c.resumeID = "" // resume once
+	c.mu.Unlock()
+	return fmt.Sprintf("resumed the previous session — %d turns of context restored; your next message continues it", len(hist))
 }
 
 // rewind undoes the last prompt: it restores every file that prompt changed and

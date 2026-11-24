@@ -1,0 +1,58 @@
+{
+ "name": "34-resume-offer",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [],
+ "steps": [
+  [
+   "shot",
+   "offer"
+  ],
+  [
+   "type",
+   "/resume"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait",
+   0.4
+  ],
+  [
+   "shot",
+   "resumed"
+  ]
+ ],
+ "expect": {
+  "offer": [
+   "previous session",
+   "3 turns",
+   "/resume"
+  ],
+  "resumed": [
+   "resumed",
+   "3 turns"
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ],
+ "seed_session": {
+  "id": "prev-session",
+  "history": "[{\"role\":\"user\",\"parts\":[{\"text\":\"add a rate limiter\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"Added the limiter and the tests pass.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"now log blocked attempts\"}]}]",
+  "events": "{\"seq\":1,\"type\":\"session_start\"}\n"
+ }
+}

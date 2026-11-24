@@ -1,6 +1,8 @@
 package session
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -60,5 +62,32 @@ func TestResumeSkipsLiveWriter(t *testing.T) {
 	defer s.Close() // keep it locked during the check
 	if _, ok := FindResumeCandidate(root, wd); ok {
 		t.Error("a live, locked session must not be offered for resume")
+	}
+}
+
+// A saved conversation round-trips through the session dir at 0600, and is
+// readable without attaching (TUI-15).
+func TestSaveAndLoadHistory(t *testing.T) {
+	root := t.TempDir()
+	s, err := Create(root, "sess-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	payload := []byte(`[{"role":"user","parts":[{"text":"hi"}]}]`)
+	if err := s.SaveHistory(payload); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(s.Dir, historyName))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("history file mode = %v (err %v), want 0600", fi.Mode().Perm(), err)
+	}
+	// Readable without attaching, for the resume offer.
+	b, ok := HistoryBytes(root, "sess-1")
+	if !ok || string(b) != string(payload) {
+		t.Fatalf("HistoryBytes = %q %v", b, ok)
+	}
+	if _, ok := HistoryBytes(root, "missing"); ok {
+		t.Fatal("a missing session should report no history")
 	}
 }

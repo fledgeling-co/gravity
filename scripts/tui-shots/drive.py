@@ -164,6 +164,20 @@ def run(binary, scenario_path, out_dir):
     env.update(sc.get("env", {}))
     if sc.get("unset_key"):
         env.pop("GEMINI_API_KEY", None)
+    # Seed a resumable session for this workspace (TUI-15): write the session dir
+    # the way the app does, with workdir pointing at the just-built ws.
+    seed = sc.get("seed_session")
+    if seed:
+        sdir = os.path.join(home, ".state", "gravity", "sessions", seed["id"])
+        os.makedirs(sdir, exist_ok=True)
+        with open(os.path.join(sdir, "workdir"), "w") as f:
+            f.write(os.path.realpath(ws))
+        with open(os.path.join(sdir, "events.jsonl"), "w") as f:
+            f.write(seed.get("events", ""))
+        with open(os.path.join(sdir, "meta.json"), "w") as f:
+            f.write(seed.get("meta", '{"id":"%s","schema":1}' % seed["id"]))
+        with open(os.path.join(sdir, "history.json"), "w") as f:
+            f.write(seed["history"])
     argv = [binary] + sc.get("args", [])
 
     pid, fd = pty.fork()

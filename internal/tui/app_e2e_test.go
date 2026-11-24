@@ -731,3 +731,26 @@ func TestTUI_MarkdownCommandSendsBody(t *testing.T) {
 		t.Fatalf("the model's reply is missing:\n%s", m.transcriptText())
 	}
 }
+
+// A resume offer is shown on launch and /resume is in the command palette
+// (TUI-15).
+func TestTUI_ResumeOfferShown(t *testing.T) {
+	m := New(true, WithResume("Found a previous session here (3 turns). Type /resume to continue it."))
+	if !strings.Contains(m.transcriptText(), "previous session") {
+		t.Fatalf("the resume offer is not shown on launch:\n%s", m.transcriptText())
+	}
+	m = typeStr(m, "/resu")
+	found := false
+	for _, c := range m.palette {
+		if c == "/resume" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("palette = %v, want it to include /resume", m.palette)
+	}
+	// No offer, no note.
+	if strings.Contains(New(true).transcriptText(), "previous session") {
+		t.Fatal("a fresh launch should show no resume offer")
+	}
+}

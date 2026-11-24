@@ -8,6 +8,7 @@ import (
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/plan"
 	"github.com/lprhodes/gravity/internal/runtime"
+	"github.com/lprhodes/gravity/internal/session"
 	"github.com/lprhodes/gravity/internal/shell"
 )
 
@@ -75,5 +76,47 @@ func TestConvoCompact(t *testing.T) {
 	msg := convo.compact()
 	if !strings.Contains(msg, "summarised") || len(convo.history) >= before {
 		t.Fatalf("compact = %q, history %d→%d", msg, before, len(convo.history))
+	}
+}
+
+// A conversation saved to a session is offered and resumed by a later launch in
+// the same directory (TUI-15): the restored history continues the next prompt.
+func TestConvoResumeRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	cwd := t.TempDir()
+
+	// First launch: run a turn and persist the conversation.
+	s1, err := session.Create(root, "sess-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.RecordWorkDir(cwd); err != nil {
+		t.Fatal(err)
+	}
+	c1 := newTuiConvo(cwd)
+	c1.sess = s1
+	c1.commit([]model.Content{
+		{Role: model.RoleUser, Parts: []model.Part{{Text: "add a rate limiter"}}},
+		{Role: model.RoleModel, Parts: []model.Part{{Text: "done", ThoughtSignature: "sig-1"}}},
+	})
+	s1.Close() // release the lock so the session is resumable
+
+	// Second launch in the same directory finds it.
+	cand, ok := session.FindResumeCandidate(root, cwd)
+	if !ok || cand.ID != "sess-a" {
+		t.Fatalf("resume candidate = %+v %v", cand, ok)
+	}
+	c2 := newTuiConvo(cwd)
+	c2.resumeRoot, c2.resumeID = root, cand.ID
+	msg := c2.resume()
+	if !strings.Contains(msg, "2 turns") {
+		t.Fatalf("resume note = %q", msg)
+	}
+	if len(c2.history) != 2 || c2.history[1].Parts[0].ThoughtSignature != "sig-1" {
+		t.Fatalf("restored history = %+v; the thought signature must survive", c2.history)
+	}
+	// Resuming is one-shot.
+	if m := c2.resume(); !strings.Contains(m, "no previous session") {
+		t.Fatalf("second resume = %q, want it to decline", m)
 	}
 }

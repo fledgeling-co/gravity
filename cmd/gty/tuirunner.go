@@ -34,6 +34,7 @@ type tuiSettings struct {
 
 func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (model.Transport, error), mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), set tuiSettings, convo *tuiConvo) tui.Runner {
 	tuiSession, tuiSessionID := startSession(cwd)
+	convo.sess = tuiSession // save the conversation for resume (TUI-15)
 	tuiEnv := envSnapshot(cwd)
 	reg := model.NewRegistry()
 	return func(rctx context.Context, promptText string) <-chan tui.SessionEvent {

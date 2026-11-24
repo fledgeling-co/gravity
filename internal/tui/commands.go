@@ -38,6 +38,7 @@ var commandHelp = map[string]string{
 	"/plan":         "the current todo list",
 	"/fork":         "fork this session",
 	"/rewind":       "undo the last turn's edits and conversation",
+	"/resume":       "continue the previous session in this directory",
 	"/clear":        "clear the conversation",
 	"/quit":         "quit gravity",
 	"/research":     "deep research, in the background (needs billing)",
