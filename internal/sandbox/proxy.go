@@ -27,6 +27,20 @@ type Proxy struct {
 	allowed int
 }
 
+// SetPolicy replaces the allowlist the proxy enforces, so an edit to the user's
+// policy takes effect on the next request rather than at the next process start.
+func (p *Proxy) SetPolicy(np NetworkPolicy) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.policy = np
+}
+
+func (p *Proxy) allows(host string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.policy.Allows(host)
+}
+
 // StartProxy listens on an OS-assigned loopback port and serves the allowlist.
 func StartProxy(policy NetworkPolicy) (*Proxy, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -73,7 +87,7 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "gravity sandbox proxy: expected an absolute URL", http.StatusBadRequest)
 		return
 	}
-	if !p.policy.Allows(r.URL.Host) {
+	if !p.allows(r.URL.Host) {
 		p.refuse(w, r.URL.Host)
 		return
 	}
@@ -110,7 +124,7 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
-	if !p.policy.Allows(r.Host) {
+	if !p.allows(r.Host) {
 		p.refuse(w, r.Host)
 		return
 	}

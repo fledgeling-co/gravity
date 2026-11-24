@@ -16,6 +16,9 @@ type NetworkPolicy struct {
 	// AllowHosts is the exact hostnames (optionally host:port) a sandboxed command
 	// may reach. Empty means no network at all.
 	AllowHosts []string
+	// DenyHosts are hosts a deny rule names; they are refused even when an allow
+	// entry matches, because deny wins in policy (POL-1).
+	DenyHosts []string
 	// ProxyAddr is the loopback allowlist proxy (127.0.0.1:port) that enforces
 	// AllowHosts; the OS profile opens exactly this port and nothing else.
 	ProxyAddr string
@@ -30,11 +33,17 @@ func (p NetworkPolicy) Allows(host string) bool {
 	if h == "" {
 		return false
 	}
+	return !hostListMatches(p.DenyHosts, h) && hostListMatches(p.AllowHosts, h)
+}
+
+// hostListMatches reports whether h (host or host:port, lower-case) matches an
+// entry: a bare host matches it on any port, a host:port only that port.
+func hostListMatches(list []string, h string) bool {
 	hostOnly := h
 	if i := strings.LastIndex(h, ":"); i >= 0 {
 		hostOnly = h[:i]
 	}
-	for _, a := range p.AllowHosts {
+	for _, a := range list {
 		a = strings.ToLower(strings.TrimSpace(a))
 		if a == "" {
 			continue

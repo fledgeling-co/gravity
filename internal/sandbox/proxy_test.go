@@ -92,3 +92,36 @@ func parseURL(t *testing.T, s string) *url {
 	}
 	return u
 }
+
+// A deny rule naming a host wins over an allow entry for it (POL-1).
+func TestNetworkDenyWins(t *testing.T) {
+	np := NetworkPolicy{AllowHosts: []string{"api.example.com", "cdn.example.com"}, DenyHosts: []string{"cdn.example.com"}}
+	if !np.Allows("api.example.com:443") {
+		t.Fatal("an allowed host was refused")
+	}
+	if np.Allows("cdn.example.com:443") || np.Allows("cdn.example.com") {
+		t.Fatal("a denied host was allowed because an allow entry also named it")
+	}
+}
+
+// The running proxy follows a policy change on the next request.
+func TestProxySetPolicyTakesEffect(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) }))
+	defer up.Close()
+	upHost := strings.TrimPrefix(up.URL, "http://")
+	p, err := StartProxy(NetworkPolicy{AllowHosts: []string{upHost}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(mustURL(t, "http://"+p.Addr))}}
+	p.SetPolicy(NetworkPolicy{AllowHosts: []string{upHost}, DenyHosts: []string{upHost}})
+	resp, err := client.Get(up.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("after SetPolicy denied the host, the proxy still forwarded it (status %d)", resp.StatusCode)
+	}
+}

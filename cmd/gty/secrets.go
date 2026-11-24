@@ -23,6 +23,7 @@ import (
 var (
 	redactorOnce sync.Once
 	runRedactor  *redact.Redactor
+	scanWarnOnce sync.Once
 )
 
 func redactorFor(cwd string) *redact.Redactor {
@@ -38,13 +39,36 @@ func redactorFor(cwd string) *redact.Redactor {
 				}
 			}
 		}
-		ign := workspace.NewIgnorer(".git/", "node_modules/", ".gravity/")
-		for _, v := range workspace.SecretValues(cwd, func(rel string, dir bool) bool { return ign.Match(rel, dir) }) {
-			r.AddLiteral(v)
-		}
 		runRedactor = r
+		rescanSecrets(cwd, r)
 	})
 	return runRedactor
+}
+
+// rescanSecrets adds the current values of the workspace's secret files to r. It
+// runs once at start and again after every tool call that can change a file
+// (the executor's Rescan hook), before that call's output is redacted, so a
+// value written by `echo KEY=… >> .env` is scrubbed from the same command's
+// output. Literals are only ever added, so a rescan never weakens redaction.
+func rescanSecrets(cwd string, r *redact.Redactor) {
+	ign := workspace.NewIgnorer(".git/", "node_modules/", ".gravity/")
+	vals, truncated := workspace.SecretValues(cwd, func(rel string, dir bool) bool { return ign.Match(rel, dir) })
+	for _, v := range vals {
+		r.AddLiteral(v)
+	}
+	if truncated {
+		scanWarnOnce.Do(func() {
+			if diagLog != nil {
+				diagLog.Warn("secret scan capped: some secret files were not read, so their values are not redacted from command output",
+					map[string]string{"workspace": cwd})
+			}
+		})
+	}
+}
+
+// secretRescan is the executor's Rescan hook for cwd.
+func secretRescan(cwd string) func() {
+	return func() { rescanSecrets(cwd, redactorFor(cwd)) }
 }
 
 // The SBX-4 allowlist: hosts come from allow rules in the user's policy (a repo
@@ -56,16 +80,31 @@ var (
 )
 
 func networkFor(pol policy.Policy) sandbox.NetworkPolicy {
-	var hosts []string
+	np := sandbox.NetworkPolicy{}
 	for _, r := range pol.Rules {
-		if r.Effect == policy.Allow && r.Host != "" {
-			hosts = append(hosts, r.Host)
+		if r.Host == "" {
+			continue
+		}
+		switch r.Effect {
+		case policy.Allow:
+			// Only a rule whose sole criterion is the host grants network: the proxy
+			// cannot see which tool or command opened the connection, so a rule scoped
+			// to one would widen to every sandboxed command.
+			if r.Tool == "" && r.CommandPrefix == "" && r.PathPrefix == "" {
+				np.AllowHosts = append(np.AllowHosts, r.Host)
+			}
+		case policy.Deny:
+			// Any deny naming a host refuses it outright, scoped or not: deny wins
+			// (POL-1), and failing closed is the safe reading of a scoped deny.
+			np.DenyHosts = append(np.DenyHosts, r.Host)
 		}
 	}
-	if len(hosts) == 0 {
+	if len(np.AllowHosts) == 0 {
+		if runProxy != nil {
+			runProxy.SetPolicy(np) // the allowlist was emptied: refuse everything
+		}
 		return sandbox.NetworkPolicy{}
 	}
-	np := sandbox.NetworkPolicy{AllowHosts: hosts}
 	proxyOnce.Do(func() {
 		if p, err := sandbox.StartProxy(np); err == nil {
 			runProxy = p
@@ -74,6 +113,7 @@ func networkFor(pol policy.Policy) sandbox.NetworkPolicy {
 		}
 	})
 	if runProxy != nil {
+		runProxy.SetPolicy(np) // keep the running proxy on the current policy
 		np.ProxyAddr = runProxy.Addr
 	}
 	return np

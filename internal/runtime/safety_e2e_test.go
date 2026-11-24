@@ -22,7 +22,8 @@ func withSecrets(t *testing.T, l *Loop, ws string) {
 		t.Fatal(err)
 	}
 	r := redact.New()
-	for _, v := range workspace.SecretValues(ws, nil) {
+	vals, _ := workspace.SecretValues(ws, nil)
+	for _, v := range vals {
 		r.AddLiteral(v)
 	}
 	l.Exec.Redactor = r
@@ -129,5 +130,31 @@ func TestTOOL4_LargeOutputCappedWithArtifact(t *testing.T) {
 	ents, _ := os.ReadDir(l.Exec.ArtifactDir)
 	if len(ents) != 1 {
 		t.Fatalf("artifact files = %d, want 1", len(ents))
+	}
+}
+
+// A secret a command writes into a secret file is redacted from that same
+// command's output: the executor rescans before redacting (WS-6).
+func TestWS6_SecretWrittenByCommandIsRedacted(t *testing.T) {
+	const fresh = "ghp_freshlyWritten0123456789"
+	l, ws, f := apiLoop(t,
+		fakeReply{calls: []model.FunctionCall{fc("run_command", map[string]any{"command": "printf 'NEW_TOKEN=" + fresh + "\\n' >> .env && cat .env"})}},
+		fakeReply{text: "done"},
+	)
+	withSecrets(t, l, ws)
+	r := l.Exec.Redactor
+	l.Exec.Rescan = func() {
+		vals, _ := workspace.SecretValues(ws, nil)
+		for _, v := range vals {
+			r.AddLiteral(v)
+		}
+	}
+	runLoop(t, l, "add a token")
+	last := string(f.requests()[len(f.requests())-1])
+	// The model's own call (echoed back) carries the value it wrote; the command's
+	// output, inside the functionResponse, must not.
+	out := last[strings.Index(last, `"functionResponse"`):]
+	if strings.Contains(out, fresh) || !strings.Contains(out, "NEW_TOKEN=[redacted]") {
+		t.Fatalf("a value written to .env by the command reached the model in that command's output:\n%s", out)
 	}
 }

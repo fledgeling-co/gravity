@@ -91,8 +91,9 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 		return nil, nil, outcome.ExitError
 	}
 	l.Mode = mode
-	l.Logger = diagLog                    // diagnostic log (LOG-1)
-	l.Exec.Redactor = redactorFor(cwd)    // WS-6/SEC-2: one redaction path for every tool output
+	l.Logger = diagLog                 // diagnostic log (LOG-1)
+	l.Exec.Redactor = redactorFor(cwd) // WS-6/SEC-2: one redaction path for every tool output
+	l.Exec.Rescan = secretRescan(cwd)
 	l.Policy = loadPolicy(cwd)            // POL-1
 	l.Exec.Network = networkFor(l.Policy) // SBX-4: host allowlist via the loopback proxy
 	l.Limiter = concurrencyLimiter()      // MODEL-13

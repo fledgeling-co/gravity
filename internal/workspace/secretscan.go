@@ -18,11 +18,12 @@ const (
 )
 
 // SecretValues returns the values in the workspace's secret files that a read
-// would redact: every non-benign KEY=VALUE value, and the whole content of a raw
-// key file. Values shorter than 6 characters are left out so a redaction cannot
-// blank common words.
-func SecretValues(root string, skip func(rel string, dir bool) bool) []string {
-	var vals []string
+// would redact: every non-benign dotenv value in each form it can appear in, and
+// the whole content of a raw key file. Values shorter than 6 characters are left
+// out so a redaction cannot blank common words. truncated reports that the scan
+// stopped at its file cap or skipped an oversized secret file, so some values may
+// be missing and the caller should say so rather than fail open in silence.
+func SecretValues(root string, skip func(rel string, dir bool) bool) (vals []string, truncated bool) {
 	seen := map[string]bool{}
 	add := func(v string) {
 		v = strings.Trim(strings.TrimSpace(v), `"'`)
@@ -33,8 +34,12 @@ func SecretValues(root string, skip func(rel string, dir bool) bool) []string {
 	}
 	files := 0
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || files >= maxSecretScanFiles {
+		if err != nil {
 			return nil
+		}
+		if files >= maxSecretScanFiles {
+			truncated = true
+			return filepath.SkipAll
 		}
 		rel, _ := filepath.Rel(root, p)
 		if rel != "." && skip != nil && skip(rel, d.IsDir()) {
@@ -54,7 +59,11 @@ func SecretValues(root string, skip func(rel string, dir bool) bool) []string {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || info.Size() > maxSecretFileSize {
+		if err != nil {
+			return nil
+		}
+		if info.Size() > maxSecretFileSize {
+			truncated = true
 			return nil
 		}
 		data, err := os.ReadFile(p)
@@ -66,24 +75,17 @@ func SecretValues(root string, skip func(rel string, dir bool) bool) []string {
 			add(string(data))
 			return nil
 		}
-		for _, line := range strings.Split(string(data), "\n") {
-			t := strings.TrimSpace(line)
-			if t == "" || strings.HasPrefix(t, "#") {
+		for _, e := range parseDotenv(string(data)) {
+			if e.Parsed && isBenignValue(e.Key, e.Value) {
 				continue
 			}
-			eq := strings.IndexByte(line, '=')
-			if eq <= 0 {
-				add(t) // fail closed: an unparsed line is treated as a value
-				continue
-			}
-			key, val := line[:eq], strings.TrimSpace(line[eq+1:])
-			if !isBenignValue(key, val) {
-				add(val)
+			for _, f := range e.secretForms() { // an unparsed line is a value: fail closed
+				add(f)
 			}
 		}
 		return nil
 	})
-	return vals
+	return vals, truncated
 }
 
 // Rehydrate makes an edit to a redacted secret file value-preserving (WS-6): in

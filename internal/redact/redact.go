@@ -7,7 +7,9 @@ package redact
 
 import (
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
 )
 
 // Mask replaces a redacted span.
@@ -33,10 +35,14 @@ func Matches(s string) bool {
 }
 
 // Redactor scrubs strings. Patterns start from DefaultPatterns; literals are
-// exact values (tokens, named env contents) the policy adds (SEC-2).
+// exact values (tokens, named env contents) the policy adds (SEC-2). It is safe
+// for concurrent use: tool calls run in parallel (LOOP-2) while a rescan adds the
+// values of a secret file that just changed.
 type Redactor struct {
+	mu       sync.RWMutex
 	patterns []*regexp.Regexp
 	literals []string
+	seen     map[string]bool
 }
 
 // New returns a redactor seeded with the default patterns.
@@ -47,19 +53,38 @@ func New() *Redactor {
 }
 
 // AddPattern adds a redaction pattern.
-func (r *Redactor) AddPattern(re *regexp.Regexp) { r.patterns = append(r.patterns, re) }
+func (r *Redactor) AddPattern(re *regexp.Regexp) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.patterns = append(r.patterns, re)
+}
 
 // AddLiteral adds an exact value to redact (SEC-2: a token, or a named env var's
 // contents). Empty and very short values are ignored so they cannot blank a log.
+// Literals are kept longest first, so a value that contains a shorter one is
+// replaced whole rather than leaving its tail behind.
 func (r *Redactor) AddLiteral(s string) {
-	if len(s) >= 6 {
-		r.literals = append(r.literals, s)
+	if len(s) < 6 {
+		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seen == nil {
+		r.seen = map[string]bool{}
+	}
+	if r.seen[s] {
+		return
+	}
+	r.seen[s] = true
+	r.literals = append(r.literals, s)
+	sort.SliceStable(r.literals, func(i, j int) bool { return len(r.literals[i]) > len(r.literals[j]) })
 }
 
 // Redact returns s with every known secret replaced by Mask. Literals are
 // replaced first so a token embedded in a larger match still goes.
 func (r *Redactor) Redact(s string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	for _, lit := range r.literals {
 		s = strings.ReplaceAll(s, lit, Mask)
 	}

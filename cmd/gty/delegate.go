@@ -66,7 +66,8 @@ func makeDelegate(transport model.Transport, cwd, modelID string, parentMode run
 				}
 				sub.Exec.AllowedTools = allow
 				sub.Exec.Redactor = redactorFor(cwd) // subagents share the one redaction path
-				sub.Policy = loadPolicy(cwd)         // and the same policy (POL-1)
+				sub.Exec.Rescan = secretRescan(cwd)
+				sub.Policy = loadPolicy(cwd) // and the same policy (POL-1)
 				sub.Exec.Network = networkFor(sub.Policy)
 				sub.Hooks = parentHooks // the parent's gates apply to the subagent too
 				sub.Limiter = limiter   // share the MODEL-13 cap across the run tree

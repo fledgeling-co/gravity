@@ -57,8 +57,9 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 		l.Thinking = model.ThinkingLevel(set.think()) // the thinking level the user chose (MODEL-5)
 		l.Logger = diagLog                            // diagnostic log (LOG-1)
 		l.Exec.Redactor = redactorFor(cwd)            // WS-6/SEC-2: one redaction path
-		l.Policy = loadPolicy(cwd)                    // POL-1
-		l.Exec.Network = networkFor(l.Policy)         // SBX-4: host allowlist via the loopback proxy
+		l.Exec.Rescan = secretRescan(cwd)
+		l.Policy = loadPolicy(cwd)            // POL-1
+		l.Exec.Network = networkFor(l.Policy) // SBX-4: host allowlist via the loopback proxy
 		hist, editHist, turn := convo.begin()
 		l.History = hist            // continue the conversation (SESS-1)
 		l.Exec.Edit.Hist = editHist // record edits so /rewind can undo them (EDIT-10)

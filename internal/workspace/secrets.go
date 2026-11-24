@@ -61,22 +61,20 @@ func RedactSecretFile(name, content string) string {
 // as KEY=VALUE is redacted whole, and only a benign primitive value is kept.
 func RedactSecretFileContent(content string) string {
 	lines := strings.Split(content, "\n")
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+	for _, e := range parseDotenv(content) {
+		if !e.Parsed {
+			lines[e.Start] = "<redacted:secret>" // fail closed on anything not KEY=VALUE
 			continue
 		}
-		eq := strings.IndexByte(line, '=')
-		if eq <= 0 {
-			lines[i] = "<redacted:secret>" // fail closed on anything not KEY=VALUE
+		if isBenignValue(e.Key, e.Value) {
 			continue
 		}
-		key := line[:eq]
-		val := strings.TrimSpace(line[eq+1:])
-		if isBenignValue(key, val) {
-			continue
+		lines[e.Start] = e.Prefix + "=<redacted:secret>"
+		// the continuation lines of a multi-line value: one placeholder each, so line
+		// positions hold and Rehydrate can restore them in place
+		for i := e.Start + 1; i <= e.End; i++ {
+			lines[i] = "<redacted:secret>"
 		}
-		lines[i] = key + "=<redacted:secret>"
 	}
 	return strings.Join(lines, "\n")
 }

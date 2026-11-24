@@ -74,6 +74,10 @@ type Executor struct {
 	// session log or the screen sees it — the one redaction path of WS-6 (SEC-2).
 	// nil skips it.
 	Redactor *redact.Redactor
+	// Rescan refreshes the redactor's secret values after a call that can change a
+	// file (an edit, a write, a command, a background command's output), before
+	// that call's output is redacted; nil skips it.
+	Rescan func()
 	// ArtifactDir receives a tool output past the 32 KB cap in full (TOOL-4); ""
 	// uses a gravity-artifacts directory under the OS temp dir.
 	ArtifactDir string
@@ -86,6 +90,12 @@ type Executor struct {
 // one redaction path (WS-6, SEC-2) and the output cap (TOOL-4).
 func (e *Executor) Execute(ctx context.Context, call model.FunctionCall) ToolResult {
 	res := e.execute(ctx, call)
+	if e.Rescan != nil {
+		switch call.Name {
+		case "edit", "write_to_file", "run_command", "command_status":
+			e.Rescan()
+		}
+	}
 	if e.Redactor != nil {
 		res.Output = e.Redactor.Redact(res.Output)
 	}
