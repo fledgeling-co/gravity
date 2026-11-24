@@ -1,13 +1,11 @@
 {
   "project": "gravity",
-  "updated": "2026-11-24T21:00:00+11:00",
+  "updated": "2026-11-24T23:30:00+11:00",
   "verdict": {
-    "token": "done",
-    "number": "every buildable point wired",
-    "unit": "must-level reqs reachable + tested",
-    "headline": "A deterministic reachability scan drove out every must-level requirement that was built but unwired; all are now in the running binary and tested. Only billing/grader-gated items remain.",
-    "run_label": "reachability scan \u2192 wired",
-    "head_sha": "c376a62"
+    "token": "in-flight",
+    "number": "TUI matched to its design spec",
+    "unit": "owner feedback rounds addressed",
+    "headline": "The earlier 'done' was a component-level claim; trying the TUI showed it unfinished. Since then: slash palette and pickers, approval flow, multi-turn memory, /rewind, diagnostic log, and a layout matching the design spec, checked by driving the real binary in a terminal emulator."
   },
   "gates": [
     {
@@ -89,6 +87,22 @@
       "counts": "pass",
       "state": "done",
       "kind": "tests"
+    },
+    {
+      "name": "TUI layout matches the design of record",
+      "command": "go test ./internal/tui -run TestLayout",
+      "exit_code": 0,
+      "counts": "4/4",
+      "state": "done",
+      "kind": "design"
+    },
+    {
+      "name": "Real binary renders correctly in a terminal emulator",
+      "command": "pty + pyte drive of gty at 100x30",
+      "exit_code": 0,
+      "counts": "4/4",
+      "state": "done",
+      "kind": "design"
     }
   ],
   "coverage": [
@@ -145,22 +159,22 @@
   },
   "not_done": [
     {
-      "action": "Media/research tools + eval baselines",
-      "reason": "Execution is billing-gated; the harness paths are built but would only return a billing error without an account.",
-      "what_would_unblock": "A Google api-key account with billing.",
-      "size": "minutes once billing exists"
+      "action": "Your check of the TUI in your own terminal",
+      "reason": "I drove the real binary through an emulator, but colour, animation feel and copy-on-select need a real terminal.",
+      "what_would_unblock": "Run gty and say what looks wrong.",
+      "size": "minutes"
     },
     {
-      "action": "The verify/review loop (VER-2/3)",
-      "reason": "It grades with an out-of-family model, like the decision-panel lanes; the shipyard verify stage drives it, not the bare binary.",
-      "what_would_unblock": "An out-of-family grader available to the run.",
-      "size": "a wiring pass once a grader is chosen"
+      "action": "One live generation + eval baselines + media tools",
+      "reason": "No account can answer: the agy account is ToS-banned and the api key has no billing.",
+      "what_would_unblock": "A Google api key with billing, or a non-banned agy account.",
+      "size": "minutes once a key works"
     },
     {
-      "action": "One live subscription generation",
-      "reason": "The only agy account on the machine is ToS-banned; headers + envelope are faithful and tested.",
-      "what_would_unblock": "A non-banned agy account (appeal or switch).",
-      "size": "a decision, then minutes"
+      "action": "Context % and cost on the input's bottom rule",
+      "reason": "The spec shows '% context \u00b7 $'; Gravity only measures tokens so far, so the rule shows tokens.",
+      "what_would_unblock": "Per-call input tokens against the model's window, plus the price table.",
+      "size": "S"
     }
   ],
   "needs_you": [
@@ -199,5 +213,5 @@
     "worktree_clean": true,
     "pushed": false
   },
-  "head_sha": "c376a62"
+  "head_sha": "169b5cc"
 }
