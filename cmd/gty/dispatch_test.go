@@ -56,7 +56,12 @@ func TestDispatchUnknownGroupFallsThrough(t *testing.T) {
 func TestDispatchDoctorRuns(t *testing.T) {
 	var buf bytes.Buffer
 	handled, _ := dispatchSubcommand([]string{"doctor"}, &buf)
-	if !handled || !strings.Contains(buf.String(), "passed,") {
-		t.Errorf("doctor = %q", buf.String())
+	out := buf.String()
+	// LOG-3: one line per check — sandbox, account, agy, backend, api key, MCP,
+	// terminal — and a summary line.
+	for _, want := range []string{"gty doctor", "sandbox", "account", "agy binary", "backend", "api-key", "mcp", "terminal", " ok"} {
+		if !handled || !strings.Contains(out, want) {
+			t.Errorf("doctor output is missing %q:\n%s", want, out)
+		}
 	}
 }

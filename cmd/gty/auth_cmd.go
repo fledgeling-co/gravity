@@ -14,7 +14,6 @@ import (
 	"github.com/lprhodes/gravity/internal/config"
 	"github.com/lprhodes/gravity/internal/keyring"
 	"github.com/lprhodes/gravity/internal/outcome"
-	usagepkg "github.com/lprhodes/gravity/internal/usage"
 )
 
 // accountsPath is where the account list persists (AUTH-12).
@@ -46,23 +45,8 @@ func cmdAuth(inv cli.Invocation, w io.Writer) int {
 		}
 		return outcome.ExitDone
 	case "list":
-		accts := store.List()
-		if len(accts) == 0 {
-			if resolveAPIKey() != "" {
-				fmt.Fprintln(w, "api-key (keychain)\tapi-key\t[active]")
-				return outcome.ExitDone
-			}
-			fmt.Fprintln(w, "no accounts — run gty auth login")
-			return outcome.ExitDone
-		}
 		active, _ := store.Active()
-		for _, a := range accts {
-			mark := ""
-			if a.ID == active.ID {
-				mark = "\t[active]"
-			}
-			fmt.Fprintf(w, "%s\t%s\t%s%s\n", a.ID, a.Mode, a.Email, mark)
-		}
+		authList(w, store.List(), active, resolveAPIKey() != "")
 		return outcome.ExitDone
 	case "switch":
 		if len(inv.Positionals) == 0 {
@@ -148,15 +132,5 @@ func cmdUsage(inv cli.Invocation, w io.Writer) int {
 		fmt.Fprint(w, string(data))
 		return outcome.ExitDone
 	}
-	rep := usagepkg.NewReport()
-	key := resolveAPIKey()
-	if key == "" {
-		fmt.Fprintln(w, "no credential found — run gty auth login or gty usage --explain")
-		fmt.Fprintf(w, "billing: %s\n", rep.BillingLink)
-		return outcome.ExitError
-	}
-	fmt.Fprintln(w, "backend: api-key (credential found in env or keychain)")
-	fmt.Fprintf(w, "manage credits and billing: %s\n", rep.BillingLink)
-	fmt.Fprintln(w, "live quota is read per model from the backend during a run; run gty usage --explain for setup.")
-	return outcome.ExitDone
+	return usageView(w, resolveAPIKey() != "")
 }

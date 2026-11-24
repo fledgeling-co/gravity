@@ -9,7 +9,13 @@ type CheckResult struct {
 	Name   string
 	Pass   bool
 	Detail string
-	Fix    string // shown only on failure
+	Fix    string // shown only on failure or a warning
+	// Warn marks a passing check that still needs attention (⚠): it does not
+	// fail the run but carries its fix.
+	Warn bool
+	// Optional marks a check whose failure does not fail gty doctor — a tool only
+	// some features need.
+	Optional bool
 }
 
 // Check is a named diagnostic check. Run reads the environment; it never calls a
@@ -44,7 +50,7 @@ func (d *Doctor) Run() []CheckResult {
 // Summary counts passes and failures.
 func Summary(results []CheckResult) (pass, fail int) {
 	for _, r := range results {
-		if r.Pass {
+		if r.Pass || r.Optional {
 			pass++
 		} else {
 			fail++

@@ -12,7 +12,6 @@ import (
 
 	"github.com/lprhodes/gravity/internal/cli"
 	"github.com/lprhodes/gravity/internal/config"
-	"github.com/lprhodes/gravity/internal/diag"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/policy"
 	"github.com/lprhodes/gravity/internal/sandbox"
@@ -119,67 +118,6 @@ func cmdInfo(w io.Writer) int {
 	fmt.Fprintf(w, "colour:        truecolor=%v no-color=%v\n", caps.TrueColor, caps.NoColor)
 	fmt.Fprintf(w, "default model: %s\n", defaultModel)
 	return outcome.ExitDone
-}
-
-func cmdDoctor(w io.Writer) int {
-	d := diag.NewDoctor(standardChecks()...)
-	results := d.Run()
-	for _, r := range results {
-		mark := "ok  "
-		if !r.Pass {
-			mark = "FAIL"
-		}
-		fmt.Fprintf(w, "[%s] %s — %s\n", mark, r.Name, r.Detail)
-		if !r.Pass && r.Fix != "" {
-			fmt.Fprintf(w, "        fix: %s\n", r.Fix)
-		}
-	}
-	pass, fail := diag.Summary(results)
-	fmt.Fprintf(w, "\n%d passed, %d failed\n", pass, fail)
-	if fail > 0 {
-		return outcome.ExitError
-	}
-	return outcome.ExitDone
-}
-
-// standardChecks builds the token-free diagnostic checks (LOG-3). The checks that
-// need a live backend or account report what they can see locally.
-func standardChecks() []diag.Check {
-	return []diag.Check{
-		{Name: "sandbox", Run: func() diag.CheckResult {
-			out, _ := sandbox.Decide(detectSandbox(), sandbox.Flags{})
-			return diag.CheckResult{Name: "sandbox", Pass: true,
-				Detail: "sandbox state would be " + string(out.State)}
-		}},
-		{Name: "terminal", Run: func() diag.CheckResult {
-			c := theme.Detect()
-			return diag.CheckResult{Name: "terminal", Pass: true,
-				Detail: fmt.Sprintf("truecolor=%v no-color=%v", c.TrueColor, c.NoColor)}
-		}},
-		{Name: "config-dir", Run: func() diag.CheckResult {
-			dir := config.ConfigDir()
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return diag.CheckResult{Name: "config-dir", Pass: false, Detail: err.Error(),
-					Fix: "check permissions on " + dir}
-			}
-			return diag.CheckResult{Name: "config-dir", Pass: true, Detail: dir}
-		}},
-		{Name: "api-key", Run: func() diag.CheckResult {
-			if resolveAPIKey() == "" {
-				return diag.CheckResult{Name: "api-key", Pass: false,
-					Detail: "no api key in the environment or keychain",
-					Fix:    "run gty auth login and select an api-key account, or set GEMINI_API_KEY"}
-			}
-			return diag.CheckResult{Name: "api-key", Pass: true, Detail: "found (env or keychain)"}
-		}},
-		{Name: "agy-binary", Run: func() diag.CheckResult {
-			if p, err := exec.LookPath("agy"); err == nil {
-				return diag.CheckResult{Name: "agy-binary", Pass: true, Detail: p}
-			}
-			return diag.CheckResult{Name: "agy-binary", Pass: true,
-				Detail: "agy not found (only needed for the subscription backend)"}
-		}},
-	}
 }
 
 func detectSandbox() sandbox.Availability {
