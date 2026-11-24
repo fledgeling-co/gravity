@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -10,8 +11,9 @@ import (
 
 // Input chrome (TUI-6, design of record docs/design/tui/specs/main-*.json): the
 // one bordered element is the full-width input. Its permission-mode chip rides
-// the top-left border, the model (and thinking level) the top-right, and the
-// session's token use the bottom rule; a dim keybar sits below it.
+// the top-left border, the model (and thinking level) the top-right, and context
+// and cost the bottom rule; a dim keybar sits below it. The command palette and
+// the pickers use the same bordered panel (slash frame).
 
 // narrowWidth is the width below which the chrome uses its short forms
 // (main-ideal-80).
@@ -25,7 +27,6 @@ func (m Model) width() int {
 	return m.w
 }
 
-// modeChip is the mode label on the input's top border.
 func modeChip(mode string, narrow bool) string {
 	switch mode {
 	case "accept-edits":
@@ -43,7 +44,6 @@ func modeChip(mode string, narrow bool) string {
 	}
 }
 
-// rightShelf is the model (and thinking level, when set) on the top-right border.
 func (m Model) rightShelf(narrow bool) string {
 	model := m.model
 	if model == "" {
@@ -55,76 +55,80 @@ func (m Model) rightShelf(narrow bool) string {
 	return model
 }
 
-// bottomShelf is the session's measured token use on the bottom rule.
-func (m Model) bottomShelf() string {
-	switch {
-	case m.sessionTokens >= 1000:
-		return fmt.Sprintf("%.1fk tokens", float64(m.sessionTokens)/1000)
-	default:
-		return fmt.Sprintf("%d tokens", m.sessionTokens)
+// bottomShelf is the working view's fill against its budget and the session's
+// cost (TUI-7); when the model's price is unknown it shows tokens instead.
+func (m Model) bottomShelf(narrow bool) string {
+	ctx := fmt.Sprintf("%d%% context", m.contextPct)
+	if narrow {
+		ctx = fmt.Sprintf("%d%%", m.contextPct)
 	}
+	if m.priced || m.sessionTokens == 0 {
+		return fmt.Sprintf("%s · $%.2f", ctx, m.sessionCost)
+	}
+	tok := fmt.Sprintf("%d tokens", m.sessionTokens)
+	if m.sessionTokens >= 1000 {
+		tok = fmt.Sprintf("%.1fk tokens", float64(m.sessionTokens)/1000)
+	}
+	return ctx + " · " + tok
 }
 
-// inputBox renders the full-width bordered input with its shelves. text is the
-// raw input (shown after the › prompt); when it is wider than the box, its tail
-// is shown so the cursor end stays visible.
-func (m Model) inputBox(text string) string {
+// frame draws a full-width rounded box around body lines, with a title on the
+// top-left rule, a shelf on the top-right and one on the bottom-right.
+func (m Model) boxed(title, right, bottom string, body []string, titleStyle lipgloss.Style) string {
 	w := m.width()
-	narrow := w < narrowWidth
-	inner := w - 4 // "│ " + content + " │"
-	if inner < 8 {
-		inner = 8
-	}
-
+	inner := w - 4
 	border := m.st.Accent
-	chip := " " + modeChip(m.mode, narrow) + " "
-	right := " " + m.rightShelf(narrow) + " "
-	bottom := " " + m.bottomShelf() + " "
-
-	// top: ╭─ chip ───── right ─╮
-	topFill := w - 2 - 1 - lipgloss.Width(chip) - lipgloss.Width(right) - 1
+	t := ""
+	if title != "" {
+		t = " " + title + " "
+	}
+	r := ""
+	if right != "" {
+		r = " " + right + " "
+	}
+	b := ""
+	if bottom != "" {
+		b = " " + bottom + " "
+	}
+	topFill := w - 3 - lipgloss.Width(t) - lipgloss.Width(r) - 1
 	if topFill < 1 {
-		right, topFill = "", w-2-1-lipgloss.Width(chip)-1
+		r = ""
+		topFill = w - 3 - lipgloss.Width(t) - 1
 	}
-	top := border.Render("╭─") + m.st.Text.Render(chip) + border.Render(strings.Repeat("─", max(topFill, 0))) +
-		m.st.Dim.Render(right) + border.Render("─╮")
-
-	// middle: │ › text │
-	plain := "› " + text
-	var content string
-	if lipgloss.Width(plain) <= inner {
-		content = m.st.Accent.Render("›") + m.st.Text.Render(" "+text)
-	} else {
-		plain = "…" + ansi.TruncateLeft(plain, lipgloss.Width(plain)-inner+1, "")
-		content = m.st.Text.Render(plain)
+	out := []string{border.Render("╭─") + titleStyle.Render(t) + border.Render(strings.Repeat("─", max0(topFill))) +
+		m.st.Dim.Render(r) + border.Render("─╮")}
+	for _, line := range body {
+		if lipgloss.Width(line) > inner {
+			line = ansi.Truncate(line, inner, "…")
+		}
+		out = append(out, border.Render("│ ")+line+strings.Repeat(" ", max0(inner-lipgloss.Width(line)))+border.Render(" │"))
 	}
-	gap := inner - lipgloss.Width(plain)
-	mid := border.Render("│ ") + content + strings.Repeat(" ", max(gap, 0)) + border.Render(" │")
-
-	// bottom: ╰───── bottom ─╯
-	botFill := w - 2 - lipgloss.Width(bottom) - 1
-	bot := border.Render("╰"+strings.Repeat("─", max(botFill, 0))) + m.st.Dim.Render(bottom) + border.Render("─╯")
-
-	return top + "\n" + mid + "\n" + bot
+	botFill := w - 2 - lipgloss.Width(b) - 1
+	out = append(out, border.Render("╰"+strings.Repeat("─", max0(botFill)))+m.st.Dim.Render(b)+border.Render("─╯"))
+	return strings.Join(out, "\n")
 }
 
-// keybar is the dim key-hint row under the input.
+// inputBox renders the prompt input inside its frame with the shelves.
+func (m Model) inputBox(body []string) string {
+	narrow := m.width() < narrowWidth
+	return m.boxed(modeChip(m.mode, narrow), m.rightShelf(narrow), m.bottomShelf(narrow), body, m.st.Accent)
+}
+
+// keybar is the dim key-hint row under the input; after a first Esc on a
+// non-empty input it says how to clear it (TUI-11).
 func (m Model) keybar() string {
-	if m.width() < narrowWidth {
-		return m.st.Dim.Render("tab accept · shift+tab mode · ctrl+c stop")
+	if !m.escAt.IsZero() && time.Since(m.escAt) <= EscClearTimeout && m.ta.Value() != "" {
+		return m.st.Text.Render("press esc again to clear the input")
 	}
-	return m.st.Dim.Render("tab accept   ·   shift+tab mode   ·   /  commands   ·   ctrl+c stop")
+	if m.width() < narrowWidth {
+		return m.st.Dim.Render("tab accept · shift+tab mode · ? keys · ctrl+c stop")
+	}
+	return m.st.Dim.Render("tab accept   ·   shift+tab mode   ·   /  commands   ·   ?  keys   ·   ctrl+c stop")
 }
 
-// wrapLines word-wraps each entry to the terminal width (ANSI-aware) and returns
-// the display lines, so the view's height arithmetic matches what the terminal
-// actually draws — a line longer than the width would otherwise soft-wrap and
-// push the input off the screen.
-func (m Model) wrapLines(entries []string) []string {
-	w := m.width()
-	var out []string
-	for _, e := range entries {
-		out = append(out, strings.Split(ansi.Wrap(e, w, ""), "\n")...)
-	}
-	return out
+// panel renders a list in the bordered panel the palette and pickers share: the
+// title and a right shelf on the top rule, the rows (one marked with ❯), and a
+// hint on the bottom rule.
+func (m Model) panel(title, right, bottom string, rows []string) string {
+	return m.boxed(title, right, bottom, rows, m.st.Accent)
 }

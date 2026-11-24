@@ -20,6 +20,7 @@ type pickItem struct {
 
 // picker is the open modal list.
 type picker struct {
+	filter  string
 	title   string
 	items   []pickItem
 	idx     int
@@ -28,7 +29,7 @@ type picker struct {
 }
 
 // pickerWindow is how many rows a picker shows at once; it scrolls past that.
-const pickerWindow = 6
+const pickerWindow = 7
 
 // filtered returns the items whose label or detail contains every word of the
 // filter, case-insensitively.
@@ -63,7 +64,7 @@ func (m Model) openPicker(p *picker) Model {
 		}
 	}
 	m.picker = p
-	m.input = ""
+	m.ta.Reset()
 	m.palette = nil
 	return m
 }
@@ -71,11 +72,10 @@ func (m Model) openPicker(p *picker) Model {
 // handlePickerKey drives an open picker.
 func (m Model) handlePickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	p := m.picker
-	items := p.filtered(m.input)
+	items := p.filtered(p.filter)
 	switch msg.Type {
 	case tea.KeyEsc:
 		m.picker = nil
-		m.input = ""
 		return m, nil
 	case tea.KeyUp:
 		if n := len(items); n > 0 {
@@ -96,40 +96,37 @@ func (m Model) handlePickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		value := items[p.idx].Value
 		m.picker = nil
-		m.input = ""
 		return p.onPick(m, value)
 	case tea.KeyBackspace, tea.KeyDelete:
-		if r := []rune(m.input); len(r) > 0 {
-			m.input = string(r[:len(r)-1])
+		if r := []rune(p.filter); len(r) > 0 {
+			p.filter = string(r[:len(r)-1])
 		}
 		p.idx = 0
 		return m, nil
 	case tea.KeySpace:
-		m.input += " "
+		p.filter += " "
 		p.idx = 0
 		return m, nil
 	case tea.KeyRunes:
-		m.input += string(msg.Runes)
+		p.filter += string(msg.Runes)
 		p.idx = 0
 		return m, nil
 	}
 	return m, nil
 }
 
-// viewPicker renders the open picker: a title, a scrolling window of rows with
-// the cursor and the current value marked, and the key hints.
+// viewPicker renders the open picker in the bordered panel: a scrolling window
+// of rows with the cursor (❯) and the value in effect (•) marked, the filter on
+// the top-right rule and the keys on the bottom rule.
 func (m Model) viewPicker() string {
 	p := m.picker
-	items := p.filtered(m.input)
-	var b strings.Builder
-	b.WriteString(m.st.Accent.Render(p.title))
-	if m.input != "" {
-		b.WriteString(m.st.Dim.Render("  filter: " + m.input))
+	items := p.filtered(p.filter)
+	right := "type to filter"
+	if p.filter != "" {
+		right = "filter: " + p.filter
 	}
-	b.WriteByte('\n')
 	if len(items) == 0 {
-		b.WriteString(m.st.Dim.Render("  nothing matches — backspace to widen the filter"))
-		return b.String()
+		return m.panel(p.title, right, "esc cancel", []string{m.st.Dim.Render("nothing matches — backspace to widen the filter")})
 	}
 	if p.idx >= len(items) {
 		p.idx = 0
@@ -142,26 +139,24 @@ func (m Model) viewPicker() string {
 	if end > len(items) {
 		end = len(items)
 	}
+	var rows []string
 	for i := start; i < end; i++ {
 		it := items[i]
 		mark := "  "
 		if it.Value == p.current {
 			mark = "• "
 		}
-		row := pad(it.Label, 22) + it.Detail
 		if i == p.idx {
-			b.WriteString(m.st.Accent.Render("› ") + m.st.Text.Render(mark+row))
+			rows = append(rows, m.st.Accent.Render("❯ ")+m.st.Strong.Render(mark+pad(it.Label, 20))+m.st.Text.Render(it.Detail))
 		} else {
-			b.WriteString("  " + m.st.Dim.Render(mark+row))
+			rows = append(rows, "  "+m.st.Text.Render(mark+pad(it.Label, 20))+m.st.Dim.Render(it.Detail))
 		}
-		b.WriteByte('\n')
 	}
-	hint := "↑↓ choose · enter select · esc cancel · type to filter"
+	bottom := "↑↓ choose · enter select · esc cancel"
 	if len(items) > pickerWindow {
-		hint = fmt.Sprintf("%d/%d  ", p.idx+1, len(items)) + hint
+		bottom = fmt.Sprintf("%d/%d · ", p.idx+1, len(items)) + bottom
 	}
-	b.WriteString(m.st.Dim.Render("  " + hint))
-	return b.String()
+	return m.panel(p.title, right, bottom, rows)
 }
 
 // --- the pickers ------------------------------------------------------------
@@ -228,4 +223,25 @@ var thinkHelp = map[string]string{
 	"medium": "faster responses, interactive coding",
 	"high":   "deeper reasoning for complex tasks",
 	"xhigh":  "deepest reasoning, most tokens",
+}
+
+// keysPicker lists every key binding (TUI-11 "? shows every binding").
+func (m Model) keysPicker() *picker {
+	items := []pickItem{
+		{Label: "enter", Detail: "send the prompt", Value: ""},
+		{Label: "ctrl+j", Detail: "new line in the prompt", Value: ""},
+		{Label: "esc", Detail: "interrupt the turn (the session is kept)", Value: ""},
+		{Label: "esc esc", Detail: "clear the input (twice within 1s)", Value: ""},
+		{Label: "shift+tab", Detail: "cycle the permission mode", Value: ""},
+		{Label: "ctrl+o", Detail: "expand or collapse the last tool call", Value: ""},
+		{Label: "↑ ↓", Detail: "earlier prompts; move in lists", Value: ""},
+		{Label: "tab", Detail: "complete a command", Value: ""},
+		{Label: "/", Detail: "open the command palette", Value: ""},
+		{Label: "ctrl+a ctrl+e", Detail: "start / end of the line", Value: ""},
+		{Label: "alt+← alt+→", Detail: "move by word", Value: ""},
+		{Label: "ctrl+u ctrl+k ctrl+w", Detail: "delete to start / to end / a word", Value: ""},
+		{Label: "ctrl+c", Detail: "stop the turn, clear the input, then quit", Value: ""},
+	}
+	return &picker{title: "keys", items: items, current: "\x00",
+		onPick: func(m Model, v string) (Model, tea.Cmd) { return m, nil }}
 }

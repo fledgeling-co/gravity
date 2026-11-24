@@ -10,18 +10,7 @@ import (
 
 // pump runs a command to completion, feeding each produced msg back into Update,
 // so a test can drive the async event pump deterministically.
-func pump(m Model, cmd tea.Cmd) Model {
-	for cmd != nil {
-		msg := cmd()
-		if msg == nil {
-			break
-		}
-		var tm tea.Model
-		tm, cmd = m.Update(msg)
-		m = tm.(Model)
-	}
-	return m
-}
+func pump(m Model, cmd tea.Cmd) Model { return drainTurn(m, cmd) }
 
 func key(t tea.KeyType, runes ...rune) tea.KeyMsg {
 	return tea.KeyMsg{Type: t, Runes: runes}
@@ -32,7 +21,7 @@ func TestTUITypingAndSend(t *testing.T) {
 	// a fake runner that streams a reply and a tool receipt, then done
 	runner := func(ctx context.Context, prompt string) <-chan SessionEvent {
 		ch := make(chan SessionEvent, 4)
-		ch <- EvTool{Name: "view_file", OK: true}
+		ch <- EvTool{Name: "view_file", Args: map[string]any{"path": "main.go"}, Output: "package main\n"}
 		ch <- EvText{Text: "I looked at it. "}
 		ch <- EvText{Text: "All good."}
 		ch <- EvDone{Outcome: "done"}
@@ -51,26 +40,23 @@ func TestTUITypingAndSend(t *testing.T) {
 		}
 	}
 	m = tm.(Model)
-	if m.input != "fix the bug" {
-		t.Fatalf("input not captured: %q (keystrokes were dropped)", m.input)
+	if m.ta.Value() != "fix the bug" {
+		t.Fatalf("input not captured: %q (keystrokes were dropped)", m.ta.Value())
 	}
 
 	// Enter sends; pump the event stream to completion
 	tm, cmd := m.Update(key(tea.KeyEnter))
 	m = pump(tm.(Model), cmd)
 
-	joined := strings.Join(m.transcript, "\n")
+	joined := m.transcriptText()
 	if !strings.Contains(joined, "fix the bug") {
 		t.Error("user prompt not in transcript")
 	}
-	if !strings.Contains(joined, "view_file") {
+	if !strings.Contains(joined, "Read(") {
 		t.Error("tool receipt not rendered")
 	}
 	if !strings.Contains(joined, "All good") {
 		t.Error("streamed reply not rendered")
-	}
-	if !strings.Contains(joined, "done") {
-		t.Error("outcome not rendered")
 	}
 	if m.running {
 		t.Error("should be idle after the turn finished")
@@ -89,8 +75,8 @@ func TestTUIQDoesNotQuitWhileTyping(t *testing.T) {
 			}
 		}
 	}
-	if tm.(Model).input != "q" {
-		t.Errorf("'q' should be typed, got input %q", tm.(Model).input)
+	if tm.(Model).ta.Value() != "q" {
+		t.Errorf("'q' should be typed, got input %q", tm.(Model).ta.Value())
 	}
 }
 

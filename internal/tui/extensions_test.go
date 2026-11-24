@@ -35,21 +35,20 @@ func TestExtensionPanel(t *testing.T) {
 	m.phase = phaseFirstRun
 
 	// type /plugins and press enter
-	m.input = "/plugins"
-	nm, _ := m.send()
-	m = nm.(Model)
+	m.ta.SetValue("/plugins")
+	m, _ = m.send()
 	if m.phase != phasePlugins {
 		t.Fatalf("/plugins should open the panel, phase=%v", m.phase)
 	}
 	view := m.viewPlugins()
-	for _, want := range []string{"Extensions", "acme", "deploy", "ship", "u update", "a auto-update"} {
+	for _, want := range []string{"plugins", "acme", "deploy", "ship", "u update", "a auto-update"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("panel view missing %q:\n%s", want, view)
 		}
 	}
 
 	// u updates
-	nm, _ = m.handlePluginsKey(runes("u"))
+	nm, _ := m.handlePluginsKey(runes("u"))
 	m = nm.(Model)
 	if f.updated != 1 {
 		t.Errorf("u should call UpdateAll, updated=%d", f.updated)
@@ -74,9 +73,8 @@ func TestExtensionPanel(t *testing.T) {
 func TestExtensionPanelNoManager(t *testing.T) {
 	m := New(true)
 	m.phase = phaseFirstRun
-	m.input = "/plugins"
-	nm, _ := m.send()
-	m = nm.(Model)
+	m.ta.SetValue("/plugins")
+	m, _ = m.send()
 	if m.phase == phasePlugins {
 		t.Error("with no manager the panel should not open")
 	}

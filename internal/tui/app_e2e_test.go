@@ -12,6 +12,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -33,14 +34,41 @@ func typeStr(m Model, s string) Model {
 // pump drives a chain of single event commands to completion, feeding each
 // command's message back into the model, until the turn's channel closes.
 func drainTurn(m Model, cmd tea.Cmd) Model {
-	for i := 0; cmd != nil && i < 200; i++ {
-		msg := cmd()
-		if msg == nil {
-			break
+	// Run the command graph the way the program would: a batch fans out, each
+	// command's message is fed back in. A command that does not answer within the
+	// timeout (the status clock's tick, or a pump on a channel that never closes)
+	// is dropped, so the drain ends when the turn has nothing more to say.
+	queue := []tea.Cmd{cmd}
+	for steps := 0; len(queue) > 0 && steps < 1000; steps++ {
+		c := queue[0]
+		queue = queue[1:]
+		if c == nil {
+			continue
 		}
-		m, cmd = updC(m, msg)
+		msg := runCmd(c, 150*time.Millisecond)
+		if msg == nil {
+			continue
+		}
+		if b, ok := msg.(tea.BatchMsg); ok {
+			queue = append(queue, b...)
+			continue
+		}
+		var next tea.Cmd
+		m, next = updC(m, msg)
+		queue = append(queue, next)
 	}
 	return m
+}
+
+func runCmd(c tea.Cmd, timeout time.Duration) tea.Msg {
+	out := make(chan tea.Msg, 1)
+	go func() { out <- c() }()
+	select {
+	case msg := <-out:
+		return msg
+	case <-time.After(timeout):
+		return nil
+	}
 }
 
 // fakeExt is a scripted ExtensionManager for the /plugins panel.
@@ -72,7 +100,7 @@ func TestTUI_TypeAndRunStreamsTranscript(t *testing.T) {
 		ch := make(chan SessionEvent, 8)
 		ch <- EvText{Text: "hello "}
 		ch <- EvText{Text: "world"}
-		ch <- EvTool{Name: "list_dir", OK: true}
+		ch <- EvTool{Name: "list_dir", Args: map[string]any{"path": "."}, Output: "a.go\t10 bytes"}
 		ch <- EvDone{Outcome: "done"}
 		close(ch)
 		return ch
@@ -82,8 +110,8 @@ func TestTUI_TypeAndRunStreamsTranscript(t *testing.T) {
 	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
 	m = drainTurn(m, cmd)
 
-	joined := strings.Join(m.transcript, "\n")
-	for _, want := range []string{"doit", "hello world", "list_dir", "done"} {
+	joined := m.transcriptText()
+	for _, want := range []string{"doit", "hello world", "List(.)", "1 entries"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("transcript is missing %q:\n%s", want, joined)
 		}
@@ -149,12 +177,12 @@ func TestTUI_CtrlCQuits(t *testing.T) {
 func TestTUI_BackspaceEditsInput(t *testing.T) {
 	m := New(true)
 	m = typeStr(m, "abc")
-	if m.input != "abc" {
-		t.Fatalf("input = %q, want abc", m.input)
+	if m.ta.Value() != "abc" {
+		t.Fatalf("input = %q, want abc", m.ta.Value())
 	}
 	m = upd(m, tea.KeyMsg{Type: tea.KeyBackspace})
-	if m.input != "ab" {
-		t.Fatalf("input = %q after backspace, want ab", m.input)
+	if m.ta.Value() != "ab" {
+		t.Fatalf("input = %q after backspace, want ab", m.ta.Value())
 	}
 }
 
@@ -248,8 +276,8 @@ func TestTUI_PaletteAutocompletes(t *testing.T) {
 		t.Fatalf("palette is not rendered under the input:\n%s", m.View())
 	}
 	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyTab})
-	if m.input != "/plugins" {
-		t.Fatalf("tab did not complete the command: %q", m.input)
+	if m.ta.Value() != "/plugins" {
+		t.Fatalf("tab did not complete the command: %q", m.ta.Value())
 	}
 }
 
@@ -267,8 +295,8 @@ func TestTUI_UnknownSlashNotSentToModel(t *testing.T) {
 	if called {
 		t.Fatalf("a slash command was sent to the model")
 	}
-	if !strings.Contains(strings.Join(m.transcript, "\n"), "unknown command") {
-		t.Fatalf("no unknown-command note: %v", m.transcript)
+	if !strings.Contains(m.transcriptText(), "unknown command") {
+		t.Fatalf("no unknown-command note: %v", m.transcriptText())
 	}
 }
 
@@ -302,75 +330,8 @@ func TestTUI_CommandInfoShown(t *testing.T) {
 	m := New(true, WithCommandInfo(info))
 	m = typeStr(m, "/model")
 	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
-	if !strings.Contains(strings.Join(m.transcript, "\n"), "model: gemini-x") {
-		t.Fatalf("command info was not shown: %v", m.transcript)
-	}
-}
-
-func TestTUI_ApprovalApprove(t *testing.T) {
-	reply := make(chan bool, 1)
-	runner := func(ctx context.Context, p string) <-chan SessionEvent {
-		ch := make(chan SessionEvent, 4)
-		ch <- EvApproval{Prompt: "run: rm x", Reply: reply}
-		ch <- EvTool{Name: "run_command", OK: true}
-		ch <- EvDone{Outcome: "done"}
-		close(ch)
-		return ch
-	}
-	m := New(true, WithRunner(runner))
-	m = typeStr(m, "do it")
-	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
-	m = drainTurn(m, cmd) // stops at the approval
-	if !m.approving || !strings.Contains(m.View(), "approve?") {
-		t.Fatalf("approval dialog not shown:\n%s", m.View())
-	}
-	m, cmd = updC(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
-	m = drainTurn(m, cmd)
-	select {
-	case v := <-reply:
-		if !v {
-			t.Fatal("approval sent false for a yes")
-		}
-	default:
-		t.Fatal("no approval decision was sent to the loop")
-	}
-	if m.approving || !strings.Contains(strings.Join(m.transcript, "\n"), "done") {
-		t.Fatalf("turn did not resume after approval: %v", m.transcript)
-	}
-}
-
-func TestTUI_ApprovalDecline(t *testing.T) {
-	reply := make(chan bool, 1)
-	runner := func(ctx context.Context, p string) <-chan SessionEvent {
-		ch := make(chan SessionEvent, 2)
-		ch <- EvApproval{Prompt: "run: rm x", Reply: reply}
-		close(ch)
-		return ch
-	}
-	m := New(true, WithRunner(runner))
-	m = typeStr(m, "go")
-	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
-	m = drainTurn(m, cmd)
-	m, cmd = updC(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
-	_ = drainTurn(m, cmd)
-	if v := <-reply; v {
-		t.Fatal("decline sent true")
-	}
-}
-
-func TestTUI_ApprovalRememberAutoApproves(t *testing.T) {
-	r1 := make(chan bool, 1)
-	m := New(true)
-	m.running = true
-	m, _ = updC(m, EvApproval{Prompt: "x", Reply: r1})
-	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")}) // yes, don't ask again
-	if <-r1 != true || !m.autoApprove {
-		t.Fatal("remember did not set auto-approve")
-	}
-	r2 := make(chan bool, 1)
-	m, _ = updC(m, EvApproval{Prompt: "y", Reply: r2})
-	if <-r2 != true || m.approving {
-		t.Fatal("a later approval was not auto-approved")
+	if !strings.Contains(m.transcriptText(), "model: gemini-x") {
+		t.Fatalf("command info was not shown: %v", m.transcriptText())
 	}
 }
 
@@ -408,26 +369,6 @@ func TestTUI_LoginKeyMaskedMidSession(t *testing.T) {
 	}
 }
 
-func TestTUI_DestructiveAlwaysAsked(t *testing.T) {
-	m := New(true)
-	m.running = true
-	m.autoApprove = true // the user previously chose "don't ask again"
-	r := make(chan bool, 1)
-	m, _ = updC(m, EvApproval{Prompt: "run: rm -rf /", Destructive: true, Reply: r})
-	if !m.approving {
-		t.Fatal("a destructive call was auto-approved despite the session grant")
-	}
-
-	m2 := New(true)
-	m2.running = true
-	m2.autoApprove = true
-	r2 := make(chan bool, 1)
-	m2, _ = updC(m2, EvApproval{Prompt: "list", Destructive: false, Reply: r2})
-	if m2.approving || <-r2 != true {
-		t.Fatal("a non-destructive call was not auto-approved")
-	}
-}
-
 func TestTUI_ModeSwitchClearsAutoApprove(t *testing.T) {
 	m := New(true, WithModeControl("ask", func(string) {}))
 	m.autoApprove = true
@@ -446,7 +387,7 @@ func TestTUI_InputShelvesShowModeModelTokens(t *testing.T) {
 	}
 	m := New(true, WithContext("gemini-test", "auto", "/w"), WithRunner(runner))
 	m = upd(m, tea.WindowSizeMsg{Width: 100, Height: 30})
-	box := m.inputBox("")
+	box := m.inputBox([]string{""})
 	if !strings.Contains(box, "auto") || !strings.Contains(box, "gemini-test") {
 		t.Fatalf("input shelves missing mode chip / model:\n%s", box)
 	}
@@ -456,8 +397,8 @@ func TestTUI_InputShelvesShowModeModelTokens(t *testing.T) {
 	if m.sessionTokens != 1500 {
 		t.Fatalf("sessionTokens = %d, want 1500", m.sessionTokens)
 	}
-	if !strings.Contains(m.inputBox(""), "1.5k tokens") {
-		t.Fatalf("bottom shelf missing tokens:\n%s", m.inputBox(""))
+	if !strings.Contains(m.inputBox([]string{""}), "1.5k tokens") {
+		t.Fatalf("bottom shelf missing tokens:\n%s", m.inputBox([]string{""}))
 	}
 }
 
@@ -469,8 +410,8 @@ func TestTUI_RewindCommand(t *testing.T) {
 	if !called {
 		t.Fatal("/rewind did not call the rewind handler")
 	}
-	if !strings.Contains(strings.Join(m.transcript, "\n"), "rewound") {
-		t.Fatalf("no rewind confirmation: %v", m.transcript)
+	if !strings.Contains(m.transcriptText(), "rewound") {
+		t.Fatalf("no rewind confirmation: %v", m.transcriptText())
 	}
 }
 
@@ -499,8 +440,8 @@ func TestTUI_PaletteWindowCapsRows(t *testing.T) {
 		t.Skipf("only %d commands", len(m.palette))
 	}
 	rows := strings.Count(m.viewPalette(), "\n") + 1
-	if rows > paletteWindow+1 {
-		t.Fatalf("palette shows %d lines, want at most %d (a %d-row window + a position line)", rows, paletteWindow+1, paletteWindow)
+	if rows > paletteWindow+2 {
+		t.Fatalf("palette shows %d lines, want at most %d (a %d-row window inside its border)", rows, paletteWindow+2, paletteWindow)
 	}
 }
 
@@ -575,5 +516,93 @@ func TestTUI_CtrlCStopsRunningTurn(t *testing.T) {
 		if _, quit := cmd().(tea.QuitMsg); quit {
 			t.Fatal("ctrl+c quit the app instead of stopping the turn")
 		}
+	}
+}
+
+func approvalEvent(destructive bool) (EvApproval, chan ApprovalDecision) {
+	reply := make(chan ApprovalDecision, 1)
+	return EvApproval{Tool: "run_command", Subject: "npm test", Destructive: destructive, Reply: reply}, reply
+}
+
+func TestTUI_ApprovalApprove(t *testing.T) {
+	ev, reply := approvalEvent(false)
+	runner := func(ctx context.Context, p string) <-chan SessionEvent {
+		ch := make(chan SessionEvent, 4)
+		ch <- ev
+		ch <- EvTool{Name: "run_command", Args: map[string]any{"command": "npm test"}, Output: "exit 0\n--- output ---\n14 passing"}
+		ch <- EvDone{Outcome: "done"}
+		close(ch)
+		return ch
+	}
+	m := New(true, WithRunner(runner))
+	m = typeStr(m, "do it")
+	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = drainTurn(m, cmd) // stops at the approval
+	view := m.View()
+	for _, want := range []string{"npm test", "Do you want to run this command?", "don't ask again", "add an allow rule to policy", "tell gravity what to do differently"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("approval is missing %q:\n%s", want, view)
+		}
+	}
+	m, cmd = updC(m, tea.KeyMsg{Type: tea.KeyEnter}) // ❯ 1. Yes
+	m = drainTurn(m, cmd)
+	if d := <-reply; d != ApproveOnce {
+		t.Fatalf("decision = %v, want ApproveOnce", d)
+	}
+	if m.approval != nil || !strings.Contains(m.transcriptText(), "14 passing") {
+		t.Fatalf("turn did not resume after approval:\n%s", m.transcriptText())
+	}
+}
+
+func TestTUI_ApprovalCursorAndScopes(t *testing.T) {
+	for _, tc := range []struct {
+		keys []tea.KeyMsg
+		want ApprovalDecision
+	}{
+		{[]tea.KeyMsg{{Type: tea.KeyDown}, {Type: tea.KeyEnter}}, ApproveSession},
+		{[]tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune("3")}}, ApproveAndRule},
+		{[]tea.KeyMsg{{Type: tea.KeyUp}, {Type: tea.KeyEnter}}, Decline}, // wraps to the last option
+		{[]tea.KeyMsg{{Type: tea.KeyEsc}}, Decline},
+	} {
+		ev, reply := approvalEvent(false)
+		m := New(true)
+		m.running = true
+		m, _ = updC(m, ev)
+		for _, k := range tc.keys {
+			m, _ = updC(m, k)
+		}
+		if d := <-reply; d != tc.want {
+			t.Fatalf("keys %v: decision = %v, want %v", tc.keys, d, tc.want)
+		}
+	}
+}
+
+func TestTUI_ApprovalRememberAutoApproves(t *testing.T) {
+	ev, r1 := approvalEvent(false)
+	m := New(true)
+	m.running = true
+	m, _ = updC(m, ev)
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+	if <-r1 != ApproveSession || !m.autoApprove {
+		t.Fatal("option 2 did not set don't-ask-again")
+	}
+	ev2, r2 := approvalEvent(false)
+	m, _ = updC(m, ev2)
+	if <-r2 != ApproveOnce || m.approval != nil {
+		t.Fatal("a later non-destructive approval was not auto-approved")
+	}
+}
+
+func TestTUI_DestructiveAlwaysAsked(t *testing.T) {
+	m := New(true)
+	m.running = true
+	m.autoApprove = true
+	ev, _ := approvalEvent(true)
+	m, _ = updC(m, ev)
+	if m.approval == nil {
+		t.Fatal("a destructive call was auto-approved despite the session grant")
+	}
+	if strings.Contains(m.View(), "don't ask again") {
+		t.Fatal("a destructive approval offers to remember the answer")
 	}
 }

@@ -46,7 +46,7 @@ func WithExtensions(m ExtensionManager) Option {
 // enterPlugins switches to the management panel, taking a fresh snapshot.
 func (m Model) enterPlugins() (tea.Model, tea.Cmd) {
 	if m.ext == nil {
-		m.transcript = append(m.transcript, m.st.Dim.Render("· plugin management is not available in this session"))
+		m.note("plugin management is not available in this session")
 		return m, nil
 	}
 	m.phase = phasePlugins
@@ -95,40 +95,34 @@ func (m Model) handlePluginsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// viewPlugins renders the management panel.
+// viewPlugins renders the management panel in the shared bordered panel above
+// the input: marketplaces, plugins and skills, with the keys on the bottom rule.
 func (m Model) viewPlugins() string {
-	var b strings.Builder
-	b.WriteString(m.st.Strong.Render("Extensions"))
-	b.WriteByte('\n')
-	auto := "off"
+	auto := "auto-update off"
 	if m.extSnap.AutoUpdate {
-		auto = "on"
+		auto = "auto-update on"
 	}
-	b.WriteString(m.st.Dim.Render("auto-update on start: "+auto) + "\n\n")
-
-	section := func(title string, rows []ExtRow, empty string) {
-		b.WriteString(m.st.Accent.Render(title) + "\n")
-		if len(rows) == 0 {
-			b.WriteString(m.st.Dim.Render("  "+empty) + "\n")
+	var rows []string
+	section := func(title string, items []ExtRow, empty string) {
+		rows = append(rows, m.st.Accent.Render(title))
+		if len(items) == 0 {
+			rows = append(rows, m.st.Dim.Render("  "+empty))
 		}
-		for _, r := range rows {
-			line := "  " + sanitizeCell(r.Name, 60)
+		for _, r := range items {
+			line := "  " + m.st.Text.Render(sanitizeCell(r.Name, 60))
 			if r.Detail != "" {
 				line += m.st.Dim.Render("  " + sanitizeCell(r.Detail, 120))
 			}
-			b.WriteString(line + "\n")
+			rows = append(rows, line)
 		}
-		b.WriteByte('\n')
 	}
-	section("Marketplaces", m.extSnap.Marketplaces, "none added — gty marketplace add <git-url-or-path>")
-	section("Plugins", m.extSnap.Plugins, "none installed — gty plugin install <name>@<marketplace>")
-	section("Skills", m.extSnap.Skills, "none found")
-
+	section("marketplaces", m.extSnap.Marketplaces, "none added — gty marketplace add <git-url-or-path>")
+	section("plugins", m.extSnap.Plugins, "none installed — gty plugin install <name>@<marketplace>")
+	section("skills", m.extSnap.Skills, "none found")
 	if m.extStatus != "" {
-		b.WriteString(m.st.Text.Render(sanitizeCell(m.extStatus, 200)) + "\n\n")
+		rows = append(rows, "", m.st.Text.Render(sanitizeCell(m.extStatus, 200)))
 	}
-	b.WriteString(m.st.Dim.Render("u update   a auto-update   r refresh   esc back"))
-	return "\n" + b.String() + "\n"
+	return m.panel("plugins", auto, "u update · a auto-update · r refresh · esc back", rows)
 }
 
 // sanitizeCell makes one panel field safe to print: a plugin manifest's name and

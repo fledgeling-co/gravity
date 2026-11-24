@@ -20,12 +20,10 @@ import (
 	"github.com/lprhodes/gravity/internal/cli"
 	"github.com/lprhodes/gravity/internal/edit"
 	"github.com/lprhodes/gravity/internal/keyring"
-	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/perf"
 	"github.com/lprhodes/gravity/internal/policy"
-	"github.com/lprhodes/gravity/internal/prompt"
 	"github.com/lprhodes/gravity/internal/runtime"
 	"github.com/lprhodes/gravity/internal/theme"
 	"github.com/lprhodes/gravity/internal/tui"
@@ -324,8 +322,22 @@ type tuiConvo struct {
 	ws       *workspace.Workspace
 	history  []model.Content
 	editHist *edit.History
+	tracker  *edit.Tracker // read-before-write record, shared across prompts (EDIT-1)
 	turn     int
 	marks    []int // len(history) at the start of each prompt
+}
+
+// shareTracker gives the loop's edit engine the conversation's read tracker, so
+// a file read on an earlier prompt can be edited on a later one.
+func (c *tuiConvo) shareTracker(l *runtime.Loop) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.tracker == nil {
+		c.tracker = edit.NewTracker()
+	}
+	l.Exec.Edit = edit.NewEngine(l.Exec.WS, c.tracker)
+	l.Exec.Edit.Hist = c.editHist
+	l.Exec.Edit.Turn = c.turn
 }
 
 func newTuiConvo(cwd string) *tuiConvo {
@@ -392,72 +404,6 @@ func (c *tuiConvo) rewind() (string, error) {
 	c.marks = c.marks[:len(c.marks)-1]
 	c.turn--
 	return "rewound the last turn — files and conversation restored", nil
-}
-
-// tuiSettings are the per-turn session settings the TUI controls.
-type tuiSettings struct {
-	mode, model, think func() string
-}
-
-func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (model.Transport, error), mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), set tuiSettings, convo *tuiConvo) tui.Runner {
-	tuiSession, tuiSessionID := startSession(cwd)
-	tuiEnv := envSnapshot(cwd)
-	return func(ctx context.Context, promptText string) <-chan tui.SessionEvent {
-		ch := make(chan tui.SessionEvent, 16)
-		mode := runtime.PermissionMode(set.mode())
-		modelID := set.model()
-		// Rebuild the transport for the current model and mode, so /model applies and
-		// a switch to plan drops the server-side web tools (TOOL-3, §12.2): they run
-		// outside the sandbox and the permission gate, and plan mode makes no such call.
-		transport, terr := newTransport(modelID, mode.AllowsExternalTools())
-		if terr != nil {
-			go func() { ch <- tui.EvErr{Err: terr}; close(ch) }()
-			return ch
-		}
-		l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(false), modelID, loop.Budget{MaxTurns: 50})
-		if err != nil {
-			go func() { ch <- tui.EvErr{Err: err}; close(ch) }()
-			return ch
-		}
-		l.Mode = mode                                 // the mode the user chose (TUI-11)
-		l.Thinking = model.ThinkingLevel(set.think()) // the thinking level the user chose (MODEL-5)
-		l.Logger = diagLog                            // diagnostic log (LOG-1)
-		hist, editHist, turn := convo.begin()
-		l.History = hist            // continue the conversation (SESS-1)
-		l.Exec.Edit.Hist = editHist // record edits so /rewind can undo them (EDIT-10)
-		l.Exec.Edit.Turn = turn     // tag this turn's edits
-		// Approval bridges to the UI: the loop blocks on Reply until the user decides,
-		// so an edit or command is actually asked, not silently refused (TUI-10). A
-		// destructive command is flagged so the UI never auto-approves it (POL-4).
-		l.Approve = func(call model.FunctionCall) bool {
-			reply := make(chan bool, 1)
-			ch <- tui.EvApproval{Prompt: approvalPrompt(call), Destructive: destructiveCall(call), Reply: reply}
-			return <-reply
-		}
-		l.Session, l.SessionID = tuiSession, tuiSessionID
-		l.EnvSnapshot = tuiEnv    // turn-0 environment context (LOOP-7)
-		l.Exec.LSP = lspServers() // EDIT-8
-		mcpEnv.ApplyTo(l)
-		if delegationEnabled() {
-			l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks, l.Limiter) // AGENT-1/2/4
-		}
-		if failover != nil {
-			l.Failover = failover
-		}
-		l.OnText = func(s string) { ch <- tui.EvText{Text: s} }
-		l.OnTool = func(name string, ok bool) { ch <- tui.EvTool{Name: name, OK: ok} }
-		go func() {
-			defer close(ch)
-			res, runErr := l.Run(ctx, promptText)
-			convo.commit(l.History) // retain the exchange for the next prompt and /rewind
-			if runErr != nil {
-				ch <- tui.EvErr{Err: runErr}
-				return
-			}
-			ch <- tui.EvDone{Outcome: string(res.Outcome), Text: res.Text, Tokens: res.Usage.Total()}
-		}()
-		return ch
-	}
 }
 
 // destructiveCall reports whether a tool call is a POL-4 destructive command, so

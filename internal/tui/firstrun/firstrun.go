@@ -36,6 +36,14 @@ func View(st theme.Styles, width int, c Context) string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(dir, home) {
 		dir = "~" + strings.TrimPrefix(dir, home)
 	}
+	// The context line is one row: when it would wrap, cut the directory in the
+	// middle so both its root and its leaf stay readable.
+	prefix := "a coding agent for gemini  ·  " + model + "  ·  "
+	if width > 0 {
+		if room := width - len([]rune(prefix)); room < len([]rune(dir)) {
+			dir = middleCut(dir, room)
+		}
+	}
 	rule := 44
 	if width > 0 && width < rule {
 		rule = width
@@ -47,7 +55,7 @@ func View(st theme.Styles, width int, c Context) string {
 	}
 	lines = append(lines,
 		st.Accent.Render("gravity"),
-		st.Dim.Render("a coding agent for gemini  ·  "+model+"  ·  "+dir),
+		st.Dim.Render(prefix+dir),
 		st.Dim.Render(strings.Repeat("─", rule)),
 		"",
 		st.Text.Render("ask it to build, fix or explain something — for example"),
@@ -56,4 +64,18 @@ func View(st theme.Styles, width int, c Context) string {
 		st.Dim.Render("/help  commands    ·    /model  choose a model    ·    /usage  credits"),
 	)
 	return strings.Join(lines, "\n")
+}
+
+// middleCut shortens s to n runes by replacing its middle with "…".
+func middleCut(s string, n int) string {
+	r := []rune(s)
+	if n <= 1 || len(r) <= n {
+		if n <= 1 {
+			return "…"
+		}
+		return s
+	}
+	head := (n - 1) / 2
+	tail := n - 1 - head
+	return string(r[:head]) + "…" + string(r[len(r)-tail:])
 }

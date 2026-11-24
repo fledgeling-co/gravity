@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+
+	"github.com/charmbracelet/lipgloss"
 	"sort"
 	"strings"
 
@@ -17,28 +19,28 @@ import (
 
 // commandHelp is the one-line help shown in the palette and the /help panel.
 var commandHelp = map[string]string{
-	"/help":         "show the list of commands",
+	"/help":         "every command, searchable",
 	"/login":        "add or replace your Gemini API key",
-	"/model":        "show or switch the model",
-	"/mode":         "switch permission mode (ask/accept-edits/auto/plan)",
-	"/think":        "switch the thinking level",
-	"/usage":        "show credits and quota",
-	"/cost":         "show this session's token cost",
-	"/account":      "show the signed-in account",
-	"/mcp":          "show MCP servers and tools",
-	"/policy":       "show the active permission policy",
+	"/model":        "choose the gemini model",
+	"/mode":         "plan · ask · accept-edits · auto",
+	"/think":        "set the thinking level",
+	"/usage":        "remaining quota and credits",
+	"/cost":         "this session's tokens and cost",
+	"/account":      "the signed-in account",
+	"/mcp":          "MCP servers and their tools",
+	"/policy":       "check what policy allows: /policy <command>",
 	"/plugins":      "manage plugins",
 	"/skills":       "list available skills",
 	"/marketplaces": "manage plugin marketplaces",
 	"/compact":      "compact the conversation to free context",
-	"/jobs":         "show background jobs",
-	"/agents":       "show subagents",
-	"/plan":         "show the current plan",
+	"/jobs":         "background jobs",
+	"/agents":       "subagents",
+	"/plan":         "the current todo list",
 	"/fork":         "fork this session",
-	"/rewind":       "rewind to an earlier turn",
-	"/clear":        "clear the screen",
+	"/rewind":       "undo the last turn's edits and conversation",
+	"/clear":        "clear the conversation",
 	"/quit":         "quit gravity",
-	"/research":     "deep research (needs an api-key account with billing)",
+	"/research":     "deep research, in the background (needs billing)",
 	"/image":        "generate an image (needs billing)",
 	"/tts":          "text to speech (needs billing)",
 	"/video":        "generate video (needs billing)",
@@ -109,7 +111,7 @@ func commonPrefix(cmds []string) string {
 
 // refreshPalette recomputes the command palette and keeps the selection in range.
 func (m *Model) refreshPalette() {
-	m.palette = matchCommands(m.input)
+	m.palette = matchCommands(m.ta.Value())
 	if m.paletteIdx >= len(m.palette) {
 		m.paletteIdx = 0
 	}
@@ -123,7 +125,7 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 	if i := strings.IndexByte(input, ' '); i >= 0 {
 		name, arg = input[:i], strings.TrimSpace(input[i+1:])
 	}
-	m.input = ""
+	m.ta.Reset()
 	m.palette = nil
 
 	switch name {
@@ -140,7 +142,8 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 	case "/plugins", "/skills", "/marketplaces":
 		return m.enterPlugins()
 	case "/clear":
-		m.transcript = nil
+		m.entries = m.entries[:m.committed]
+		m.note("cleared — the conversation on screen above stays in your scrollback")
 		return m, nil
 	case "/quit":
 		return m, tea.Quit
@@ -177,6 +180,15 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 			return m.setThink(level), nil
 		}
 		return m.openPicker(m.thinkPicker()), nil
+	case "/cost":
+		// The session's own measured use (TUI-7), not an account balance.
+		cost := "price unknown for " + m.model
+		if m.priced {
+			cost = fmt.Sprintf("$%.4f", m.sessionCost)
+		}
+		m.note(fmt.Sprintf("this session\n  %d tokens · %s\n  context %d%% of the working-view budget (last request)",
+			m.sessionTokens, cost, m.contextPct))
+		return m, nil
 	case "/rewind":
 		if m.rewind == nil {
 			m.note("rewind is not available in this session")
@@ -207,20 +219,12 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// note appends a dim informational line to the transcript.
-func (m *Model) note(s string) {
-	m.transcript = append(m.transcript, m.st.Dim.Render("· "+s))
-}
+// paletteWindow is how many command rows show at once (slash frame); the list
+// scrolls to keep the selection visible.
+const paletteWindow = 7
 
-// viewPalette renders the command palette under the input (TUI-14): the matching
-// commands with the selected one marked.
-// paletteWindow is how many command rows show at once; the list scrolls to keep
-// the selection visible (TUI-14).
-const paletteWindow = 3
-
-// viewPalette renders the command palette as a fixed window of rows with the
-// selected one marked (TUI-14). It scrolls so the selection stays visible, and
-// shows the position when there are more matches than fit.
+// viewPalette renders the command palette as the bordered "commands" panel of
+// the slash frame: a scrolling window of rows with the selection marked ❯.
 func (m Model) viewPalette() string {
 	n := len(m.palette)
 	if n == 0 {
@@ -233,34 +237,29 @@ func (m Model) viewPalette() string {
 	end := start + paletteWindow
 	if end > n {
 		end = n
-		if end-paletteWindow >= 0 {
-			start = end - paletteWindow
-		}
 	}
-	var b strings.Builder
+	var rows []string
 	for i := start; i < end; i++ {
 		c := m.palette[i]
-		row := pad(c, 15) + commandHelp[c]
 		if i == m.paletteIdx {
-			b.WriteString(m.st.Accent.Render("› ") + m.st.Text.Render(row))
+			rows = append(rows, m.st.Accent.Render("❯ ")+m.st.Strong.Render(pad(c, 14))+m.st.Text.Render(commandHelp[c]))
 		} else {
-			b.WriteString("  " + m.st.Dim.Render(row))
+			rows = append(rows, "  "+m.st.Accent.Render(pad(c, 14))+m.st.Dim.Render(commandHelp[c]))
 		}
-		b.WriteByte('\n')
 	}
+	bottom := ""
 	if n > paletteWindow {
-		b.WriteString(m.st.Dim.Render(fmt.Sprintf("  %d/%d  ↑↓ to choose · tab to complete · enter to run", m.paletteIdx+1, n)))
-	} else {
-		b.WriteString(m.st.Dim.Render("  ↑↓ to choose · enter to run"))
+		bottom = fmt.Sprintf("%d/%d", m.paletteIdx+1, n)
 	}
-	return b.String()
+	return m.panel("commands", "type to filter", bottom, rows)
 }
 
 func pad(s string, n int) string {
-	if len(s) >= n {
+	w := lipgloss.Width(s) // display cells, not bytes: ↑ ↓ and ❯ are multi-byte
+	if w >= n {
 		return s + " "
 	}
-	return s + strings.Repeat(" ", n-len(s))
+	return s + strings.Repeat(" ", n-w)
 }
 
 // supportsThink reports whether the current model accepts a thinking level.

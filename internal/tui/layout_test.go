@@ -25,9 +25,11 @@ func sized(w, h int, opts ...Option) Model {
 	return upd(m, tea.WindowSizeMsg{Width: w, Height: h})
 }
 
+// boxTop is the input box's top border: the last ╭ on screen (a palette or
+// picker panel above it has its own border).
 func boxTop(lines []string) int {
-	for i, l := range lines {
-		if strings.HasPrefix(l, "╭") {
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(lines[i], "╭") {
 			return i
 		}
 	}
@@ -66,8 +68,8 @@ func TestLayout_InputIsFullWidthWithShelves(t *testing.T) {
 	if !strings.Contains(lines[top], "ask every edit") || !strings.Contains(lines[top], "gemini-test") {
 		t.Fatalf("top border missing mode chip / model: %q", lines[top])
 	}
-	if !strings.Contains(lines[top+2], "tokens") {
-		t.Fatalf("bottom rule missing the token shelf: %q", lines[top+2])
+	if !strings.Contains(lines[top+2], "context") || !strings.Contains(lines[top+2], "$") {
+		t.Fatalf("bottom rule missing the context and cost shelf: %q", lines[top+2])
 	}
 }
 
@@ -76,8 +78,8 @@ func TestLayout_PaletteSitsAboveInput(t *testing.T) {
 	m = typeStr(m, "/m")
 	lines := plainLines(m)
 	top := boxTop(lines)
-	above := strings.Join(lines[top-4:top], "\n")
-	if !strings.Contains(above, "/m") || !strings.Contains(above, "↑↓") {
+	above := strings.Join(lines[max(0, top-9):top], "\n")
+	if !strings.Contains(above, "commands") || !strings.Contains(above, "/model") {
 		t.Fatalf("palette is not directly above the input:\n%s", above)
 	}
 	if len(lines) != 30 {

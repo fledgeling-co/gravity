@@ -1,0 +1,294 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/lprhodes/gravity/internal/config"
+	"github.com/lprhodes/gravity/internal/ctx"
+	"github.com/lprhodes/gravity/internal/edit"
+	"github.com/lprhodes/gravity/internal/loop"
+	"github.com/lprhodes/gravity/internal/model"
+	"github.com/lprhodes/gravity/internal/policy"
+	"github.com/lprhodes/gravity/internal/prompt"
+	"github.com/lprhodes/gravity/internal/runtime"
+	"github.com/lprhodes/gravity/internal/tui"
+	"github.com/lprhodes/gravity/internal/workspace"
+)
+
+// The TUI's loop runner: one loop per prompt over a conversation that persists
+// across prompts, with the loop's hooks translated into the TUI's events — tool
+// calls as they start and finish (with the diff an edit made), each model call's
+// usage against the context budget and its cost, approvals with the four scopes
+// (POL-6) and an edit's diff preview, and the outcome with what verified it and
+// what changed (design main-done).
+
+// tuiSettings are the per-turn session settings the TUI controls.
+type tuiSettings struct {
+	mode, model, think func() string
+}
+
+func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (model.Transport, error), mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), set tuiSettings, convo *tuiConvo) tui.Runner {
+	tuiSession, tuiSessionID := startSession(cwd)
+	tuiEnv := envSnapshot(cwd)
+	reg := model.NewRegistry()
+	return func(rctx context.Context, promptText string) <-chan tui.SessionEvent {
+		ch := make(chan tui.SessionEvent, 64)
+		mode := runtime.PermissionMode(set.mode())
+		modelID := set.model()
+		// Rebuild the transport for the current model and mode, so /model applies and
+		// a switch to plan drops the server-side web tools (TOOL-3, §12.2).
+		transport, terr := newTransport(modelID, mode.AllowsExternalTools())
+		if terr != nil {
+			go func() { ch <- tui.EvErr{Err: terr}; close(ch) }()
+			return ch
+		}
+		l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(false), modelID, loop.Budget{MaxTurns: 50})
+		if err != nil {
+			go func() { ch <- tui.EvErr{Err: err}; close(ch) }()
+			return ch
+		}
+		l.Mode = mode                                 // the mode the user chose (TUI-11)
+		l.Thinking = model.ThinkingLevel(set.think()) // the thinking level the user chose (MODEL-5)
+		l.Logger = diagLog                            // diagnostic log (LOG-1)
+		hist, editHist, turn := convo.begin()
+		l.History = hist            // continue the conversation (SESS-1)
+		l.Exec.Edit.Hist = editHist // record edits so /rewind can undo them (EDIT-10)
+		l.Exec.Edit.Turn = turn
+		// The edit tracker persists across prompts, so a file read on one turn may be
+		// edited on the next without a re-read (EDIT-1 still catches a change on disk).
+		convo.shareTracker(l)
+		l.Session, l.SessionID = tuiSession, tuiSessionID
+		l.EnvSnapshot = tuiEnv    // turn-0 environment context (LOOP-7)
+		l.Exec.LSP = lspServers() // EDIT-8
+		mcpEnv.ApplyTo(l)
+		if delegationEnabled() {
+			l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks, l.Limiter) // AGENT-1/2/4
+		}
+		if failover != nil {
+			l.Failover = failover
+		}
+
+		tr := &turnTracker{ws: l.Exec.WS, before: map[string]string{}}
+		price, priced := model.Price{}, false
+		if md, ok := reg.Get(modelID); ok {
+			price, priced = md.Price, true
+		}
+		budget := l.ViewBudget
+		if budget == 0 {
+			budget = ctx.DefaultViewBudgetTokens
+		}
+
+		// Approval bridges to the UI (TUI-10): the loop blocks until the user answers.
+		l.Approve = func(call model.FunctionCall) bool {
+			reply := make(chan tui.ApprovalDecision, 1)
+			ev := tui.EvApproval{Tool: call.Name, Destructive: destructiveCall(call), Reply: reply}
+			if call.Name == "run_command" {
+				ev.Subject = sanitizeApproval(argOf(call, "command"))
+				ev.Detail = commandDetail(call, cwd)
+			} else {
+				ev.Subject = sanitizeApproval(argOf(call, "path"))
+				ev.Preview = tr.preview(call)
+			}
+			ch <- ev
+			d := <-reply
+			if d == tui.ApproveAndRule {
+				if err := addAllowRule(call); err != nil {
+					ch <- tui.EvText{Text: "\n(could not write the allow rule: " + err.Error() + ")\n"}
+				}
+			}
+			return d != tui.Decline
+		}
+		l.OnText = func(s string) { ch <- tui.EvText{Text: s} }
+		l.OnToolStart = func(c model.FunctionCall) {
+			tr.snapshot(c)
+			ch <- tui.EvToolStart{Name: c.Name, Args: c.Args}
+		}
+		l.OnToolResult = func(c model.FunctionCall, res runtime.ToolResult, d time.Duration) {
+			ch <- tui.EvTool{Name: c.Name, Args: c.Args, Output: res.Output, IsError: res.IsError, Dur: d,
+				Diff: tr.diff(c, res)}
+			tr.note(c, res)
+		}
+		l.OnUsage = func(u model.Usage) {
+			ev := tui.EvUsage{Tokens: u.Total(), ContextPct: u.InputTokens * 100 / budget}
+			if priced {
+				ev.Cost, ev.Priced = u.Cost(price), true
+			}
+			ch <- ev
+		}
+		go func() {
+			defer close(ch)
+			res, runErr := l.Run(rctx, promptText)
+			convo.commit(l.History) // retain the exchange for the next prompt and /rewind
+			if runErr != nil {
+				ch <- tui.EvErr{Err: runErr}
+				return
+			}
+			if res.Err != nil { // an error outcome with its structured cause (ERR-4), or an interruption
+				ch <- tui.EvErr{Err: res.Err}
+				return
+			}
+			files, added, removed := tr.totals()
+			ch <- tui.EvDone{Outcome: string(res.Outcome), Reason: res.Reason, Text: res.Text,
+				Tokens: res.Usage.Total(), Verified: tr.verified, Files: files, Added: added, Removed: removed}
+		}()
+		return ch
+	}
+}
+
+func argOf(c model.FunctionCall, k string) string {
+	s, _ := c.Args[k].(string)
+	return s
+}
+
+// commandDetail is the dim line under a command being approved: what is known
+// deterministically about it (the reviewer's fields, POL-3, when it runs).
+func commandDetail(c model.FunctionCall, cwd string) string {
+	var parts []string
+	if d, why := policy.IsDestructive(argOf(c, "command")); d {
+		parts = append(parts, "destructive: "+why) // the reason it is asked first
+	}
+	dir := displayDir(cwd)
+	if r := []rune(dir); len(r) > 48 {
+		dir = string(r[:20]) + "…" + string(r[len(r)-27:])
+	}
+	parts = append(parts, "runs in "+dir)
+	if argOf(c, "cwd") != "" {
+		parts = append(parts, "cwd "+argOf(c, "cwd"))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func displayDir(dir string) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(dir, home) {
+		return "~" + strings.TrimPrefix(dir, home)
+	}
+	return dir
+}
+
+// addAllowRule writes the rule that would allow this call to the user policy
+// file (POL-6 "add an allow rule to policy"), using the same suggestion the
+// headless needs_approval reason gives.
+func addAllowRule(c model.FunctionCall) error {
+	rule := policy.SuggestRule(policy.Action{Tool: c.Name, Command: argOf(c, "command"), Path: argOf(c, "path")})
+	return policy.AppendRule(filepath.Join(config.ConfigDir(), "policy.json"), rule)
+}
+
+// turnTracker follows one turn's edits and commands: it snapshots a file before
+// an edit runs so the receipt can show the change as a diff, totals the files
+// and lines changed, and records the last verification command that passed.
+type turnTracker struct {
+	ws       *workspace.Workspace
+	mu       sync.Mutex
+	before   map[string]string // path → content before this turn's first edit
+	changed  []string
+	verified string
+}
+
+func (t *turnTracker) read(path string) (string, bool) {
+	abs, err := t.ws.Resolve(path)
+	if err != nil {
+		return "", false
+	}
+	b, err := os.ReadFile(abs)
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
+}
+
+// pending holds the content of the file an edit is about to change, keyed per
+// call, so its result can be diffed against it.
+var pending sync.Map
+
+func (t *turnTracker) snapshot(c model.FunctionCall) {
+	if c.Name != "edit" && c.Name != "write_to_file" {
+		return
+	}
+	path := argOf(c, "path")
+	cur, _ := t.read(path)
+	pending.Store(t.key(c), cur)
+	t.mu.Lock()
+	if _, seen := t.before[path]; !seen {
+		t.before[path] = cur
+		t.changed = append(t.changed, path)
+	}
+	t.mu.Unlock()
+}
+
+func (t *turnTracker) key(c model.FunctionCall) string {
+	return argOf(c, "path") + "\x00" + c.Name
+}
+
+// diff is the change an edit or write made, for its receipt.
+func (t *turnTracker) diff(c model.FunctionCall, res runtime.ToolResult) []tui.DiffLine {
+	if (c.Name != "edit" && c.Name != "write_to_file") || res.IsError {
+		return nil
+	}
+	v, ok := pending.LoadAndDelete(t.key(c))
+	if !ok {
+		return nil
+	}
+	after, _ := t.read(argOf(c, "path"))
+	return tui.LineDiff(v.(string), after)
+}
+
+// preview is the diff an edit or write would make, for the approval (TUI-10).
+func (t *turnTracker) preview(c model.FunctionCall) []tui.DiffLine {
+	path := argOf(c, "path")
+	cur, _ := t.read(path)
+	switch c.Name {
+	case "write_to_file":
+		return tui.LineDiff(cur, argOf(c, "content"))
+	case "edit":
+		raw, _ := c.Args["edits"].([]any)
+		var edits []edit.Edit
+		for _, r := range raw {
+			mm, _ := r.(map[string]any)
+			tgt, _ := mm["target"].(string)
+			rep, _ := mm["replacement"].(string)
+			all, _ := mm["allow_multiple"].(bool)
+			edits = append(edits, edit.Edit{Target: tgt, Replacement: rep, AllowMultiple: all})
+		}
+		next, _, err := edit.ApplyEditsRepair(cur, edits)
+		if err != nil {
+			return nil
+		}
+		return tui.LineDiff(cur, next)
+	}
+	return nil
+}
+
+// note records a verification command that passed (LOOP-6's sense of it).
+func (t *turnTracker) note(c model.FunctionCall, res runtime.ToolResult) {
+	if c.Name != "run_command" || res.IsError {
+		return
+	}
+	cmd := argOf(c, "command")
+	if runtime.IsVerification(cmd) {
+		t.mu.Lock()
+		t.verified = cmd
+		t.mu.Unlock()
+	}
+}
+
+// totals counts the files this turn changed and their lines added and removed.
+func (t *turnTracker) totals() (files, added, removed int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, p := range t.changed {
+		after, _ := t.read(p)
+		if after == t.before[p] {
+			continue
+		}
+		files++
+		a, r := tui.DiffStats(tui.LineDiff(t.before[p], after))
+		added += a
+		removed += r
+	}
+	return
+}
