@@ -63,6 +63,10 @@ type Session struct {
 	ID       string
 	Dir      string
 	ReadOnly bool
+	// Redactor, when set, scrubs every string in an event before it is written
+	// (SEC-2): API keys, the values of named environment variables, and the values
+	// in the workspace's secret files (WS-6).
+	Redactor Redactor
 
 	mu   sync.Mutex
 	log  *os.File
@@ -189,6 +193,9 @@ func (s *Session) Append(ev Event) error {
 		return errs.New(errs.ReasonSessionReadOnly, "this session is attached read-only",
 			map[string]string{"session": s.ID})
 	}
+	if s.Redactor != nil { // SEC-2: no secret value reaches the session log
+		ev.Data = redactMap(s.Redactor, ev.Data)
+	}
 	s.seq++
 	ev.Seq = s.seq
 	if ev.Time.IsZero() {
@@ -271,4 +278,34 @@ func readMeta(dir string) (meta, error) {
 		return m, err
 	}
 	return m, json.Unmarshal(b, &m)
+}
+
+// Redactor scrubs secret values from text (SEC-2, WS-6).
+type Redactor interface{ Redact(string) string }
+
+func redactMap(r Redactor, m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = redactAny(r, v)
+	}
+	return out
+}
+
+func redactAny(r Redactor, v any) any {
+	switch t := v.(type) {
+	case string:
+		return r.Redact(t)
+	case map[string]any:
+		return redactMap(r, t)
+	case []any:
+		out := make([]any, len(t))
+		for i, x := range t {
+			out[i] = redactAny(r, x)
+		}
+		return out
+	}
+	return v
 }

@@ -79,6 +79,13 @@ var registry = map[string]Spec{
 	"telemetry":                {Default: "false", Doc: "export OpenTelemetry traces to a user endpoint (SEC-4); off by default", Enum: []string{"true", "false"}},
 	"tools.web_search":         {Default: "true", Doc: "declare the Gemini built-in google_search and url_context tools so the model can search the web (TOOL-3)", Enum: []string{"true", "false"}},
 	"agents.enabled":           {Default: "false", Doc: "declare the delegate tool so the model can spawn subagents (AGENT-1/5); off by default", Enum: []string{"true", "false"}},
+	"redact.env":               {Default: "", Doc: "comma-separated environment variables whose values are redacted from tool output, the session log and traces (SEC-2)"},
+	"budget.turns":             {Default: "50", Doc: "per-run turn budget (LOOP-4)", Sensitive: true},
+	"budget.wall_minutes":      {Default: "0", Doc: "per-run wall-clock budget in minutes; 0 is unlimited (LOOP-4)", Sensitive: true},
+	"failover":                 {Default: "", Doc: "ordered account ids to fail over to when the active one hits a limit (AUTH-13)"},
+	"loop.time_signals":        {Default: "false", Doc: "append elapsed time to tool results when a wall-clock budget is set (LOOP-9)", Enum: []string{"true", "false"}},
+	"tools.surface":            {Default: "full", Doc: "the tools declared to the model: full, or bash-only (run_command and view_file) (TOOL-7)", Enum: []string{"full", "bash-only"}},
+	"tools.choice":             {Default: "auto", Doc: "function-calling mode: auto, or validated so arguments match the schema (TOOL-6)", Enum: []string{"auto", "validated"}},
 }
 
 // Register adds a key to the schema. It panics on a duplicate, a programmer

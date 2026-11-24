@@ -150,5 +150,6 @@ func startSession(cwd string) (*session.Session, string) {
 		return nil, ""
 	}
 	_ = s.RecordWorkDir(cwd)
+	s.Redactor = redactorFor(cwd) // SEC-2: no secret value reaches the session log
 	return s, id
 }

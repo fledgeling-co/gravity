@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -71,4 +72,83 @@ func ApplyLineEnding(content string, ending LineEnding) string {
 		content = strings.ReplaceAll(content, "\n", "\r\n")
 	}
 	return content
+}
+
+// Decode turns a file's bytes into text by its detected encoding (WS-4): UTF-8
+// as is, UTF-16 by its BOM, anything else as Latin-1. It returns the encoding so
+// a write can restore it.
+func Decode(data []byte) (string, Encoding) {
+	enc := DetectEncoding(data)
+	switch enc {
+	case EncUTF16LE, EncUTF16BE:
+		b := data
+		if len(b) >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF)) {
+			b = b[2:]
+		}
+		u := make([]uint16, len(b)/2)
+		for i := range u {
+			if enc == EncUTF16LE {
+				u[i] = uint16(b[2*i]) | uint16(b[2*i+1])<<8
+			} else {
+				u[i] = uint16(b[2*i])<<8 | uint16(b[2*i+1])
+			}
+		}
+		return string(utf16.Decode(u)), enc
+	case EncLatin1:
+		r := make([]rune, len(data))
+		for i, c := range data {
+			r[i] = rune(c)
+		}
+		return string(r), enc
+	}
+	return string(data), EncUTF8
+}
+
+// Encode turns text back into bytes in enc (WS-4). UTF-16 is written with a BOM;
+// a character Latin-1 cannot hold is written as '?', which is the honest loss
+// for a file that was Latin-1 to begin with.
+func Encode(s string, enc Encoding) []byte {
+	switch enc {
+	case EncUTF16LE, EncUTF16BE:
+		u := utf16.Encode([]rune(s))
+		out := make([]byte, 0, 2+2*len(u))
+		if enc == EncUTF16LE {
+			out = append(out, 0xFF, 0xFE)
+			for _, c := range u {
+				out = append(out, byte(c), byte(c>>8))
+			}
+		} else {
+			out = append(out, 0xFE, 0xFF)
+			for _, c := range u {
+				out = append(out, byte(c>>8), byte(c))
+			}
+		}
+		return out
+	case EncLatin1:
+		out := make([]byte, 0, len(s))
+		for _, r := range s {
+			if r > 0xFF {
+				r = '?'
+			}
+			out = append(out, byte(r))
+		}
+		return out
+	}
+	return []byte(s)
+}
+
+// Normalize decodes a file and turns CRLF into LF, returning what is needed to
+// restore it on write (WS-4): the encoding and the line ending.
+func Normalize(data []byte) (text string, enc Encoding, ending LineEnding) {
+	text, enc = Decode(data)
+	ending = DetectLineEnding([]byte(text))
+	return strings.ReplaceAll(text, "\r\n", "\n"), enc, ending
+}
+
+// Restore re-applies a file's line ending and encoding to LF text (WS-4).
+func Restore(text string, enc Encoding, ending LineEnding) []byte {
+	if ending == CRLF {
+		text = strings.ReplaceAll(text, "\n", "\r\n")
+	}
+	return Encode(text, enc)
 }

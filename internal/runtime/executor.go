@@ -22,6 +22,7 @@ import (
 	"github.com/lprhodes/gravity/internal/edit"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/plan"
+	"github.com/lprhodes/gravity/internal/redact"
 	"github.com/lprhodes/gravity/internal/sandbox"
 	"github.com/lprhodes/gravity/internal/shell"
 	"github.com/lprhodes/gravity/internal/tools"
@@ -69,6 +70,49 @@ type Executor struct {
 	// file is diagnosed with the matching server and the findings are appended to
 	// the tool result. Empty means no diagnostics.
 	LSP []edit.LSPServer
+	// Redactor scrubs every tool output of secret values before the model, the
+	// session log or the screen sees it — the one redaction path of WS-6 (SEC-2).
+	// nil skips it.
+	Redactor *redact.Redactor
+	// ArtifactDir receives a tool output past the 32 KB cap in full (TOOL-4); ""
+	// uses a gravity-artifacts directory under the OS temp dir.
+	ArtifactDir string
+	// Network is the sandboxed commands' allowlist and its proxy (SBX-4); the
+	// zero value is no network.
+	Network sandbox.NetworkPolicy
+}
+
+// Execute runs a tool call, then applies the two rules every output obeys: the
+// one redaction path (WS-6, SEC-2) and the output cap (TOOL-4).
+func (e *Executor) Execute(ctx context.Context, call model.FunctionCall) ToolResult {
+	res := e.execute(ctx, call)
+	if e.Redactor != nil {
+		res.Output = e.Redactor.Redact(res.Output)
+	}
+	return e.capResult(call.Name, res)
+}
+
+// capResult caps an output at 32 KB (TOOL-4): over the cap the full output goes
+// to an artifact file and the model receives the head, the tail, the total size
+// and the path.
+func (e *Executor) capResult(tool string, res ToolResult) ToolResult {
+	c := tools.CapOutput(res.Output, tools.DefaultOutputCap)
+	if !c.Overflowed {
+		return res
+	}
+	dir := e.ArtifactDir
+	if dir == "" {
+		dir = filepath.Join(os.TempDir(), "gravity-artifacts")
+	}
+	if err := os.MkdirAll(dir, 0o700); err == nil {
+		path := filepath.Join(dir, fmt.Sprintf("%s-%d.txt", tool, time.Now().UnixNano()))
+		if os.WriteFile(path, []byte(res.Output), 0o600) == nil {
+			res.Output = c.Shown + fmt.Sprintf("\n(full output, %d bytes: %s)", c.TotalBytes, path)
+			return res
+		}
+	}
+	res.Output = c.Shown
+	return res
 }
 
 // diagnose runs the configured LSP for path's language over the file's current
@@ -129,10 +173,10 @@ func (e *Executor) diagnose(path string) string {
 // outputCap bounds a tool result's text (TOOL-4); CapOutput shapes the overflow.
 const grepMatchCap = 200
 
-// Execute dispatches a tool call to its implementation (§9). An unknown tool is
+// execute dispatches a tool call to its implementation (§9). An unknown tool is
 // an error result, not a panic, so a hallucinated tool name ends the call
 // cleanly.
-func (e *Executor) Execute(ctx context.Context, call model.FunctionCall) ToolResult {
+func (e *Executor) execute(ctx context.Context, call model.FunctionCall) ToolResult {
 	if e.AllowedTools != nil && !e.AllowedTools[call.Name] {
 		return errResult("tool %q is not available to this subagent", call.Name)
 	}
@@ -185,11 +229,31 @@ func (e *Executor) viewFile(args map[string]any) ToolResult {
 		return errResult("%v", err)
 	}
 	if v.Binary {
+		// WS-4: UTF-16 text carries NUL bytes and looks binary; read it as text.
+		if real, rerr := e.WS.Resolve(path); rerr == nil {
+			if raw, derr := os.ReadFile(real); derr == nil {
+				if enc := workspace.DetectEncoding(raw); enc == workspace.EncUTF16LE || enc == workspace.EncUTF16BE {
+					text, _, _ := workspace.Normalize(raw)
+					if e.Edit != nil {
+						e.Edit.NoteRead(path, raw)
+					}
+					if workspace.IsSecretFile(filepath.Base(path)) {
+						text = workspace.RedactSecretFile(path, text)
+					}
+					return ToolResult{Output: text}
+				}
+			}
+		}
 		return ToolResult{Output: fmt.Sprintf("%s is a binary file (%d bytes)", v.Path, v.Size)}
 	}
+	secret := workspace.IsSecretFile(filepath.Base(path))
 	if v.Truncated {
+		head, tail := v.Head, v.Tail
+		if secret {
+			head, tail = workspace.RedactSecretFile(path, head), workspace.RedactSecretFile(path, tail)
+		}
 		return ToolResult{Output: fmt.Sprintf("%s (%d lines, %s)\n--- head ---\n%s\n--- tail ---\n%s",
-			v.Path, v.Lines, v.Note, v.Head, v.Tail)}
+			v.Path, v.Lines, v.Note, head, tail)}
 	}
 	// Record the read in the edit engine's tracker so a later edit of this file is
 	// allowed (EDIT-1) and a change on disk since is caught (EDIT-2). Only a whole
@@ -201,7 +265,13 @@ func (e *Executor) viewFile(args map[string]any) ToolResult {
 			}
 		}
 	}
-	return ToolResult{Output: v.Content}
+	// WS-4: show the decoded text with LF line endings; an edit restores the
+	// file's own encoding and line ending.
+	text, _, _ := workspace.Normalize([]byte(v.Content))
+	if secret { // WS-6: keys and structure, never the values
+		text = workspace.RedactSecretFile(path, text)
+	}
+	return ToolResult{Output: text}
 }
 
 func (e *Executor) outline(args map[string]any) ToolResult {
@@ -321,7 +391,11 @@ func (e *Executor) grep(args map[string]any) ToolResult {
 		if err != nil || workspace.IsBinary(data) {
 			return nil
 		}
+		secret := workspace.IsSecretFile(d.Name())
 		for ln, line := range strings.Split(string(data), "\n") {
+			if secret {
+				line = workspace.RedactSecretFileContent(line) // WS-6: grep sees no values either
+			}
 			if re.MatchString(line) {
 				matches = append(matches, fmt.Sprintf("%s:%d: %s", rel, ln+1, strings.TrimSpace(line)))
 				if len(matches) >= grepMatchCap {
@@ -404,11 +478,55 @@ func (e *Executor) listDir(args map[string]any) ToolResult {
 	return ToolResult{Output: strings.Join(out, "\n")}
 }
 
+// writeGuard refuses a write the sandbox would refuse (SBX-2): git config and
+// hooks, and Gravity's own policy, settings and MCP files stay read-only to the
+// agent even inside the workspace. The edit tools write in-process, outside the
+// OS sandbox, so they check the same list.
+func (e *Executor) writeGuard(path string) (ToolResult, bool) {
+	abs, err := e.WS.Resolve(path)
+	if err != nil {
+		return errResult("%v", err), false
+	}
+	if sandbox.WriteDenied(path) || sandbox.WriteDenied(abs) {
+		return errResult("writing %s is always denied: git config and hooks, and Gravity's own policy and settings, are read-only to the agent (SBX-2)", path), false
+	}
+	return ToolResult{}, true
+}
+
+// secretPatch makes an edit to a secret file value-preserving (WS-6): the edits
+// apply to the redacted text the agent saw, and placeholders are rehydrated from
+// the file on disk, so a placeholder is never written over a real value.
+func (e *Executor) secretPatch(path string, change func(redacted string) (string, error)) ToolResult {
+	if workspace.RawKeyFile(filepath.Base(path)) {
+		return errResult("%s is raw key material and cannot be edited (WS-6)", path)
+	}
+	abs, err := e.WS.Resolve(path)
+	if err != nil {
+		return errResult("%v", err)
+	}
+	raw, err := os.ReadFile(abs)
+	if err != nil && !os.IsNotExist(err) {
+		return errResult("%v", err)
+	}
+	real, _, _ := workspace.Normalize(raw)
+	next, err := change(workspace.RedactSecretFile(path, real))
+	if err != nil {
+		return errResult("%v", err)
+	}
+	if err := e.Edit.Write(path, []byte(workspace.Rehydrate(next, real))); err != nil {
+		return errResult("%v", err)
+	}
+	return ToolResult{Output: fmt.Sprintf("edited %s (a secret file: values were patched by key; none were shown)", path)}
+}
+
 func (e *Executor) applyEdit(args map[string]any) ToolResult {
 	path := argString(args, "path")
 	rawEdits, _ := args["edits"].([]any)
 	if path == "" || len(rawEdits) == 0 {
 		return errResult("edit needs a path and a non-empty edits list")
+	}
+	if res, ok := e.writeGuard(path); !ok {
+		return res
 	}
 	var edits []edit.Edit
 	for _, re := range rawEdits {
@@ -417,6 +535,12 @@ func (e *Executor) applyEdit(args map[string]any) ToolResult {
 			Target:        argString(m, "target"),
 			Replacement:   argString(m, "replacement"),
 			AllowMultiple: argBool(m, "allow_multiple"),
+		})
+	}
+	if workspace.IsSecretFile(filepath.Base(path)) {
+		return e.secretPatch(path, func(redacted string) (string, error) {
+			next, _, err := edit.ApplyEditsRepair(redacted, edits)
+			return next, err
 		})
 	}
 	res, err := e.Edit.ApplyGated(path, edits)
@@ -444,7 +568,13 @@ func (e *Executor) writeFile(args map[string]any) ToolResult {
 	if path == "" {
 		return errResult("write_to_file needs a path")
 	}
+	if res, ok := e.writeGuard(path); !ok {
+		return res
+	}
 	content := argString(args, "content")
+	if workspace.IsSecretFile(filepath.Base(path)) {
+		return e.secretPatch(path, func(string) (string, error) { return content, nil })
+	}
 	if err := e.Edit.Write(path, []byte(content)); err != nil {
 		return errResult("%v", err)
 	}
@@ -472,9 +602,10 @@ func (e *Executor) runCommand(ctx context.Context, args map[string]any) ToolResu
 	}
 	opts := shell.Options{Dir: dir}
 	if e.Sandbox == sandbox.StateBwrap || e.Sandbox == sandbox.StatePartial {
-		state, root, home := e.Sandbox, e.WS.Root, e.Home
+		state, root, home, network := e.Sandbox, e.WS.Root, e.Home, e.Network
+		opts.Env = append(opts.Env, network.ProxyEnv()...) // SBX-4: clients go through the allowlist proxy
 		opts.Wrap = func(argv []string) []string {
-			wrapped, _, err := sandbox.WrapCommand(state, root, home, sandbox.NetworkPolicy{}, argv)
+			wrapped, _, err := sandbox.WrapCommand(state, root, home, network, argv)
 			if err != nil {
 				return argv
 			}

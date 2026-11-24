@@ -26,6 +26,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
+	gctx "github.com/lprhodes/gravity/internal/ctx"
 	"github.com/lprhodes/gravity/internal/theme"
 	"github.com/lprhodes/gravity/internal/tui/firstrun"
 	"github.com/lprhodes/gravity/internal/tui/splash"
@@ -103,6 +104,7 @@ type Model struct {
 	palette    []string
 	paletteIdx int
 	escAt      time.Time // first Esc on a non-empty input; a second within EscClearTimeout clears it
+	pastes     []string  // text pasted into the input this prompt, wrapped for the model (CTX-9)
 
 	// transcript
 	entries       []entry
@@ -433,6 +435,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		}
 	}
 	m.escAt = time.Time{}
+	if msg.Paste && len(msg.Runes) > 0 {
+		m.pastes = append(m.pastes, string(msg.Runes))
+	}
 	if msg.Type == tea.KeySpace && len(msg.Runes) == 0 {
 		msg.Runes = []rune{' '} // some sources send the space key without its rune
 	}
@@ -498,9 +503,21 @@ func (m Model) send() (Model, tea.Cmd) {
 	m.cur.Reset()
 	m.turnStart = time.Now()
 	m.step = "thinking"
-	ctx, cancel := context.WithCancel(context.Background())
+	// CTX-9: pasted text reaches the model inside <pasted_content id="…"> with a
+	// random id, so a pasted document cannot pose as the user's own instruction.
+	forModel := text
+	for _, p := range m.pastes {
+		if strings.TrimSpace(p) == "" || !strings.Contains(forModel, p) {
+			continue
+		}
+		if wrapped, err := gctx.WrapPasted(p); err == nil {
+			forModel = strings.Replace(forModel, p, wrapped, 1)
+		}
+	}
+	m.pastes = nil
+	runCtx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
-	m.evCh = m.runner(ctx, text)
+	m.evCh = m.runner(runCtx, forModel)
 	return m, tea.Batch(commit, waitForEvent(m.evCh), secTick())
 }
 

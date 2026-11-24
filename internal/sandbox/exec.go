@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	gonet "net"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -46,6 +47,13 @@ func SeatbeltProfile(workspace, home string, net NetworkPolicy) string {
 	// for. So an allowlist does not change the profile; it changes what the proxy
 	// forwards.
 	b.WriteString("(deny network*)\n")
+	// The one exception: the allowlist proxy's exact loopback port, when a policy
+	// allows hosts. Later rules take precedence in SBPL.
+	if net.ProxyAddr != "" {
+		if _, port, err := netSplit(net.ProxyAddr); err == nil {
+			b.WriteString(fmt.Sprintf("(allow network-outbound (remote ip \"localhost:%s\"))\n", port))
+		}
+	}
 	return b.String()
 }
 
@@ -116,3 +124,5 @@ func WrapCommand(state State, workspace, home string, net NetworkPolicy, argv []
 		return nil, false, fmt.Errorf("cannot run a command under sandbox state %q", state)
 	}
 }
+
+func netSplit(addr string) (string, string, error) { return gonet.SplitHostPort(addr) }

@@ -16,6 +16,9 @@ type NetworkPolicy struct {
 	// AllowHosts is the exact hostnames (optionally host:port) a sandboxed command
 	// may reach. Empty means no network at all.
 	AllowHosts []string
+	// ProxyAddr is the loopback allowlist proxy (127.0.0.1:port) that enforces
+	// AllowHosts; the OS profile opens exactly this port and nothing else.
+	ProxyAddr string
 }
 
 // Allows reports whether a sandboxed command may connect to host (SBX-4). A bare

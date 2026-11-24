@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/lprhodes/gravity/internal/errs"
@@ -170,3 +171,22 @@ func TestApplyMigrations(t *testing.T) {
 		t.Fatalf("missing migration: err = %v, want SCHEMA_MIGRATION_MISSING", err)
 	}
 }
+
+func TestSEC2_AppendRedacts(t *testing.T) {
+	s, err := Create(t.TempDir(), "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.Redactor = literalRedactor{"AIzaSECRETKEY1234567890"}
+	_ = s.Append(Event{Type: EventToolResult, Data: map[string]any{"output": "key=AIzaSECRETKEY1234567890",
+		"nested": map[string]any{"v": []any{"AIzaSECRETKEY1234567890"}}}})
+	b, _ := os.ReadFile(filepath.Join(s.Dir, "events.jsonl"))
+	if strings.Contains(string(b), "AIzaSECRETKEY1234567890") {
+		t.Fatalf("a secret reached the session log:\n%s", b)
+	}
+}
+
+type literalRedactor struct{ v string }
+
+func (l literalRedactor) Redact(s string) string { return strings.ReplaceAll(s, l.v, "[redacted]") }

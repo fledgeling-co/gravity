@@ -52,7 +52,8 @@ func initLogging(verbosity, logFile string) (func(), error) {
 		diagLog = diag.New(nil, level, nil)
 		return func() {}, nil
 	}
-	diagLog = diag.New(w, level, nil)
+	cwd, _ := os.Getwd()
+	diagLog = diag.New(w, level, redactorFor(cwd)) // LOG-2: the same redaction as the session log
 	return func() { _ = w.Close() }, nil
 }
 

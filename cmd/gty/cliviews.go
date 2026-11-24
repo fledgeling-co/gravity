@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	goruntime "runtime"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/lprhodes/gravity/internal/mcp"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/lprhodes/gravity/internal/policy"
 	"github.com/lprhodes/gravity/internal/theme"
 )
 
@@ -175,6 +177,24 @@ func standardChecks() []diag.Check {
 				return diag.CheckResult{Name: "mcp", Pass: true, Detail: "no servers configured"}
 			}
 			return diag.CheckResult{Name: "mcp", Pass: true, Detail: fmt.Sprintf("%d servers configured", len(cfg.Servers))}
+		}},
+		{Name: "network", Run: func() diag.CheckResult {
+			cwd, _ := os.Getwd()
+			var hosts []string
+			for _, r := range loadPolicy(cwd).Rules {
+				if r.Effect == policy.Allow && r.Host != "" {
+					hosts = append(hosts, r.Host)
+				}
+			}
+			if len(hosts) == 0 {
+				return diag.CheckResult{Name: "network", Pass: true, Detail: "sandboxed commands are offline (no hosts allowed)"}
+			}
+			if goruntime.GOOS != "darwin" {
+				return diag.CheckResult{Name: "network", Pass: true, Warn: true,
+					Detail: fmt.Sprintf("%d hosts allowed, but the allowlist proxy is enforced on macOS only; sandboxed commands here stay offline", len(hosts)),
+					Fix:    "run the command outside the sandbox (--no-sandbox) if it needs the network"}
+			}
+			return diag.CheckResult{Name: "network", Pass: true, Detail: fmt.Sprintf("%d hosts allowed through the loopback proxy: %s", len(hosts), strings.Join(hosts, ", "))}
 		}},
 		{Name: "terminal", Run: func() diag.CheckResult {
 			caps := theme.Detect()

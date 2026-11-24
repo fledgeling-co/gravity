@@ -169,11 +169,15 @@ func (e *Engine) ApplyGated(path string, edits []Edit) (ApplyResult, error) {
 		return ApplyResult{}, errs.New(errs.ReasonEditStaleRead, "file changed since it was read: "+path,
 			map[string]string{"path": path})
 	}
-	next, rungs, err := ApplyEditsRepair(string(cur), edits)
+	// WS-4: match against the decoded text with LF line endings, then write it
+	// back in the file's own encoding and line ending, so an edit never rewrites
+	// a CRLF or UTF-16 file wholesale.
+	text, enc, ending := workspace.Normalize(cur)
+	next, rungs, err := ApplyEditsRepair(text, edits)
 	if err != nil {
 		return ApplyResult{Rungs: rungs}, err
 	}
-	syn := CheckSyntax(path, cur, []byte(next))
+	syn := CheckSyntax(path, []byte(text), []byte(next))
 	if syn.NewlyBroken && e.AutoRevertOnSyntaxError {
 		// leave the file as it was; report the break and the revert
 		return ApplyResult{Rungs: rungs, Syntax: syn, Reverted: true}, nil
@@ -181,12 +185,13 @@ func (e *Engine) ApplyGated(path string, edits []Edit) (ApplyResult, error) {
 	if e.Hist != nil {
 		e.Hist.Record(path, e.Turn, cur, true) // snapshot pre-edit state for /rewind (EDIT-10)
 	}
-	if err := atomicWrite(real, []byte(next)); err != nil {
+	out := workspace.Restore(next, enc, ending)
+	if err := atomicWrite(real, out); err != nil {
 		return ApplyResult{Rungs: rungs, Syntax: syn}, err
 	}
-	e.tracker.Record(path, []byte(next))
+	e.tracker.Record(path, out)
 	if e.Hist != nil {
-		e.Hist.NoteWrite(path, []byte(next))
+		e.Hist.NoteWrite(path, out)
 	}
 	return ApplyResult{Rungs: rungs, Syntax: syn}, nil
 }
@@ -300,6 +305,9 @@ func (e *Engine) Write(path string, content []byte) error {
 				map[string]string{"path": path})
 		}
 		existed, pre = true, cur
+		// WS-4: an existing file keeps its encoding and line ending.
+		_, enc, ending := workspace.Normalize(cur)
+		content = workspace.Restore(strings.ReplaceAll(string(content), "\r\n", "\n"), enc, ending)
 	}
 	if e.Hist != nil {
 		e.Hist.Record(path, e.Turn, pre, existed) // snapshot pre-edit state for /rewind (EDIT-10)

@@ -69,7 +69,9 @@ func Decide(a Availability, f Flags) (Outcome, *errs.Error) {
 // writeDenyFragments are path fragments always denied for write, even inside the
 // workspace (SBX-2): git hooks and config, and Gravity's own guardrail files.
 var writeDenyFragments = []string{
-	".git/hooks", ".git/config", ".gravity/", "/gravity/policy.yaml", "/gravity/config",
+	".git/hooks", ".git/config", ".gravity/", "/gravity/policy.yaml", "/gravity/policy.json",
+	"/gravity/config", "/gravity/configurations/", "/gravity/mcp.json", "/gravity/keybindings.yaml",
+	".mcp.json",
 }
 
 // WriteDenied reports whether writing to path is always denied (SBX-2). The
