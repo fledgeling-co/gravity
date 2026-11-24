@@ -12,7 +12,6 @@ import (
 	"github.com/lprhodes/gravity/internal/config"
 	"github.com/lprhodes/gravity/internal/ctx"
 	"github.com/lprhodes/gravity/internal/edit"
-	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/policy"
 	"github.com/lprhodes/gravity/internal/prompt"
@@ -48,12 +47,13 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 			go func() { ch <- tui.EvErr{Err: terr}; close(ch) }()
 			return ch
 		}
-		l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(false), modelID, loop.Budget{MaxTurns: 50})
+		l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(false), modelID, runBudget()) // LOOP-4
 		if err != nil {
 			go func() { ch <- tui.EvErr{Err: err}; close(ch) }()
 			return ch
 		}
-		l.Mode = mode                                 // the mode the user chose (TUI-11)
+		l.Mode = mode // the mode the user chose (TUI-11)
+		configureRun(l, runSurface(mcpEnv, modelID), modelID, false)
 		l.Thinking = model.ThinkingLevel(set.think()) // the thinking level the user chose (MODEL-5)
 		l.Logger = diagLog                            // diagnostic log (LOG-1)
 		l.Exec.Redactor = redactorFor(cwd)            // WS-6/SEC-2: one redaction path
@@ -127,6 +127,9 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 				ev.Cost, ev.Priced = u.Cost(price), true
 			}
 			ch <- ev
+		}
+		l.OnRetry = func(ev model.RetryEvent) {
+			ch <- tui.EvRetry{Attempt: ev.Attempt, Max: ev.Max, Status: ev.Status, Delay: ev.Delay, Message: ev.Message}
 		}
 		go func() {
 			defer close(ch)

@@ -2,16 +2,18 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"encoding/json"
 
 	"github.com/lprhodes/gravity/internal/config"
-	"github.com/lprhodes/gravity/internal/ctx"
+	gctx "github.com/lprhodes/gravity/internal/ctx"
 	"github.com/lprhodes/gravity/internal/diag"
 	"github.com/lprhodes/gravity/internal/edit"
 	"github.com/lprhodes/gravity/internal/ext"
@@ -105,11 +107,29 @@ type Loop struct {
 	// OnUsage receives each model call's token usage, for the context and cost
 	// shelves (TUI-7); nil ignores it.
 	OnUsage func(u model.Usage)
+	// OnRetry is told each time a model call is retried after a retryable status,
+	// so a renderer can say why the turn paused (MODEL-8); nil ignores it.
+	OnRetry func(ev model.RetryEvent)
+	// Price is the model's price, for the dollar budget (LOOP-4); nil when unknown,
+	// and then a run with a dollar budget refuses to start rather than run unbounded.
+	Price *model.Price
+	// PhaseThinking is the thinking level per phase (LOOP-8); a phase absent from
+	// it uses Thinking.
+	PhaseThinking map[loop.Phase]model.ThinkingLevel
+	// TimeSignals appends elapsed/total wall-clock to tool results when a
+	// wall-clock budget is set (LOOP-9).
+	TimeSignals bool
+	// PromptHash is the hash of the system prompt version, recorded on every run
+	// (PROMPT-6).
+	PromptHash string
 
-	gate  loop.Gate
-	spent loop.Spent
-	calls []loop.Call // for loop detection (LOOP-5)
-	usage model.Usage // accumulated token usage across the run (reported in Result)
+	gate        loop.Gate
+	started     time.Time
+	runTool     func(context.Context, model.FunctionCall) ToolResult // nil runs Exec.Execute; tests observe concurrency through it
+	corrections int                                                  // LOOP-5 loop corrections sent this run
+	spent       loop.Spent
+	calls       []loop.Call // for loop detection (LOOP-5)
+	usage       model.Usage // accumulated token usage across the run (reported in Result)
 }
 
 // Result is the outcome of a run plus what it accumulated.
@@ -141,10 +161,30 @@ func isVerification(command string) bool {
 	return false
 }
 
+// maxContinuationHops bounds how many times a reply cut off at the output limit
+// is continued (MODEL-6).
+const maxContinuationHops = 3
+
 // Run executes the agent loop for one user prompt and returns the outcome
-// (§7.2). It stops when the model replies without a tool call (the task is
-// reported done), when a budget is hit, when a loop is detected, or on an error.
+// (§7.2). It stops when the model replies without a tool call and nothing is
+// left to continue, when a budget is hit, when a loop persists past one
+// correction, or on an error.
 func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
+	l.started = time.Now()
+	l.spent = loop.Spent{}
+	l.corrections = 0
+	if l.Budget.MaxDollars > 0 && l.Price == nil {
+		// An unpriced model cannot be held to a dollar budget; running anyway would
+		// be an unenforced budget presented as an enforced one.
+		return l.end(outcome.Error, "budget.dollars is set, but the price of "+l.Model+
+			" is unknown, so the dollar budget cannot be enforced; unset budget.dollars or choose a priced model", ""), nil
+	}
+	if l.Budget.MaxWall > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, l.started.Add(l.Budget.MaxWall))
+		defer cancel()
+	}
+
 	var userParts []model.Part
 	if len(l.History) == 0 {
 		// First turn only: the instructions and environment snapshot sit once at the
@@ -160,16 +200,21 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 	contents := append(append([]model.Content{}, l.History...), model.Content{Role: model.RoleUser, Parts: userParts})
 	// Persist the whole exchange back as history so the next prompt continues it (SESS-1).
 	defer func() { l.History = contents }()
-	l.record(session.EventUserTurn, map[string]any{"text": userPrompt})
+	l.record(session.EventUserTurn, map[string]any{"text": userPrompt, "model": l.Model, "prompt_hash": l.PromptHash})
 	if l.Logger != nil {
-		l.Logger.Info("run start", map[string]string{"model": l.Model, "mode": string(l.Mode), "prompt_bytes": fmt.Sprintf("%d", len(userPrompt))})
+		l.Logger.Info("run start", map[string]string{"model": l.Model, "mode": string(l.Mode),
+			"prompt_bytes": fmt.Sprintf("%d", len(userPrompt)), "prompt_hash": l.PromptHash})
 	}
 
-	var finalText string
+	var finalText, carry string
 	autoContinues := 0 // LOOP-3 auto-continuations used, bounded by MaxAutoContinuations
+	hops := 0          // MODEL-6 continuation hops for a reply cut off at the output limit
 	for {
-		if l.Budget.MaxTurns > 0 && l.spent.Turns >= l.Budget.MaxTurns {
-			return l.end(outcome.BudgetExhausted, "turns", finalText), nil
+		// Budgets (LOOP-4): turns, tokens, dollars and wall-clock, checked before
+		// every model call.
+		l.spent.Wall = time.Since(l.started)
+		if name := l.Budget.Exceeded(l.spent); name != "" {
+			return l.end(outcome.BudgetExhausted, name, finalText), nil
 		}
 		l.spent.Turns++
 
@@ -185,9 +230,13 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 			l.record(session.EventCompaction, map[string]any{"turns": len(contents)})
 		}
 
-		req := model.Request{Model: l.Model, System: l.System, Contents: contents, Config: model.GenerationConfig{Thinking: l.Thinking}}
-		modelParts, text, usage, err := l.callModel(ctx, req)
+		req := model.Request{Model: l.Model, System: l.System, Contents: contents,
+			Config: model.GenerationConfig{Thinking: l.thinkingFor(len(contents))}}
+		modelParts, text, finish, usage, err := l.callModel(ctx, req)
 		if err != nil {
+			if l.wallExpired(err) {
+				return l.end(outcome.BudgetExhausted, "wall-clock", finalText), nil
+			}
 			if l.Failover != nil {
 				next, terminal := l.Failover(err)
 				if terminal != "" {
@@ -205,9 +254,12 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 			return res, nil
 		}
 		l.spent.Tokens += usage.Total()
+		if l.Price != nil {
+			l.spent.Dollars += usage.Cost(*l.Price)
+		}
 		l.usage = l.usage.Add(usage)
 		if text != "" {
-			finalText = text
+			finalText = carry + text
 		}
 		if err := model.ValidateSignatures(modelParts); err != nil {
 			return l.end(outcome.Error, err.Error(), finalText), nil
@@ -219,17 +271,42 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 
 		calls := functionCalls(modelParts)
 		if len(calls) == 0 {
-			// No tool call: consult the deterministic next-speaker (LOOP-3). If the
-			// model ended by asking the user a question, control returns to the user.
-			// Otherwise, while the completion gate is unsatisfied and auto-continues
-			// remain, nudge the model to continue rather than stopping prematurely;
-			// the fast-model ambiguous stage is off by default.
-			speaker := loop.DeterministicNextSpeaker(false, text, endsWithQuestion(text))
-			if speaker != loop.SpeakerUser && !l.gate.Verified() && autoContinues < loop.MaxAutoContinuations {
-				autoContinues++
-				contents = append(contents, model.Content{Role: model.RoleUser, Parts: []model.Part{{Text: "<system_note>Continue. If the task is complete and a verification command has passed since your last edit, say so and stop. Otherwise take the next step.</system_note>"}}})
-				l.record(session.EventUserTurn, map[string]any{"auto_continue": autoContinues})
+			// A reply cut off at the output limit is continued, and the pieces are
+			// joined, before anything decides the turn is over (MODEL-6).
+			if finish == "MAX_TOKENS" && hops < maxContinuationHops {
+				hops++
+				carry = finalText
+				contents = append(contents, noteTurn("Your previous reply reached the output limit. Continue exactly where it stopped, without repeating anything."))
+				l.record(session.EventUserTurn, map[string]any{"continuation_hop": hops})
 				continue
+			}
+			carry, hops = "", 0
+
+			// Who speaks next (LOOP-3). A question to the user returns control.
+			// Otherwise an open plan item with no blocker named, or an edit not yet
+			// verified (LOOP-6), earns a continuation, at most MaxAutoContinuations.
+			if loop.DeterministicNextSpeaker(false, text, endsWithQuestion(text)) != loop.SpeakerUser {
+				open := l.openPlanItems()
+				var note string
+				switch {
+				case len(open) > 0 && !namesBlocker(text):
+					note = "The plan still has open items:\n" + strings.Join(open, "\n") +
+						"\nContinue with the next one, or say what blocks it."
+				case !l.gate.Verified():
+					note = "Continue. If the task is complete and a verification command has passed since your last edit, say so and stop. Otherwise take the next step."
+				}
+				if note != "" {
+					if autoContinues < loop.MaxAutoContinuations {
+						autoContinues++
+						contents = append(contents, noteTurn(note))
+						l.record(session.EventUserTurn, map[string]any{"auto_continue": autoContinues})
+						continue
+					}
+					if len(open) > 0 && !namesBlocker(text) {
+						return l.end(outcome.Stalled, fmt.Sprintf("the plan still has %d open items after %d continuations",
+							len(open), loop.MaxAutoContinuations), finalText), nil
+					}
+				}
 			}
 			// The completion gate decides done vs done_unverified (LOOP-6).
 			if l.gate.Verified() {
@@ -238,35 +315,106 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 			return l.end(outcome.DoneUnverified, "", finalText), nil
 		}
 
-		// Loop detection (LOOP-5): identical consecutive tool calls (a), or the model
-		// emitting the same text chunk over and over (b).
+		// Loop detection (LOOP-5): five identical consecutive tool calls (a), or the
+		// same 50-character chunk of model text ten times (b). The first detection
+		// sends one correction naming the loop; a second ends the run as stalled.
 		for _, c := range calls {
 			l.calls = append(l.calls, loop.Call{Tool: c.Name, Args: fmt.Sprint(c.Args)})
 		}
-		if loop.IdenticalCalls(l.calls, 5) {
-			return l.end(outcome.Stalled, "five identical tool calls", finalText), nil
+		var loopNote string
+		switch {
+		case loop.IdenticalCalls(l.calls, 5):
+			loopNote = "five identical tool calls in a row (" + calls[len(calls)-1].Name + " with the same arguments)"
+		case loop.RepeatedChunk(text, 50, 10):
+			loopNote = "the same text repeated over and over in your reply"
 		}
-		if loop.RepeatedChunk(text, 120, 3) {
-			return l.end(outcome.Stalled, "the model repeated the same output", finalText), nil
+		if loopNote != "" {
+			if l.corrections > 0 {
+				return l.end(outcome.Stalled, loopNote, finalText), nil
+			}
+			l.corrections++
+			l.calls = nil // the correction resets the count
 		}
 
-		// Dispatch: read-only calls may run together, writes in order (LOOP-2).
+		// Dispatch: consecutive read-only calls run together, writes in order (LOOP-2).
 		responses, needs := l.dispatch(ctx, calls)
 		if needs != "" {
 			// A call needed approval and none was available (headless): stop with the
 			// exact action rather than executing it (§7.2, §12.2).
 			return l.end(outcome.NeedsApproval, needs, finalText), nil
 		}
-		contents = append(contents, model.Content{Role: model.RoleUser, Parts: responses})
-
-		if l.Budget.MaxTokens > 0 && l.spent.Tokens >= l.Budget.MaxTokens {
-			return l.end(outcome.BudgetExhausted, "tokens", finalText), nil
+		// Per-turn notes go after the tool results, in the same turn, and stay
+		// there, so the cached prefix keeps matching (CTX-8).
+		if loopNote != "" {
+			responses = append(responses, model.Part{Text: gctx.AppendSystemNote("You are in a loop: " + loopNote +
+				". Stop repeating it. Try a different approach, or say what blocks you.")})
+			l.record(session.EventUserTurn, map[string]any{"loop_correction": loopNote})
 		}
+		if l.TimeSignals && l.Budget.MaxWall > 0 {
+			responses = append(responses, model.Part{Text: gctx.AppendSystemNote(loop.TimeSignal(time.Since(l.started), l.Budget.MaxWall))})
+		}
+		contents = append(contents, model.Content{Role: model.RoleUser, Parts: responses})
 	}
 }
 
+// noteTurn is a user turn holding one system note (CTX-8), for a continuation
+// when there are no tool results to append it to.
+func noteTurn(note string) model.Content {
+	return model.Content{Role: model.RoleUser, Parts: []model.Part{{Text: gctx.AppendSystemNote(note)}}}
+}
+
+// wallExpired reports whether err is the run's own wall-clock deadline firing.
+func (l *Loop) wallExpired(err error) bool {
+	return l.Budget.MaxWall > 0 && errors.Is(err, context.DeadlineExceeded) && time.Since(l.started) >= l.Budget.MaxWall
+}
+
+// thinkingFor picks the request's thinking level by phase (LOOP-8): plan for the
+// run's first call or in plan mode, verify while an edit is unverified, act
+// otherwise. A phase with no level configured uses the session's.
+func (l *Loop) thinkingFor(contentCount int) model.ThinkingLevel {
+	if len(l.PhaseThinking) == 0 {
+		return l.Thinking
+	}
+	phase := loop.PhaseAct
+	switch {
+	case l.effectiveMode() == ModePlan || l.spent.Turns == 1:
+		phase = loop.PhasePlan
+	case !l.gate.Verified():
+		phase = loop.PhaseVerify
+	}
+	if lvl, ok := l.PhaseThinking[phase]; ok && lvl != "" {
+		return lvl
+	}
+	return l.Thinking
+}
+
+// openPlanItems lists the plan's unfinished items as "- title" lines (LOOP-3).
+func (l *Loop) openPlanItems() []string {
+	if l.Exec == nil || l.Exec.Plan == nil {
+		return nil
+	}
+	var out []string
+	for _, it := range l.Exec.Plan.OpenItems() {
+		out = append(out, "- "+it.Text)
+	}
+	return out
+}
+
+// namesBlocker reports whether a reply says what stops it (LOOP-3), so open
+// plan items do not earn a continuation the model has already explained.
+func namesBlocker(text string) bool {
+	t := strings.ToLower(text)
+	for _, w := range []string{"blocked", "blocker", "cannot proceed", "can't proceed", "unable to proceed",
+		"cannot continue", "can't continue", "waiting on", "waiting for you", "need you to", "needs your"} {
+		if strings.Contains(t, w) {
+			return true
+		}
+	}
+	return false
+}
+
 // callModel streams one model response, accumulating parts, text and usage.
-func (l *Loop) callModel(ctx context.Context, req model.Request) (parts []model.Part, text string, usage model.Usage, err error) {
+func (l *Loop) callModel(ctx context.Context, req model.Request) (parts []model.Part, text, finish string, usage model.Usage, err error) {
 	if l.Logger != nil {
 		// The request's shape only — never its content (LOG-1).
 		l.Logger.Debug("model request", map[string]string{"model": req.Model, "contents": fmt.Sprintf("%d", len(req.Contents))})
@@ -275,18 +423,30 @@ func (l *Loop) callModel(ctx context.Context, req model.Request) (parts []model.
 	// a wide fan-out waits for a slot rather than bursting past the account's limit.
 	if l.Limiter != nil {
 		if aerr := l.Limiter.Acquire(ctx); aerr != nil {
-			return nil, "", usage, aerr
+			return nil, "", "", usage, aerr
 		}
 		defer l.Limiter.Release()
 	}
+	// Each retry of this call is recorded as its own event (MODEL-8).
+	ctx = model.WithRetryObserver(ctx, func(ev model.RetryEvent) {
+		l.record(session.EventModelRetry, map[string]any{"attempt": ev.Attempt, "max": ev.Max, "status": ev.Status,
+			"delay_ms": ev.Delay.Milliseconds(), "message": ev.Message})
+		if l.Logger != nil {
+			l.Logger.Warn("model call retried", map[string]string{"status": fmt.Sprintf("%d", ev.Status),
+				"attempt": fmt.Sprintf("%d/%d", ev.Attempt, ev.Max), "delay": ev.Delay.String()})
+		}
+		if l.OnRetry != nil {
+			l.OnRetry(ev)
+		}
+	})
 	ch, err := l.Transport.Stream(ctx, req)
 	if err != nil {
-		return nil, "", usage, err
+		return nil, "", "", usage, err
 	}
 	var sb strings.Builder
 	for ev := range ch {
 		if ev.Err != nil {
-			return nil, "", usage, ev.Err
+			return nil, "", "", usage, ev.Err
 		}
 		for _, p := range ev.Parts {
 			parts = append(parts, p)
@@ -300,11 +460,14 @@ func (l *Loop) callModel(ctx context.Context, req model.Request) (parts []model.
 		if ev.Usage != nil {
 			usage = usage.Add(*ev.Usage)
 		}
+		if ev.FinishReason != "" {
+			finish = ev.FinishReason
+		}
 	}
 	// A stream cut off by cancellation ends without an error event; report the
 	// interruption rather than treating the partial reply as a finished turn.
 	if cerr := ctx.Err(); cerr != nil {
-		return nil, "", usage, cerr
+		return nil, "", "", usage, cerr
 	}
 	text = sb.String()
 	if text != "" {
@@ -316,93 +479,149 @@ func (l *Loop) callModel(ctx context.Context, req model.Request) (parts []model.
 			l.OnUsage(usage)
 		}
 	}
-	return parts, text, usage, nil
+	return parts, text, finish, usage, nil
 }
 
-// dispatch executes a turn's tool calls and returns their functionResponse parts,
-// in the order the calls were emitted (LOOP-2: results return together, in
-// order). Read-only calls could run concurrently; this runs them in order, which
-// is a correct subset of the contract, and records each observation.
+// readOnlyTools are the calls that only read the workspace, so consecutive ones
+// in a response run concurrently (LOOP-2).
+var readOnlyTools = map[string]bool{"view_file": true, "view_file_outline": true, "grep_search": true,
+	"find_by_name": true, "list_dir": true, "tool_search": true}
+
+// toolRun is one call moving through dispatch.
+type toolRun struct {
+	call model.FunctionCall
+	res  ToolResult
+	took time.Duration
+	done bool // answered without running (denied, or blocked by a hook)
+}
+
+// dispatch executes a turn's tool calls and returns their functionResponse parts
+// in the order the calls were emitted, after every call has finished (LOOP-2).
+// Consecutive read-only calls run concurrently; anything that writes or runs a
+// command runs alone, in order, so a read after a write sees the write.
 func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) ([]model.Part, string) {
 	var responses []model.Part
-	for _, c := range calls {
-		l.record(session.EventToolCall, map[string]any{"name": c.Name, "args": c.Args})
-
-		// Permission gate (§12.2) + policy (POL): never execute a call the mode or a
-		// policy rule forbids; a deterministically destructive command needs approval
-		// in every mode (POL-4).
-		switch l.gateCall(c) {
-		case Deny:
-			res := ToolResult{Output: c.Name + " is not allowed in " + string(l.effectiveMode()) + " mode", IsError: true}
-			if l.OnToolResult != nil {
-				l.OnToolResult(c, res, 0)
-			}
-			responses = append(responses, l.responsePart(c, res))
-			continue
-		case NeedsApproval:
-			if l.Approve == nil || !l.Approve(c) {
-				cmd, _ := c.Args["command"].(string)
-				suggest := policy.SuggestRule(policy.Action{Tool: c.Name, Command: cmd, Path: argString(c.Args, "path")})
-				return nil, "approval required for " + c.Name + " " + summarizeArgs(c.Args) +
-					" (permission mode " + string(l.effectiveMode()) + "). To allow it, add a policy rule: " + suggest.Describe()
+	for i := 0; i < len(calls); {
+		j := i + 1
+		if readOnlyTools[calls[i].Name] {
+			for j < len(calls) && readOnlyTools[calls[j].Name] {
+				j++
 			}
 		}
+		group := make([]*toolRun, 0, j-i)
+		for _, c := range calls[i:j] {
+			tr := &toolRun{call: c}
+			if needs := l.prepare(ctx, tr); needs != "" {
+				return nil, needs
+			}
+			group = append(group, tr)
+		}
+		l.execute(ctx, group)
+		for _, tr := range group {
+			responses = append(responses, l.finish(ctx, tr))
+		}
+		i = j
+	}
+	return responses, ""
+}
 
-		// pre_tool hook (EXT-9): a blocking hook skips the call and tells the model why.
-		if l.Hooks != nil && l.Hooks.Any() {
-			argsJSON, _ := json.Marshal(c.Args)
-			d := l.Hooks.Run(ctx, ext.PreTool, ext.HookInput{
-				Event: ext.PreTool, SessionID: l.SessionID, Turn: l.spent.Turns, Tool: c.Name, Args: argsJSON})
-			if d.Blocked {
-				res := ToolResult{Output: "blocked by a pre_tool hook: " + d.Output, IsError: true}
-				if l.OnToolResult != nil {
-					l.OnToolResult(c, res, 0)
-				}
-				responses = append(responses, l.responsePart(c, res))
-				continue
+// prepare records a call and runs it through the permission gate, policy and
+// the pre_tool hook. It returns a needs-approval reason when the call needs an
+// approval no one can give; a denied or blocked call is answered, not run.
+func (l *Loop) prepare(ctx context.Context, tr *toolRun) string {
+	c := tr.call
+	l.record(session.EventToolCall, map[string]any{"name": c.Name, "args": c.Args})
+
+	// Permission gate (§12.2) + policy (POL): never execute a call the mode or a
+	// policy rule forbids; a deterministically destructive command needs approval
+	// in every mode (POL-4).
+	switch l.gateCall(c) {
+	case Deny:
+		tr.res, tr.done = ToolResult{Output: c.Name + " is not allowed in " + string(l.effectiveMode()) + " mode", IsError: true}, true
+		return ""
+	case NeedsApproval:
+		if l.Approve == nil || !l.Approve(c) {
+			cmd, _ := c.Args["command"].(string)
+			suggest := policy.SuggestRule(policy.Action{Tool: c.Name, Command: cmd, Path: argString(c.Args, "path")})
+			return "approval required for " + c.Name + " " + summarizeArgs(c.Args) +
+				" (permission mode " + string(l.effectiveMode()) + "). To allow it, add a policy rule: " + suggest.Describe()
+		}
+	}
+
+	// pre_tool hook (EXT-9): a blocking hook skips the call and tells the model why.
+	if l.Hooks != nil && l.Hooks.Any() {
+		argsJSON, _ := json.Marshal(c.Args)
+		d := l.Hooks.Run(ctx, ext.PreTool, ext.HookInput{
+			Event: ext.PreTool, SessionID: l.SessionID, Turn: l.spent.Turns, Tool: c.Name, Args: argsJSON})
+		if d.Blocked {
+			tr.res, tr.done = ToolResult{Output: "blocked by a pre_tool hook: " + d.Output, IsError: true}, true
+		}
+	}
+	return ""
+}
+
+// execute runs the group's runnable calls: one alone, several (all read-only)
+// at once. Start callbacks fire in call order before any runs.
+func (l *Loop) execute(ctx context.Context, group []*toolRun) {
+	var runnable []*toolRun
+	for _, tr := range group {
+		if !tr.done {
+			runnable = append(runnable, tr)
+			if l.OnToolStart != nil {
+				l.OnToolStart(tr.call)
 			}
 		}
-
-		if l.OnToolStart != nil {
-			l.OnToolStart(c)
-		}
+	}
+	run := func(tr *toolRun) {
 		started := time.Now()
-		var res ToolResult
-		if c.Name == "delegate" {
-			res = l.runDelegate(ctx, c.Args)
-		} else {
-			res = l.Exec.Execute(ctx, c)
-			l.noteGate(c)
+		switch {
+		case tr.call.Name == "delegate":
+			tr.res = l.runDelegate(ctx, tr.call.Args)
+		case l.runTool != nil:
+			tr.res = l.runTool(ctx, tr.call)
+		default:
+			tr.res = l.Exec.Execute(ctx, tr.call)
 		}
-		took := time.Since(started)
+		tr.took = time.Since(started)
+	}
+	if len(runnable) == 1 {
+		run(runnable[0])
+		return
+	}
+	var wg sync.WaitGroup
+	for _, tr := range runnable {
+		wg.Add(1)
+		go func(tr *toolRun) {
+			defer wg.Done()
+			run(tr)
+		}(tr)
+	}
+	wg.Wait()
+}
 
+// finish runs the post_tool hook, updates the completion gate, records the
+// observation, reports it, and returns the call's functionResponse part.
+func (l *Loop) finish(ctx context.Context, tr *toolRun) model.Part {
+	c := tr.call
+	if !tr.done {
+		l.noteGate(c)
 		// post_tool hook (EXT-9): observe the result; a block is surfaced to the model.
 		if l.Hooks != nil && l.Hooks.Any() {
 			d := l.Hooks.Run(ctx, ext.PostTool, ext.HookInput{
 				Event: ext.PostTool, SessionID: l.SessionID, Turn: l.spent.Turns, Tool: c.Name})
 			if d.Blocked {
-				res = ToolResult{Output: "flagged by a post_tool hook: " + d.Output, IsError: true}
+				tr.res = ToolResult{Output: "flagged by a post_tool hook: " + d.Output, IsError: true}
 			}
 		}
-
-		// Tool output is untrusted: wrap it so it cannot forge framing (PROMPT-1).
-		wrapped, werr := untrusted.Wrap("untrusted_context", res.Output)
-		if werr != nil {
-			wrapped = res.Output
-		}
-		l.record(session.EventToolResult, map[string]any{"name": c.Name, "ok": !res.IsError, "bytes": len(res.Output)})
+		l.record(session.EventToolResult, map[string]any{"name": c.Name, "ok": !tr.res.IsError, "bytes": len(tr.res.Output)})
 		if l.OnTool != nil {
-			l.OnTool(c.Name, !res.IsError)
+			l.OnTool(c.Name, !tr.res.IsError)
 		}
-		if l.OnToolResult != nil {
-			l.OnToolResult(c, res, took)
-		}
-		responses = append(responses, model.Part{FunctionResponse: &model.FunctionResponse{
-			Name:     c.Name,
-			Response: map[string]any{"output": wrapped, "is_error": res.IsError},
-		}})
 	}
-	return responses, ""
+	if l.OnToolResult != nil {
+		l.OnToolResult(c, tr.res, tr.took)
+	}
+	return l.responsePart(c, tr.res)
 }
 
 // responsePart builds a functionResponse part for a result, wrapping the output
@@ -512,14 +731,14 @@ func AssembleLoop(root string, transport model.Transport, systemInstruction, mod
 		Home:    home,
 	}
 	cfgDir := config.ConfigDir()
-	global, project := ctx.DiscoverInstructions(home, cfgDir, root)
+	global, project := gctx.DiscoverInstructions(home, cfgDir, root)
 	return &Loop{
 		Transport:    transport,
 		Exec:         exec,
 		System:       systemInstruction,
 		Model:        modelID,
 		Budget:       budget,
-		Instructions: ctx.AssembleInstructions(global, "", project),
+		Instructions: gctx.AssembleInstructions(global, "", project),
 	}, nil
 }
 

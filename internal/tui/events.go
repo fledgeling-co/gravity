@@ -40,6 +40,15 @@ type EvUsage struct {
 	Priced     bool
 }
 
+// EvRetry is a model call being retried after a retryable status (MODEL-8):
+// the turn is waiting Delay before attempt Attempt of Max.
+type EvRetry struct {
+	Attempt, Max int
+	Status       int
+	Delay        time.Duration
+	Message      string
+}
+
 // EvDone ends a turn with its §7.2 outcome and what the TUI needs for the
 // outcome line: the verification command that last passed, and the files and
 // lines the turn changed.
@@ -92,3 +101,4 @@ func (EvUsage) sessionEvent()     {}
 func (EvDone) sessionEvent()      {}
 func (EvErr) sessionEvent()       {}
 func (EvApproval) sessionEvent()  {}
+func (EvRetry) sessionEvent()     {}

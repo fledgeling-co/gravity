@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/lprhodes/gravity/internal/errs"
 	"github.com/lprhodes/gravity/internal/workspace"
@@ -25,6 +26,7 @@ func hashContent(b []byte) string {
 // Tracker records which files were read this session and their hash at read time
 // (EDIT-1, EDIT-2).
 type Tracker struct {
+	mu     sync.Mutex // reads run concurrently (LOOP-2), and each notes what it read
 	hashes map[string]string
 }
 
@@ -32,14 +34,26 @@ type Tracker struct {
 func NewTracker() *Tracker { return &Tracker{hashes: map[string]string{}} }
 
 // Record notes a file's content as the last-read state.
-func (t *Tracker) Record(path string, content []byte) { t.hashes[path] = hashContent(content) }
+func (t *Tracker) Record(path string, content []byte) {
+	h := hashContent(content)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.hashes[path] = h
+}
 
 // WasRead reports whether the file was read this session.
-func (t *Tracker) WasRead(path string) bool { _, ok := t.hashes[path]; return ok }
+func (t *Tracker) WasRead(path string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	_, ok := t.hashes[path]
+	return ok
+}
 
 // Matches reports whether content still equals what was last read.
 func (t *Tracker) Matches(path string, content []byte) bool {
+	t.mu.Lock()
 	h, ok := t.hashes[path]
+	t.mu.Unlock()
 	return ok && h == hashContent(content)
 }
 

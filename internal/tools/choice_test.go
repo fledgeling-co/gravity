@@ -12,12 +12,6 @@ func TestToolChoice(t *testing.T) {
 	if ToolChoice("maybe").Valid() {
 		t.Error("unknown choice valid")
 	}
-	if PreferredChoice(true) != ChoiceValidated {
-		t.Error("validated preferred when supported")
-	}
-	if PreferredChoice(false) != ChoiceAuto {
-		t.Error("auto when validated unsupported")
-	}
 }
 
 // TOOL-7: the bash-only surface.

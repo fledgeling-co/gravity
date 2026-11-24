@@ -24,7 +24,7 @@ func TestBuildAPIKeyTransport(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tr, err := BuildAPIKeyTransport(srv.Client(), srv.URL, "gemini-4", "KEY123", true)
+	tr, err := BuildAPIKeyTransport(srv.Client(), srv.URL, "gemini-4", "KEY123", true, ToolSurface{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestBuildAPIKeyTransportNoWebSearch(t *testing.T) {
 		w.Write([]byte("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}\n\n"))
 	}))
 	defer srv.Close()
-	tr, err := BuildAPIKeyTransport(srv.Client(), srv.URL, "gemini-4", "KEY123", false)
+	tr, err := BuildAPIKeyTransport(srv.Client(), srv.URL, "gemini-4", "KEY123", false, ToolSurface{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestBuildAPIKeyTransportNoWebSearch(t *testing.T) {
 }
 
 func TestBuildAPIKeyTransportNeedsKey(t *testing.T) {
-	if _, err := BuildAPIKeyTransport(nil, "", "m", "", true); err == nil {
+	if _, err := BuildAPIKeyTransport(nil, "", "m", "", true, ToolSurface{}); err == nil {
 		t.Error("missing key should error")
 	}
 }
@@ -170,5 +170,21 @@ func TestSubscriptionWireHeadersMatchAgy(t *testing.T) {
 		if got.Get(banned) != "" {
 			t.Errorf("subscription path must not send %s", banned)
 		}
+	}
+}
+
+// The subscription envelope carries the run's tool declarations, shaped as agy
+// sends them, and no tool config agy never sends (AUTH-2).
+func TestSubscriptionEnvelopeCarriesTools(t *testing.T) {
+	tr := BuildSubscriptionTransport(nil, SubscriptionConfig{UserAgent: "antigravity", Tools: SubscriptionTools(ToolSurface{Choice: "validated"})})
+	body, err := tr.Build(model.Request{Model: "m", Contents: []model.Content{{Role: model.RoleUser, Parts: []model.Part{{Text: "hi"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"functionDeclarations"`) || !strings.Contains(string(body), `"run_command"`) {
+		t.Fatalf("the subscription request declares no tools:\n%s", body)
+	}
+	if strings.Contains(string(body), "toolConfig") || strings.Contains(string(body), "functionCallingConfig") {
+		t.Fatalf("the subscription request carries a tool config agy does not send:\n%s", body)
 	}
 }

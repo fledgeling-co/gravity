@@ -23,15 +23,6 @@ func (c ToolChoice) Valid() bool {
 	return false
 }
 
-// PreferredChoice returns the tool-choice to use (TOOL-6): validated when the
-// model supports it, so arguments match the declared schema, else auto.
-func PreferredChoice(supportsValidated bool) ToolChoice {
-	if supportsValidated {
-		return ChoiceValidated
-	}
-	return ChoiceAuto
-}
-
 // BashOnlyTools is the minimal bash-only action surface (TOOL-7): run_command
 // plus view_file, for models that do better with it.
 var BashOnlyTools = []string{"run_command", "view_file"}

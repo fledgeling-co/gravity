@@ -176,7 +176,17 @@ scenario("16-error", [
     ["type", "deploy it to staging"], ["key", "enter"], ["wait", 1.2], ["shot", "error"],
 ], args=["--no-splash"], model=[[{"error": 503, "body": {"error": {"code": 503, "status": "UNAVAILABLE",
                                                                   "message": "The model is overloaded. Please try again later."}}}]],
+    env={"GRAVITY_MODEL_RETRIES": "0"},  # the error screen itself; retries are scenario 33
     expect={"error": ["✗", "overloaded", "reason"]})
+
+scenario("33-retry", [
+    ["type", "summarise the readme"], ["key", "enter"], ["wait", 0.4], ["shot", "waiting"], ["wait", 2.6], ["shot", "answered"],
+], args=["--no-splash"], model=[
+    [{"error": 503, "body": {"error": {"code": 503, "status": "UNAVAILABLE", "message": "The model is overloaded."}}}],
+    [{"text": "The README explains how to run the service locally."}, usage(900, 40)],
+], env={"GRAVITY_MODEL_RETRIES": "4"},
+    expect={"waiting": ["busy (503)", "retry 1 of 4"], "answered": ["busy (503)", "explains how to run"]},
+    reject={"answered": ["✗"]})
 
 scenario("17-done-summary", [
     ["key", "shift+tab"], ["key", "shift+tab"], ["type", PROMPT], ["key", "enter"], ["wait", 2.5],

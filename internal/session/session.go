@@ -42,6 +42,7 @@ const (
 	EventOutcome      EventType = "outcome"
 	EventMigration    EventType = "migration"
 	EventCompaction   EventType = "compaction"
+	EventModelRetry   EventType = "model_retry" // one retry of a model call (MODEL-8)
 )
 
 // Event is one line of the JSONL log.

@@ -17,21 +17,6 @@ var TurnSteps = []string{
 	"decide whether to continue",
 }
 
-// PartitionCalls splits a turn's tool calls into those that can run concurrently
-// (independent read-only calls) and those that must run in emission order (writes
-// and workspace-touching commands) (LOOP-2). Results are returned to the model
-// all together after the step, in emission order.
-func PartitionCalls(calls []Call, readOnly func(Call) bool) (concurrent, ordered []Call) {
-	for _, c := range calls {
-		if readOnly(c) {
-			concurrent = append(concurrent, c)
-		} else {
-			ordered = append(ordered, c)
-		}
-	}
-	return concurrent, ordered
-}
-
 // EnvSnapshotTimeout caps the turn-0 environment snapshot (LOOP-7).
 const EnvSnapshotTimeout = 15 * time.Second
 
@@ -64,12 +49,6 @@ const (
 	PhaseAct    Phase = "act"
 	PhaseVerify Phase = "verify"
 )
-
-// DefaultPhaseThinking is the starting per-phase thinking level (LOOP-8): higher
-// for planning and verification, lower for execution. Measured in M2.
-func DefaultPhaseThinking() map[Phase]string {
-	return map[Phase]string{PhasePlan: "high", PhaseAct: "medium", PhaseVerify: "high"}
-}
 
 // TimeSignalsDefault is whether elapsed-time signals are appended to tool results
 // (LOOP-9): off by default, unmeasured on Gemini.

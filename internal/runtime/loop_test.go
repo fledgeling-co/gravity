@@ -100,10 +100,11 @@ func TestLoopReadOnlyDone(t *testing.T) {
 	}
 }
 
-// Five identical tool calls trip loop detection (LOOP-5).
+// Five identical tool calls trip loop detection; ignoring the one correction
+// stalls the run (LOOP-5).
 func TestLoopDetectsStall(t *testing.T) {
 	var turns []modeltest.Turn
-	for i := 0; i < 6; i++ {
+	for i := 0; i < 11; i++ {
 		turns = append(turns, modeltest.Call("list_dir", map[string]any{"path": "."}))
 	}
 	l, _ := newLoop(t, turns)

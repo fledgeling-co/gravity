@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -94,6 +93,8 @@ type GatewayTransport struct {
 	Client  *http.Client
 	BaseURL string
 	APIKey  string
+	// Retry bounds retries on a retryable status (MODEL-8); nil uses the default.
+	Retry *RetryPolicy
 }
 
 type gatewayChunk struct {
@@ -115,26 +116,22 @@ func (t *GatewayTransport) Stream(ctx context.Context, r Request) (<-chan Stream
 	if err != nil {
 		return nil, err
 	}
-	req, err := GatewayRequest(t.BaseURL, t.APIKey, body)
+	newReq := func() (*http.Request, error) {
+		req, err := GatewayRequest(t.BaseURL, t.APIKey, body)
+		if err != nil {
+			return nil, err
+		}
+		return req.WithContext(ctx), nil
+	}
+	resp, status, data, err := doWithRetry(ctx, clientOrDefault(t.Client), policyOrDefault(t.Retry), newReq)
 	if err != nil {
 		return nil, err
 	}
-	req = req.WithContext(ctx)
-	client := t.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		defer resp.Body.Close()
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp == nil {
 		if e := errs.ParseAIP(data); e != nil {
 			return nil, e
 		}
-		return nil, fmt.Errorf("gateway returned %d: %q", resp.StatusCode, string(data))
+		return nil, fmt.Errorf("gateway returned %d: %q", status, sanitizeForTerminal(string(data)))
 	}
 	out := make(chan StreamEvent)
 	go func() {

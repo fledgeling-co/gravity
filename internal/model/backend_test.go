@@ -86,12 +86,9 @@ func TestEnvelope(t *testing.T) {
 	}
 }
 
-// MODEL-6: timeouts and background decode threshold.
+// MODEL-6: the model client's timeout is at least 15 minutes.
 func TestModel6(t *testing.T) {
-	if HTTPTimeout < 15*time.Minute {
-		t.Error("HTTP timeout should be at least 15 minutes")
-	}
-	if !NeedsBackgroundDecode(70000) || NeedsBackgroundDecode(1000) {
-		t.Error("background decode threshold wrong")
+	if HTTPTimeout < 15*time.Minute || clientOrDefault(nil).Timeout < 15*time.Minute {
+		t.Error("the model HTTP client should time out no sooner than 15 minutes")
 	}
 }

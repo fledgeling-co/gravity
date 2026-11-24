@@ -54,5 +54,8 @@
  "reject": {},
  "args": [
   "--no-splash"
- ]
+ ],
+ "env": {
+  "GRAVITY_MODEL_RETRIES": "0"
+ }
 }

@@ -136,39 +136,42 @@ type HTTPTransport struct {
 	// credential (e.g. a token refresh that failed) never sends an unauthenticated
 	// request presenting as the client.
 	SetHeaders func(h http.Header) error
+	// Retry bounds the retries of a call that fails with a retryable status
+	// (MODEL-8); nil uses DefaultRetryPolicy.
+	Retry *RetryPolicy
 }
 
-// Stream sends r and returns the decoded event channel (MODEL-1, LOOP-2).
+// Stream sends r and returns the decoded event channel (MODEL-1, LOOP-2). A
+// retryable status is retried with backoff before any of the reply streams
+// (MODEL-8); an error mid-stream is not, because part of the reply has already
+// been delivered.
 func (t *HTTPTransport) Stream(ctx context.Context, r Request) (<-chan StreamEvent, error) {
 	body, err := t.Build(r)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.URL, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if t.SetHeaders != nil {
-		if err := t.SetHeaders(req.Header); err != nil {
+	newReq := func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.URL, bytes.NewReader(body))
+		if err != nil {
 			return nil, err
 		}
+		req.Header.Set("Content-Type", "application/json")
+		if t.SetHeaders != nil {
+			if err := t.SetHeaders(req.Header); err != nil {
+				return nil, err
+			}
+		}
+		return req, nil
 	}
-	client := t.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
-	resp, err := client.Do(req)
+	resp, status, data, err := doWithRetry(ctx, clientOrDefault(t.Client), policyOrDefault(t.Retry), newReq)
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		defer resp.Body.Close()
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp == nil {
 		if e := errs.ParseAIP(data); e != nil {
 			return nil, e
 		}
-		return nil, fmt.Errorf("model backend returned %d: %q", resp.StatusCode, sanitizeForTerminal(string(data)))
+		return nil, fmt.Errorf("model backend returned %d: %q", status, sanitizeForTerminal(string(data)))
 	}
 	out := make(chan StreamEvent)
 	go func() {
@@ -181,6 +184,25 @@ func (t *HTTPTransport) Stream(ctx context.Context, r Request) (<-chan StreamEve
 		}
 	}()
 	return out, nil
+}
+
+// modelHTTPClient is the client a transport uses when none is injected: no
+// overall deadline below HTTPTimeout, because thinking and output share one
+// streamed response and a long one is not a hung one (MODEL-6).
+var modelHTTPClient = &http.Client{Timeout: HTTPTimeout}
+
+func clientOrDefault(c *http.Client) *http.Client {
+	if c == nil {
+		return modelHTTPClient
+	}
+	return c
+}
+
+func policyOrDefault(p *RetryPolicy) RetryPolicy {
+	if p == nil {
+		return DefaultRetryPolicy
+	}
+	return *p
 }
 
 // sanitizeForTerminal strips control characters (C0/C1, including ESC) from

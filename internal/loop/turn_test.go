@@ -6,15 +6,9 @@ import (
 	"time"
 )
 
-func TestTurnStepsAndPartition(t *testing.T) {
+func TestTurnSteps(t *testing.T) {
 	if len(TurnSteps) != 5 || TurnSteps[0] != "assemble context" {
 		t.Errorf("turn steps = %v", TurnSteps)
-	}
-	calls := []Call{{"grep", "x"}, {"edit", "f"}, {"read", "y"}}
-	ro := func(c Call) bool { return c.Tool == "grep" || c.Tool == "read" }
-	conc, ord := PartitionCalls(calls, ro)
-	if len(conc) != 2 || len(ord) != 1 || ord[0].Tool != "edit" {
-		t.Errorf("partition: concurrent %v ordered %v", conc, ord)
 	}
 }
 
@@ -27,13 +21,6 @@ func TestEnvSnapshot(t *testing.T) {
 	}
 	if EnvSnapshotTimeout != 15*time.Second {
 		t.Error("env snapshot timeout should be 15s")
-	}
-}
-
-func TestPhaseThinking(t *testing.T) {
-	pt := DefaultPhaseThinking()
-	if pt[PhasePlan] != "high" || pt[PhaseAct] != "medium" || pt[PhaseVerify] != "high" {
-		t.Errorf("phase thinking = %v", pt)
 	}
 }
 

@@ -211,7 +211,7 @@ func tuiOptions() []tui.Option {
 	var newTransport func(id string, allowExternal bool) (model.Transport, error)
 	var failover func(error) (model.Transport, string)
 	if choice.Mode == account.Subscription {
-		res := buildSubscriptionTransport(modelID)
+		res := buildSubscriptionTransport(modelID, runSurface(mcpEnv, modelID))
 		if res.TOSViolation && hasActive && store.MarkTOSDisabled(active.ID) {
 			_ = store.Save(accountsPath())
 		}
@@ -228,7 +228,7 @@ func tuiOptions() []tui.Option {
 			if t, ok := subs[id]; ok {
 				return t, nil
 			}
-			r := buildSubscriptionTransport(id)
+			r := buildSubscriptionTransport(id, runSurface(mcpEnv, id))
 			if r.Blocked != "" {
 				return nil, fmt.Errorf("%s", r.Blocked)
 			}
@@ -259,11 +259,12 @@ func tuiOptions() []tui.Option {
 // apiKeyTransport builds the api-key transport for the TUI, with the MCP tool
 // declarations and (when enabled) the delegate tool, pointed at apiHost().
 func apiKeyTransport(mcpEnv *runtime.Environment, modelID, apiKey string, webSearch bool) (model.Transport, error) {
-	extra := allModelDecls(mcpEnv)
-	if delegationEnabled() {
-		extra = append(extra, delegateDeclaration())
+	t, err := runtime.BuildAPIKeyTransport(nil, apiHost(), modelID, apiKey, webSearch, runSurface(mcpEnv, modelID))
+	if err != nil {
+		return nil, err
 	}
-	return runtime.BuildAPIKeyTransport(nil, apiHost(), modelID, apiKey, webSearch, extra...)
+	t.Retry = retryPolicy() // MODEL-8
+	return t, nil
 }
 
 // storeAPIKey writes a Gemini api key to the OS keychain under Gravity's own

@@ -86,6 +86,12 @@ var registry = map[string]Spec{
 	"loop.time_signals":        {Default: "false", Doc: "append elapsed time to tool results when a wall-clock budget is set (LOOP-9)", Enum: []string{"true", "false"}},
 	"tools.surface":            {Default: "full", Doc: "the tools declared to the model: full, or bash-only (run_command and view_file) (TOOL-7)", Enum: []string{"full", "bash-only"}},
 	"tools.choice":             {Default: "auto", Doc: "function-calling mode: auto, or validated so arguments match the schema (TOOL-6)", Enum: []string{"auto", "validated"}},
+	"model.retries":            {Default: "4", Doc: "retries of a model call after a 429, 500, 503 or 504, with exponential backoff; 0 disables them (MODEL-8)"},
+	"plan.offer":               {Default: "true", Doc: "offer the update_plan tool by default (PLAN-2)", Enum: []string{"true", "false"}},
+	"plan.offer_models":        {Default: "", Doc: "per-model update_plan offering, e.g. gemini-4-neon=false,gemini-4-argon=true (PLAN-2)"},
+	"thinking.plan":            {Default: "", Doc: "thinking level while planning (the run's first call, or plan mode); empty uses the session level (LOOP-8)", Enum: []string{"", "low", "medium", "high", "xhigh"}},
+	"thinking.act":             {Default: "", Doc: "thinking level while acting; empty uses the session level (LOOP-8)", Enum: []string{"", "low", "medium", "high", "xhigh"}},
+	"thinking.verify":          {Default: "", Doc: "thinking level after an edit, while the change is unverified; empty uses the session level (LOOP-8)", Enum: []string{"", "low", "medium", "high", "xhigh"}},
 }
 
 // Register adds a key to the schema. It panics on a duplicate, a programmer

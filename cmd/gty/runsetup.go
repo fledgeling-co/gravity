@@ -9,7 +9,6 @@ import (
 	"github.com/lprhodes/gravity/internal/account"
 	"github.com/lprhodes/gravity/internal/config"
 	"github.com/lprhodes/gravity/internal/errs"
-	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/policy"
@@ -40,6 +39,7 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 
 	mcpEnv := buildEnvironment(cwd)
 	webSearch := webSearchEnabled() && mode.AllowsExternalTools()
+	surface := runSurface(mcpEnv, modelID) // TOOL-6/7, PLAN-2
 
 	var transport model.Transport
 	if backend == "gateway" {
@@ -52,9 +52,9 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 			mcpEnv.Close()
 			return nil, nil, outcome.ExitError
 		}
-		transport = &model.GatewayTransport{BaseURL: url, APIKey: key}
+		transport = &model.GatewayTransport{BaseURL: url, APIKey: key, Retry: retryPolicy()}
 	} else if choice.Mode == account.Subscription {
-		res := buildSubscriptionTransport(modelID)
+		res := buildSubscriptionTransport(modelID, surface)
 		if res.TOSViolation && hasActive && store.MarkTOSDisabled(active.ID) {
 			_ = store.Save(accountsPath())
 		}
@@ -71,26 +71,24 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 			mcpEnv.Close()
 			return nil, nil, outcome.ExitError
 		}
-		extra := allModelDecls(mcpEnv)
-		if delegationEnabled() {
-			extra = append(extra, delegateDeclaration())
-		}
-		t, err := runtime.BuildAPIKeyTransport(nil, apiHost(), modelID, apiKey, webSearch, extra...)
+		t, err := runtime.BuildAPIKeyTransport(nil, apiHost(), modelID, apiKey, webSearch, surface)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "gty:", err)
 			mcpEnv.Close()
 			return nil, nil, outcome.ExitError
 		}
+		t.Retry = retryPolicy() // MODEL-8
 		transport = t
 	}
 
-	l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(true), modelID, loop.Budget{MaxTurns: 50})
+	l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(true), modelID, runBudget()) // LOOP-4
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		mcpEnv.Close()
 		return nil, nil, outcome.ExitError
 	}
 	l.Mode = mode
+	configureRun(l, surface, modelID, true)
 	l.Logger = diagLog                 // diagnostic log (LOG-1)
 	l.Exec.Redactor = redactorFor(cwd) // WS-6/SEC-2: one redaction path for every tool output
 	l.Exec.Rescan = secretRescan(cwd)

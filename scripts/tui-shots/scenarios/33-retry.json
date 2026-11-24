@@ -1,0 +1,87 @@
+{
+ "name": "33-retry",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [
+  [
+   {
+    "error": 503,
+    "body": {
+     "error": {
+      "code": 503,
+      "status": "UNAVAILABLE",
+      "message": "The model is overloaded."
+     }
+    }
+   }
+  ],
+  [
+   {
+    "text": "The README explains how to run the service locally."
+   },
+   {
+    "usage": {
+     "in": 900,
+     "out": 40
+    }
+   }
+  ]
+ ],
+ "steps": [
+  [
+   "type",
+   "summarise the readme"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait",
+   0.4
+  ],
+  [
+   "shot",
+   "waiting"
+  ],
+  [
+   "wait",
+   2.6
+  ],
+  [
+   "shot",
+   "answered"
+  ]
+ ],
+ "expect": {
+  "waiting": [
+   "busy (503)",
+   "retry 1 of 4"
+  ],
+  "answered": [
+   "busy (503)",
+   "explains how to run"
+  ]
+ },
+ "reject": {
+  "answered": [
+   "\u2717"
+  ]
+ },
+ "args": [
+  "--no-splash"
+ ],
+ "env": {
+  "GRAVITY_MODEL_RETRIES": "4"
+ }
+}

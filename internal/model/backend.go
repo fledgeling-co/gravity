@@ -203,16 +203,7 @@ const (
 	// HTTPTimeout is the minimum model-call HTTP timeout: thinking + output share
 	// the cap, and agentic coding runs long.
 	HTTPTimeout = 15 * time.Minute
-	// BackgroundDecodeThreshold is the output-token count above which Gravity uses
-	// background long decode and concatenates continuation hops.
-	BackgroundDecodeThreshold = 65536
 )
-
-// NeedsBackgroundDecode reports whether an expected output size requires the
-// background long-decode path (MODEL-6).
-func NeedsBackgroundDecode(expectedOutputTokens int) bool {
-	return expectedOutputTokens > BackgroundDecodeThreshold
-}
 
 // GeminiAPIHost is the public Gemini API host (api-key and the default for the
 // Go SDK path).

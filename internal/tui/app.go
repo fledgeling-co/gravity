@@ -587,6 +587,18 @@ func (m Model) handleEvent(ev SessionEvent) (Model, tea.Cmd) {
 			m.priced = true
 		}
 		return m, waitForEvent(m.evCh)
+	case EvRetry:
+		// Say why the turn paused, in the transcript, so a slow turn is explained
+		// rather than looking hung (MODEL-8).
+		m.finishText()
+		what := "the model is busy"
+		if e.Status == 429 {
+			what = "rate limited"
+		}
+		note := fmt.Sprintf("%s (%d) — retry %d of %d in %s", what, e.Status, e.Attempt, e.Max, e.Delay.Round(100*time.Millisecond))
+		m.note(note)
+		m.step = "waiting to retry"
+		return m, waitForEvent(m.evCh)
 	case EvApproval:
 		if m.autoApprove && !e.Destructive {
 			e.Reply <- ApproveOnce

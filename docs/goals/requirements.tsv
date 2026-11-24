@@ -47,7 +47,7 @@ CTX-4	done	internal/ctx ShouldCompact + DefaultViewBudgetTokens wired into the l
 CTX-5	done	internal/ctx CompactionSplit + KeepRecentFraction wired via runtime snapshotContent: keeps the first turn and recent 30% verbatim, replaces the middle with a structured <compacted_context> snapshot (goal/files/actions); TestCompactIfNeeded
 CTX-6	done	internal/model/usage.go CachedFraction + EventUsage recorded each turn; prefix stability via prompt.Hash (CTX-1); TestModelSupport (CachedFraction) in modelsupport_test.go
 CTX-7	done	internal/ctx/discover.go reads GEMINI.md/AGENTS.md/CLAUDE.md at global (config/~/.gemini/home) + project (repo-root→cwd, deeper wins) scope; AssembleLoop feeds them into the first user turn (CTX-1); TestDiscoverProjectInstructions/GlobalInstructions, TestLoopInstructionsInFirstTurn
-CTX-8	done	internal/ctx AppendSystemNote wraps per-turn notes in <system_note> appended after tool results, never spliced; TestAppendSystemNote
+CTX-8	done	WIRED: loop corrections and time signals are system notes appended after the turn's tool results; continuations are their own note turn; nothing is removed (TestE2E_IdenticalCallsStall, TestLOOP9_TimeSignalAfterToolResults)
 CTX-9	done	internal/ctx WrapPasted: pasted text in <pasted_content id> with random id; TestWrapPasted
 EDIT-1	done	internal/edit Engine.Apply refuses a file not read this session (EDIT_READ_BEFORE_WRITE); TestReadBeforeWrite
 EDIT-10	done	internal/edit History.Record/NoteWrite snapshots each applied edit for /rewind; TestRewindKeepsUntouched
@@ -104,14 +104,14 @@ LOG-3	done	internal/diag Doctor.Run + Summary + StandardChecks: pass/fail line +
 LOG-4	done	internal/diag BundleContents states what gty doctor --bundle collects incl. redacted config; TestBundleContents
 LOOP-1	done	internal/agents CanWrite (only worker, in its own worktree) + session single-writer lock (SESS-5) + edit engine own all workspace writes; TestCanWrite, TestSingleWriterLock
 LOOP-10	done	internal/verify Checklist (completion check behind a flag, off by default); TestChecklist
-LOOP-2	done	internal/runtime/loop.go drives the turn (assemble→stream→dispatch in emission order→record→decide); internal/loop pure logic consulted; TestLoopEndToEnd runs a real read→edit→verify→report cycle against a fake model
-LOOP-3	done	internal/loop DeterministicNextSpeaker + MaxAutoContinuations WIRED into the loop: a no-tool-call reply yields to the user on a question, else nudges to continue up to the budget while unverified; TestLoopAutoContinuation, TestLoopYieldsOnQuestion
-LOOP-4	done	internal/runtime/loop.go enforces loop.Budget each turn, ends budget_exhausted with the budget name; TestLoopBudget
-LOOP-5	done	internal/loop IdenticalCalls (5 identical tool calls) AND RepeatedChunk (same output chunk x3) both WIRED into the loop's detection; TestLoopEndToEnd + loop-detect unit tests
+LOOP-2	done	WIRED: consecutive read-only calls run concurrently, writes and commands alone in order, results return together in call order (TestLOOP2_ReadsRunTogetherWritesInOrder, armed by serialising the group); TestLoopEndToEnd
+LOOP-3	done	WIRED: a question yields to the user; open plan items with no blocker named earn a continuation listing them, an unverified edit a nudge; at most 2, then stalled when items stay open (TestLOOP3_OpenPlanItemsEarnAContinuation, TestLoopAutoContinuation). The fast-model stage stays off by default, as specified, until M0 measures early stops
+LOOP-4	done	WIRED: turns, tokens, dollars (registry price) and wall-clock (a deadline that cuts a streaming call) from budget.* config on headless, TUI and subagent runs; an unpriced model with a dollar budget refuses to run (TestLOOP4_DollarBudget, TestLOOP4_TokenAndWallBudgets, TestRunConfigFromSettings)
+LOOP-5	done	WIRED: five identical calls or a 50-char chunk x10 draw one correction after the tool results; a second detection ends stalled (TestE2E_IdenticalCallsStall, TestLoopDetectsStall)
 LOOP-6	done	internal/runtime/loop.go completion gate: an edit needs a later verification command or the run ends done_unverified; TestLoopUnverified vs TestLoopEndToEnd
 LOOP-7	done	internal/loop EnvSnapshotCommand WIRED: cmd envSnapshot runs it at turn 0 and the loop places the capped output in the first turn's <environment> block
-LOOP-8	done	internal/loop DefaultPhaseThinking: plan/verify high, act medium; TestPhaseThinking
-LOOP-9	done	internal/loop TimeSignal elapsed/budget, off by default; TestTimeSignal
+LOOP-8	done	WIRED: thinking.plan/act/verify pick the request level by phase (first call or plan mode, unverified edit, otherwise); empty uses the session level (TestLOOP8_ThinkingByPhase)
+LOOP-9	done	WIRED: loop.time_signals appends elapsed/total after tool results when a wall budget is set; off by default (TestLOOP9_TimeSignalAfterToolResults)
 MODEL-1	done	internal/model/transport.go HTTPTransport POSTs the envelope + DecodeSSE decodes the streamed Content/Parts; exercised end-to-end by internal/runtime loop against a fake SSE server + scripted model; TestHTTPTransportStream, TestLoopEndToEnd
 MODEL-10	done	internal/model GatewayTransport WIRED as a selectable backend: gty --backend=gateway builds it from AI_GATEWAY_URL + AI_GATEWAY_API_KEY, POSTs the chat-completions body and decodes the OpenAI SSE stream into StreamEvents; TestGatewayTransportStream, TestBuildGatewayBody
 MODEL-11	done	internal/model Registry: model ids as data (Gemini 4 family), Default + Register override; TestRegistry
@@ -121,9 +121,9 @@ MODEL-2	done	internal/model Request.Contents is full history resent each turn; E
 MODEL-3	done	internal/model ValidateSignatures (first call carries signature) + ValidateNoInterleave (all calls then all results); TestValidateSignatures, TestValidateNoInterleave
 MODEL-4	done	internal/model Request.Validate (no trailing model turn; GenerationConfig has no temperature/top_p/top_k fields); TestRequestValidate
 MODEL-5	done	internal/model ThinkingLevel low/medium/high + subscription-only xhigh→'100'; TestThinkingLevel
-MODEL-6	done	internal/model HTTPTimeout≥15min + NeedsBackgroundDecode(>65536) for long decode; DefaultMaxOutputTokens 32768; TestModel6
+MODEL-6	done	WIRED: a reply ending MAX_TOKENS is continued up to 3 hops and the pieces joined (TestMODEL6_ContinuesAReplyCutOffAtTheLimit); maxOutputTokens 32768 default; the default model HTTP client times out at HTTPTimeout (15 min). Background long decode is not used: generateContent offers no such mode, so continuation hops carry long output
 MODEL-7	done	internal/model Usage+Price+Cost+CachedFraction; models registry ships §8.2 prices as data, overridable; TestCost
-MODEL-8	done	internal/model Retryable (429/500/503/504) + Backoff (exponential, full jitter, capped); TestRetryable, TestBackoff
+MODEL-8	done	WIRED: HTTPTransport and GatewayTransport retry 429/500/503/504 with full-jitter backoff, capped by model.retries (default 4), honouring Retry-After/RetryInfo under the cap; each retry is a model_retry session event, a diag-log line and a TUI note; no model failover (TestE2E_TransientOverloadIsRetried, TestE2E_BackendErrorEndsRun, TestRetryHonoursServerDelayAndCancellation; TUI scenario 33-retry)
 MODEL-9	done	internal/model BackendACP + internal/acp message layer to drive agy as the engine (same-model baseline); live agy drive exercised when agy is installed
 PERF-1	done	internal/perf Budgets[1] target + WithinBudget enforcement (§19); TestBudgetsAndGates
 PERF-2	done	internal/perf Budgets[2] target + WithinBudget enforcement (§19); TestBudgetsAndGates
@@ -135,7 +135,7 @@ PERF-7	done	internal/perf BinaryMaxMiB=60 + scripts/perf-check.sh MEASURED 4 MiB
 PERF-8	done	internal/perf ApplyMemLimit(256MiB GOMEMLIMIT) wired into cmd/gty/main at startup; TestApplyMemLimit
 PERF-9	done	internal/perf WithinBudget 10% tolerance + CIGates (PERF-1/3/7) + scripts/perf-check.sh; TestWithinBudget
 PLAN-1	done	internal/plan Plan: id/text/status(pending/in_progress/done/blocked), Add/SetStatus/Get/Count/OpenItems; TestPlanLifecycle, TestPlanCompletion
-PLAN-2	done	internal/plan Offering: update_plan offered per-model with a default; TestOffering
+PLAN-2	done	WIRED: plan.offer and plan.offer_models decide per model whether update_plan is declared (TestTOOL6AndPLAN2_ChoiceAndPlanOffering, TestRunConfigFromSettings)
 PLAN-3	done	internal/plan Artifacts task.md/implementation_plan.md/walkthrough.md on request; TestArtifactsAndStages
 PLAN-4	done	internal/plan PlanModeStages (explore→propose→approve→implement) + policy.ModePlan; TestArtifactsAndStages
 POL-1	done	internal/policy Evaluate (deny-wins) + Merge + the new JSON loader (LoadFile for .gravity/policy.json and ~/.config/gravity/policy.json) WIRED into the loop's gate via l.Policy/gateCall; JSON not YAML to keep zero extra deps; TestGatePolicyRules, TestPolicyDenyWins
@@ -149,7 +149,7 @@ PROMPT-2	done	internal/prompt EstimateTokens(Assemble) under SystemBudgetTokens=
 PROMPT-3	done	internal/prompt Assemble byte-identical across turns; per-session facts excluded; TestStableAndMode
 PROMPT-4	done	internal/prompt Lint forbids reasoning-in-reply ('think step by step'); TestLintCleanPrompt, TestLintCatches
 PROMPT-5	done	internal/prompt Lint forbids Google-authorship claims; TestLintCleanPrompt, TestLintCatches
-PROMPT-6	done	internal/prompt Hash sha256 recorded per run; versioned section bodies; TestStableAndMode
+PROMPT-6	done	WIRED: prompt.Hash of the run's prompt variant is set on every run path and recorded on each run's user_turn event and the diag log (TestPROMPT6_HashRecordedPerRun); eval records it per run (EVAL-1)
 PROMPT-7	done	internal/tools update_topic registered (always-gated progress-update tool); §6 section 3 names its cadence
 SBX-1	done	internal/sandbox/exec.go WrapCommand: Seatbelt profile via sandbox-exec (macOS) / bwrap argv (Linux) by default, partial→in-process Landlock, none/host pass-through, network off = deny/unshare-net; TestWrapCommand/BwrapNetworkToggle/SeatbeltProfileNetwork
 SBX-2	done	internal/sandbox WriteDenied: .git/hooks, .git/config, .gravity/, policy.yaml always denied for write; TestWriteDenied
@@ -180,8 +180,8 @@ TOOL-2	done	internal/tools Registry.Declarations fixed registration order, sent 
 TOOL-3	done	internal/tools WebSearchToolBlocks + runtime/transport_build.go sends google_search+url_context in the api-key request tools array (gated by tools.web_search default-on AND permission mode, plan excluded); TestBuildAPIKeyTransport/NoWebSearch, TestAllowsExternalTools; live combine-with-functions still unverified (only agy account is ToS-banned)
 TOOL-4	done	internal/tools CapOutput 32KB cap → head+tail+size+artifact note; TestCapOutput
 TOOL-5	done	internal/errs actionable errors: what happened + Fix() (e.g. EDIT_TARGET_NOT_UNIQUE carries count + 'add surrounding lines or set AllowMultiple'); TestRender, TestAIPEnvelope
-TOOL-6	done	internal/tools ToolChoice (auto/any/none/validated) + PreferredChoice=validated when supported; TestToolChoice
-TOOL-7	done	internal/tools BashOnlySurface (run_command+view_file) configuration; TestBashOnlySurface
+TOOL-6	done	WIRED: tools.choice validated sends toolConfig.functionCallingConfig.mode VALIDATED on the api-key path; the subscription path sends none, as agy does (TestTOOL6AndPLAN2_ChoiceAndPlanOffering, TestSubscriptionEnvelopeCarriesTools)
+TOOL-7	done	WIRED: tools.surface bash-only declares only run_command and view_file and the executor refuses the rest, subagents included (TestTOOL7_BashOnlySurface, TestRunConfigFromSettings)
 TUI-1	done	internal/theme/material.go Material role model: baseline light/dark tones per role, exact CIELAB L*→sRGB tonal mapping for neutral roles, brand-seeded primary/error; TestBaselineTones/ToneMonotone/RoleContrastBothModes
 TUI-10	done	internal/tui RenderApproval: inline command + reviewer fields + rule + three yes scopes; TestRenderApproval
 TUI-11	done	internal/tui DefaultKeys (esc interrupt, esc-esc clear, ? help) + KeyFor + EscClearTimeout; keybindings.yaml overridable; TestKeys

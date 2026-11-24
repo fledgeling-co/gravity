@@ -69,7 +69,7 @@ type subscriptionResult struct {
 // account (AUTH-1..10). It makes one network call — the loadCodeAssist bootstrap
 // — and returns a terminal reason (not a transport) on a token or bootstrap
 // failure, so a run never proceeds unauthenticated or against a dead project.
-func buildSubscriptionTransport(modelID string) subscriptionResult {
+func buildSubscriptionTransport(modelID string, surface runtime.ToolSurface) subscriptionResult {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	kr, err := keyring.OS()
@@ -115,7 +115,9 @@ func buildSubscriptionTransport(modelID string) subscriptionResult {
 		TrajectoryID: newUUID(),
 		Project:      binding.Project,
 		ModelEnum:    modelEnum,
+		Tools:        runtime.SubscriptionTools(surface), // without it the model has no tools to call
 	})
+	tr.Retry = retryPolicy() // MODEL-8
 	return subscriptionResult{Transport: tr}
 }
 

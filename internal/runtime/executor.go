@@ -115,10 +115,14 @@ func (e *Executor) capResult(tool string, res ToolResult) ToolResult {
 		dir = filepath.Join(os.TempDir(), "gravity-artifacts")
 	}
 	if err := os.MkdirAll(dir, 0o700); err == nil {
-		path := filepath.Join(dir, fmt.Sprintf("%s-%d.txt", tool, time.Now().UnixNano()))
-		if os.WriteFile(path, []byte(res.Output), 0o600) == nil {
-			res.Output = c.Shown + fmt.Sprintf("\n(full output, %d bytes: %s)", c.TotalBytes, path)
-			return res
+		// a unique file per call: concurrent reads (LOOP-2) may overflow together
+		if f, err := os.CreateTemp(dir, tool+"-*.txt"); err == nil {
+			_, werr := f.WriteString(res.Output)
+			cerr := f.Close()
+			if werr == nil && cerr == nil {
+				res.Output = c.Shown + fmt.Sprintf("\n(full output, %d bytes: %s)", c.TotalBytes, f.Name())
+				return res
+			}
 		}
 	}
 	res.Output = c.Shown

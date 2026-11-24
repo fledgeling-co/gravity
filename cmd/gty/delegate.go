@@ -9,7 +9,6 @@ import (
 
 	"github.com/lprhodes/gravity/internal/agents"
 	"github.com/lprhodes/gravity/internal/ext"
-	gloop "github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/prompt"
 	"github.com/lprhodes/gravity/internal/runtime"
@@ -56,7 +55,12 @@ func makeDelegate(transport model.Transport, cwd, modelID string, parentMode run
 					runDir = w.Path
 					defer func() { _ = w.Remove(context.Background()); os.RemoveAll(dir) }()
 				}
-				sub, err := runtime.AssembleLoop(runDir, transport, prompt.Assemble(true), modelID, gloop.Budget{MaxTurns: 30})
+				// A subagent runs under the run's budgets, with at most 30 turns (LOOP-4).
+				budget := runBudget()
+				if budget.MaxTurns == 0 || budget.MaxTurns > 30 {
+					budget.MaxTurns = 30
+				}
+				sub, err := runtime.AssembleLoop(runDir, transport, prompt.Assemble(true), modelID, budget)
 				if err != nil {
 					return agents.Result{}, err
 				}
@@ -64,7 +68,18 @@ func makeDelegate(transport model.Transport, cwd, modelID string, parentMode run
 				for _, n := range toolNames {
 					allow[n] = true
 				}
+				// The run's tool surface narrows the kind's tools further (TOOL-7): the
+				// subagent shares the parent's transport, so it is offered the same set.
+				if narrow := runSurface(nil, modelID).AllowedTools(); narrow != nil {
+					for n := range allow {
+						if !narrow[n] {
+							delete(allow, n)
+						}
+					}
+				}
 				sub.Exec.AllowedTools = allow
+				sub.Price = modelPrice(modelID)
+				sub.PromptHash = prompt.Hash(true)
 				sub.Exec.Redactor = redactorFor(cwd) // subagents share the one redaction path
 				sub.Exec.Rescan = secretRescan(cwd)
 				sub.Policy = loadPolicy(cwd) // and the same policy (POL-1)

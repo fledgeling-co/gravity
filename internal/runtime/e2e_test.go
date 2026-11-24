@@ -31,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lprhodes/gravity/internal/diag"
 	"github.com/lprhodes/gravity/internal/ext"
@@ -39,6 +40,7 @@ import (
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/policy"
 	"github.com/lprhodes/gravity/internal/sandbox"
+	"github.com/lprhodes/gravity/internal/session"
 )
 
 // --- the scriptable fake Gemini endpoint ------------------------------------
@@ -53,6 +55,8 @@ type fakeReply struct {
 	body   string               // the error body for a non-200 status (AIP JSON)
 	inTok  int                  // promptTokenCount for usageMetadata
 	outTok int                  // candidatesTokenCount for usageMetadata
+	finish string               // finishReason; "" is STOP
+	delay  time.Duration        // wait before answering
 }
 
 // wire shapes the fake emits (the public genContentResponse SSE shape).
@@ -107,6 +111,13 @@ func (f *fakeModel) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Unlock()
 
+	if reply.delay > 0 {
+		select {
+		case <-time.After(reply.delay):
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if reply.status != 0 {
 		w.WriteHeader(reply.status)
 		_, _ = io.WriteString(w, reply.body)
@@ -135,6 +146,9 @@ func (f *fakeModel) serve(w http.ResponseWriter, r *http.Request) {
 		resp.Candidates[0].Content.Parts = append(resp.Candidates[0].Content.Parts, part)
 	}
 	resp.Candidates[0].FinishReason = "STOP"
+	if reply.finish != "" {
+		resp.Candidates[0].FinishReason = reply.finish
+	}
 	if reply.inTok != 0 || reply.outTok != 0 {
 		resp.UsageMetadata = &struct {
 			PromptTokenCount     int `json:"promptTokenCount"`
@@ -175,10 +189,11 @@ func apiLoop(t *testing.T, replies ...fakeReply) (*Loop, string, *fakeModel) {
 	_ = exec.Command("git", "-C", ws, "init", "-q").Run()
 	f := startFake(false, replies...)
 	t.Cleanup(f.srv.Close)
-	tr, err := BuildAPIKeyTransport(nil, f.srv.URL, "gemini-test", "test-key", false)
+	tr, err := BuildAPIKeyTransport(nil, f.srv.URL, "gemini-test", "test-key", false, ToolSurface{})
 	if err != nil {
 		t.Fatalf("BuildAPIKeyTransport: %v", err)
 	}
+	tr.Retry = &fastRetry // the real policy, with millisecond waits
 	l, err := AssembleLoop(ws, tr, "SYSTEM PROMPT", "gemini-test", loop.Budget{MaxTurns: 20})
 	if err != nil {
 		t.Fatalf("AssembleLoop: %v", err)
@@ -349,12 +364,30 @@ func TestE2E_SyntaxBreakingEditIsReverted(t *testing.T) {
 	}
 }
 
+// Five identical calls draw one correction, appended after that turn's tool
+// results; five more after it end the run as stalled (LOOP-5, CTX-8).
 func TestE2E_IdenticalCallsStall(t *testing.T) {
 	same := fakeReply{calls: []model.FunctionCall{fc("list_dir", map[string]any{"path": "."})}}
-	l, _, _ := apiLoop(t, same, same, same, same, same, same)
+	var replies []fakeReply
+	for i := 0; i < 11; i++ {
+		replies = append(replies, same)
+	}
+	l, _, f := apiLoop(t, replies...)
 	res := runLoop(t, l, "loop forever")
 	if res.Outcome != outcome.Stalled {
-		t.Fatalf("outcome = %q, want stalled (five identical tool calls)", res.Outcome)
+		t.Fatalf("outcome = %q, want stalled after a correction was ignored", res.Outcome)
+	}
+	reqs := f.requests()
+	if len(reqs) != 10 {
+		t.Fatalf("model saw %d requests, want 10 (five calls, a correction, five more)", len(reqs))
+	}
+	corrected := string(reqs[5])
+	i := strings.LastIndex(corrected, `"functionResponse"`)
+	if i < 0 || !strings.Contains(corrected[i:], "You are in a loop") || !strings.Contains(corrected[i:], "system_note") {
+		t.Fatalf("the sixth request should carry the loop correction after the tool results:\n%s", corrected)
+	}
+	if strings.Contains(string(reqs[4]), "You are in a loop") {
+		t.Fatal("the correction arrived before the fifth identical call")
 	}
 }
 
@@ -629,24 +662,75 @@ func TestE2E_HeadlessStreamJSON(t *testing.T) {
 
 // --- transport error handling and failover ----------------------------------
 
+var fastRetry = model.RetryPolicy{MaxRetries: 4, Base: time.Millisecond, Max: 2 * time.Millisecond}
+
+// overloaded is a 503 reply, n times over.
+func overloaded(n int) []fakeReply {
+	var r []fakeReply
+	for i := 0; i < n; i++ {
+		r = append(r, fakeReply{status: http.StatusServiceUnavailable, body: `{"error":{"code":503,"status":"UNAVAILABLE","message":"the model is overloaded"}}`})
+	}
+	return r
+}
+
+// A transient 503 is retried and the turn completes; each retry is reported
+// and recorded as its own event (MODEL-8).
+func TestE2E_TransientOverloadIsRetried(t *testing.T) {
+	l, ws, f := apiLoop(t, append(overloaded(2), fakeReply{text: "answered after the overload"})...)
+	sess := newTestSession(t, ws)
+	l.Session = sess
+	var seen []model.RetryEvent
+	l.OnRetry = func(ev model.RetryEvent) { seen = append(seen, ev) }
+	res := runLoop(t, l, "ask")
+	if res.Outcome != outcome.Done || !strings.Contains(res.Text, "answered after") {
+		t.Fatalf("outcome = %q text = %q, want the turn to finish after two retries", res.Outcome, res.Text)
+	}
+	if len(seen) != 2 || seen[0].Status != 503 || seen[0].Attempt != 1 || seen[1].Attempt != 2 || seen[0].Max != 4 {
+		t.Fatalf("retries reported = %+v, want attempts 1 and 2 of 4 on a 503", seen)
+	}
+	if n := len(f.requests()); n != 3 {
+		t.Fatalf("model saw %d requests, want 3 (two retried, one answered)", n)
+	}
+	if got := countEvents(t, sess, session.EventModelRetry); got != 2 {
+		t.Fatalf("session recorded %d model_retry events, want 2", got)
+	}
+}
+
+// Retries are capped: an overload that outlasts them ends the run as an error
+// carrying the backend's message, and a non-retryable status is not retried.
 func TestE2E_BackendErrorEndsRun(t *testing.T) {
-	l, _, _ := apiLoop(t, fakeReply{status: http.StatusServiceUnavailable, body: `{"error":{"code":503,"status":"UNAVAILABLE","message":"the model is overloaded"}}`})
+	l, _, f := apiLoop(t, overloaded(5)...)
 	res := runLoop(t, l, "ask")
 	if res.Outcome != outcome.Error {
-		t.Fatalf("outcome = %q, want error", res.Outcome)
+		t.Fatalf("outcome = %q, want error once retries are spent", res.Outcome)
 	}
 	if !strings.Contains(strings.ToLower(res.Reason), "overloaded") && !strings.Contains(res.Reason, "503") {
 		t.Fatalf("reason = %q, want it to carry the backend error", res.Reason)
 	}
+	if n := len(f.requests()); n != 5 {
+		t.Fatalf("model saw %d requests, want 5 (the call and its four retries)", n)
+	}
+
+	l, _, f = apiLoop(t, fakeReply{status: http.StatusBadRequest, body: `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"bad request"}}`})
+	if res := runLoop(t, l, "ask"); res.Outcome != outcome.Error {
+		t.Fatalf("a 400 should end the run, got %q", res.Outcome)
+	}
+	if n := len(f.requests()); n != 1 {
+		t.Fatalf("a 400 was sent %d times; only 429/500/503/504 are retried", n)
+	}
 }
 
 func TestE2E_FailoverSwapsTransportAndRetries(t *testing.T) {
-	// The primary returns a server error; failover hands the loop a second,
-	// healthy transport and the same turn is retried to completion.
-	l, _, _ := apiLoop(t, fakeReply{status: http.StatusInternalServerError, body: `{"error":{"code":500,"message":"boom"}}`})
+	// The primary keeps returning a server error past its retries; failover hands
+	// the loop a second, healthy transport and the same turn completes.
+	var failing []fakeReply
+	for i := 0; i < 5; i++ {
+		failing = append(failing, fakeReply{status: http.StatusInternalServerError, body: `{"error":{"code":500,"message":"boom"}}`})
+	}
+	l, _, _ := apiLoop(t, failing...)
 	healthy := startFake(false, fakeReply{text: "recovered on the second account"})
 	t.Cleanup(healthy.srv.Close)
-	next, err := BuildAPIKeyTransport(nil, healthy.srv.URL, "gemini-test", "test-key-2", false)
+	next, err := BuildAPIKeyTransport(nil, healthy.srv.URL, "gemini-test", "test-key-2", false, ToolSurface{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -762,4 +846,29 @@ func TestE2E_ThinkingConfigOnlyWhenSet(t *testing.T) {
 	if strings.Contains(string(reqs[2]), "thinkingConfig") {
 		t.Fatalf("xhigh reached the public API:\n%s", reqs[2])
 	}
+}
+
+func newTestSession(t *testing.T, ws string) *session.Session {
+	t.Helper()
+	s, err := session.Create(filepath.Join(t.TempDir(), "sessions"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func countEvents(t *testing.T, s *session.Session, typ session.EventType) int {
+	t.Helper()
+	evs, err := s.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range evs {
+		if e.Type == typ {
+			n++
+		}
+	}
+	return n
 }

@@ -2,10 +2,12 @@ package model
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // MODEL-1/LOOP-2: the transport POSTs and decodes a streamed generateContent reply.
@@ -104,9 +106,48 @@ func TestHTTPTransportAIPError(t *testing.T) {
 		w.Write([]byte(`{"error":{"code":429,"message":"rate limited","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"MODEL_RATE_LIMITED","domain":"gravity"}]}}`))
 	}))
 	defer srv.Close()
-	tr := &HTTPTransport{URL: srv.URL, Build: func(Request) ([]byte, error) { return []byte(`{}`), nil }}
+	none := RetryPolicy{} // the error's shape, not the retries, is under test here
+	tr := &HTTPTransport{URL: srv.URL, Build: func(Request) ([]byte, error) { return []byte(`{}`), nil }, Retry: &none}
 	_, err := tr.Stream(context.Background(), Request{Model: "m"})
 	if err == nil || !strings.Contains(err.Error(), "rate limited") {
 		t.Fatalf("expected the AIP error surfaced, got %v", err)
+	}
+}
+
+// A wait the server asks for that is longer than the policy's cap is not
+// retried (a quota that resets in an hour cannot succeed sooner), and a
+// cancelled context ends the wait at once (MODEL-8).
+func TestRetryHonoursServerDelayAndCancellation(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"quota"}}`))
+	}))
+	defer srv.Close()
+	pol := RetryPolicy{MaxRetries: 4, Base: time.Millisecond, Max: time.Second}
+	tr := &HTTPTransport{URL: srv.URL, Build: func(Request) ([]byte, error) { return []byte("{}"), nil }, Retry: &pol}
+	if _, err := tr.Stream(context.Background(), Request{}); err == nil {
+		t.Fatal("a 429 should surface as an error")
+	}
+	if calls != 1 {
+		t.Fatalf("a Retry-After past the cap was retried (%d calls)", calls)
+	}
+
+	calls = 0
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer slow.Close()
+	long := RetryPolicy{MaxRetries: 4, Base: time.Hour, Max: time.Hour}
+	tr = &HTTPTransport{URL: slow.URL, Build: func(Request) ([]byte, error) { return []byte("{}"), nil }, Retry: &long}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := tr.Stream(ctx, Request{})
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
+		t.Fatalf("cancellation during a retry wait: err=%v after %s", err, time.Since(start))
 	}
 }

@@ -33,8 +33,11 @@ type apiKeyBody struct {
 // ("Please enable tool_config.include_server_side_tool_invocations to use Built-in
 // tools with Function calling", observed live 2026-11-24). Set only when web
 // search is on, so a functions-only request is unchanged (TOOL-3).
+// FunctionCallingConfig carries the tool-choice mode when it is not the default
+// (TOOL-6).
 type toolConfig struct {
-	IncludeServerSideToolInvocations bool `json:"includeServerSideToolInvocations"`
+	IncludeServerSideToolInvocations bool                   `json:"includeServerSideToolInvocations,omitempty"`
+	FunctionCallingConfig            *functionCallingConfig `json:"functionCallingConfig,omitempty"`
 }
 
 // apiToolBlock wraps the function declarations as the API expects.
@@ -69,34 +72,40 @@ func apiThinking(l model.ThinkingLevel) *apiThinkConfig {
 }
 
 // BuildAPIKeyTransport builds the transport for an api-key account (AUTH-16). The
-// model id is fixed into the URL per the public API's path shape. webSearch adds
-// the Gemini built-in google_search and url_context tool blocks to the request's
-// tools array alongside the function declarations (TOOL-3), so the model can
-// search the web; Gemini 3/4 combine built-in tools with custom functions.
-func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string, webSearch bool, extraDecls ...tools.FunctionDeclaration) (*model.HTTPTransport, error) {
+// model id is fixed into the URL per the public API's path shape. surface
+// decides the declared tools and the calling mode (TOOL-6/7, PLAN-2). webSearch
+// adds the Gemini built-in google_search and url_context tool blocks alongside
+// the function declarations (TOOL-3); Gemini 3/4 combine built-in tools with
+// custom functions.
+func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string, webSearch bool, surface ToolSurface) (*model.HTTPTransport, error) {
 	if strings.TrimSpace(apiKey) == "" {
 		return nil, fmt.Errorf("the api-key backend needs an API key; run gty auth login and select an api-key account, or set GEMINI_API_KEY")
 	}
 	if host == "" {
 		host = model.GeminiAPIHost
 	}
+	decls := surface.Declarations()
 	return &model.HTTPTransport{
 		Client:         client,
 		URL:            model.APIKeyStreamURL(host, modelID),
 		UnwrapResponse: false,
 		Build: func(r model.Request) ([]byte, error) {
 			r = r.WithDefaults()
-			toolBlocks := []any{apiToolBlock{FunctionDeclarations: append(tools.FunctionDeclarations(), extraDecls...)}}
+			toolBlocks := []any{apiToolBlock{FunctionDeclarations: decls}}
 			body := apiKeyBody{
 				Contents:         r.Contents,
 				GenerationConfig: genConfig{MaxOutputTokens: r.Config.MaxOutputTokens, ThinkingConfig: apiThinking(r.Config.Thinking)},
 			}
+			tc := toolConfig{FunctionCallingConfig: surface.callingConfig()}
 			if webSearch {
 				for _, b := range tools.WebSearchToolBlocks() {
 					toolBlocks = append(toolBlocks, b)
 				}
 				// combining built-ins with functions requires this flag (TOOL-3)
-				body.ToolConfig = &toolConfig{IncludeServerSideToolInvocations: true}
+				tc.IncludeServerSideToolInvocations = true
+			}
+			if tc.IncludeServerSideToolInvocations || tc.FunctionCallingConfig != nil {
+				body.ToolConfig = &tc
 			}
 			body.Tools = toolBlocks
 			if strings.TrimSpace(r.System) != "" {
@@ -106,6 +115,15 @@ func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string, web
 		},
 		SetHeaders: func(h http.Header) error { h.Set("x-goog-api-key", apiKey); return nil },
 	}, nil
+}
+
+// SubscriptionTools shapes a surface's declarations as the tool block the agy
+// envelope carries ([{functionDeclarations: […]}]). The subscription path sends
+// no tool config: agy's measured request has none, and a field it never sends
+// would mark the request as not agy's (AUTH-2), so TOOL-6's validated mode
+// applies on the api-key path only.
+func SubscriptionTools(surface ToolSurface) any {
+	return []any{apiToolBlock{FunctionDeclarations: surface.Declarations()}}
 }
 
 // SubscriptionConfig carries the per-conversation identity and the bootstrap
