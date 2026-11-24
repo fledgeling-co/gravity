@@ -202,7 +202,7 @@ TUI-7	done	internal/tui Status.Render: account/model/thinking/mode/sandbox/ctx%/
 TUI-8	done	internal/tui RenderReceipt (⏺/⎿ one-line, expand hint) + ClassifyDiffLine + RenderTopicHeading; TestReceiptAndDiff
 TUI-9	done	internal/tui/app.go streams model text as it arrives via OnText→EvText into the transcript; internal/perf StreamKeystrokeMaxMS=50 (PERF-6); TestTUITypingAndSend
 VER-1	done	internal/loop Gate (LOOP-6 completion gate) + internal/verify Checklist (LOOP-10); TestCompletionGate, TestChecklist
-VER-2	done	internal/verify ReviewDefault=off + internal/agents Review kind (diff-only review subagent); TestChecklist, TestToolSubsets
+VER-2	done	cmd --review WIRED: after a passing headless run a read-only review subagent (agents.Review via makeDelegate) reads the working diff against the task and returns findings — same model, no out-of-family grader needed; TestRunReview, TestToolSubsets
 VER-3	done	internal/verify Attempts (≤5) + Select (tests then reviewer) + Pass1 reported separately from selected; TestAttempts, TestSelect, TestPass1
 WS-1	done	internal/workspace Ignorer parses .gitignore/.gravityignore (anchored, dir-only, negation, globs) + Match; TestIgnorer
 WS-2	done	internal/workspace IsBinary null-byte sniff; View returns type/size note for binaries; TestIsBinary, TestViewBinaryAndSize

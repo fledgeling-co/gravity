@@ -45,6 +45,7 @@ func run(args []string) int {
 	permission := "ask"   // the safe default (config permission.mode, §12.2)
 	backend := ""         // --backend override: "", "subscription" or "api-key"
 	screenReader := false // --screen-reader: linear accessible session (TUI-13)
+	review := false       // --review: post-run diff review subagent (VER-2)
 	var rest []string
 
 	for i := 0; i < len(args); i++ {
@@ -75,6 +76,8 @@ func run(args []string) int {
 			backend = a[len("--backend="):]
 		case a == "--screen-reader":
 			screenReader = true
+		case a == "--review":
+			review = true
 		default:
 			rest = append(rest, a)
 		}
@@ -87,7 +90,7 @@ func run(args []string) int {
 
 	// Headless run (CLI-4): -p drives a task with no TUI.
 	if promptText != "" {
-		return runHeadless(promptText, format, permission, backend)
+		return runHeadless(promptText, format, permission, backend, review)
 	}
 	if screenReader {
 		return runScreenReader(permission, backend)
@@ -207,7 +210,7 @@ func tuiOptions() []tui.Option {
 // runHeadless assembles the loop and runs one prompt, returning the CLI-5 exit
 // code. It uses the api-key backend from GEMINI_API_KEY (the simplest real path);
 // without a key it reports that auth is needed rather than failing opaquely.
-func runHeadless(promptText, format, permission, backend string) int {
+func runHeadless(promptText, format, permission, backend string, review bool) int {
 	mode := runtime.PermissionMode(permission)
 	if !runtime.ValidMode(mode) {
 		fmt.Fprintf(os.Stderr, "gty: unknown --permission %q (use auto, accept-edits, ask or plan)\n", permission)
@@ -242,7 +245,11 @@ func runHeadless(promptText, format, permission, backend string) int {
 		l.SessionID = sid
 		defer sess.Close()
 	}
-	return runtime.RunHeadless(context.Background(), l, promptText, f, os.Stdout)
+	code = runtime.RunHeadless(context.Background(), l, promptText, f, os.Stdout)
+	if review && code == outcome.ExitDone {
+		fmt.Fprintln(os.Stdout, runReview(l.Transport, cwd, modelID, promptText))
+	}
+	return code
 }
 
 // runSplashDemo renders the launch sequence to stdout without the alt-screen:
