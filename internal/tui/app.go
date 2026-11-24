@@ -513,12 +513,39 @@ func (m Model) View() string {
 		}
 		return m.pin("\n" + body + "\n")
 	}
+	// Inline renderer: the conversation is in the normal buffer (so it can be
+	// selected and copied), bounded to the screen so the view never exceeds the
+	// terminal height, with the live footer pinned to the bottom.
+	footer := m.renderFooter()
+	avail := m.h
+	if avail <= 0 {
+		avail = 1 << 20 // untouched height (tests, or before the first size): show all
+	}
+	room := avail - lineCount(footer) - 2
+	if room < 0 {
+		room = 0
+	}
+	lines := m.transcript
+	if len(lines) > room {
+		lines = lines[len(lines)-room:]
+	}
 	var b strings.Builder
-	for _, line := range m.transcript {
+	b.WriteByte('\n')
+	for _, line := range lines {
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
+	b.WriteString(footer)
+	b.WriteByte('\n')
+	return m.pin(b.String())
+}
+
+// renderFooter renders the live region below the conversation: the model's
+// streaming reply and the running/approval indicator, the api-key prompt, or the
+// input line with its command palette.
+func (m Model) renderFooter() string {
 	if m.running {
+		var b strings.Builder
 		if t := m.cur.String(); t != "" {
 			b.WriteString(m.st.Text.Render(t))
 			b.WriteByte('\n')
@@ -528,24 +555,27 @@ func (m Model) View() string {
 		} else {
 			b.WriteString(m.st.Dim.Render("⏺ running… (esc to interrupt)"))
 		}
-	} else if m.showKeyEntry() {
-		// A key is being entered mid-session (/login): mask it, never show it in the
-		// clear in the transcript branch.
-		masked := strings.Repeat("•", len([]rune(m.input)))
-		b.WriteString(m.st.Text.Render("Paste your Gemini API key and press enter:"))
-		b.WriteByte('\n')
-		b.WriteString(m.st.Accent.Render("› ") + m.st.Text.Render(masked))
-		if m.authStatus != "" {
-			b.WriteString("\n" + m.st.Dim.Render(m.authStatus))
-		}
-	} else {
-		b.WriteString(m.st.Accent.Render("› ") + m.st.Text.Render(m.input))
-		if pal := m.viewPalette(); pal != "" {
-			b.WriteString("\n" + pal)
-		}
+		return b.String()
 	}
-	return m.pin("\n" + b.String() + "\n")
+	if m.showKeyEntry() {
+		// A key is being entered (/login): mask it, never in the clear.
+		masked := strings.Repeat("•", len([]rune(m.input)))
+		s := m.st.Text.Render("Paste your Gemini API key and press enter:") + "\n" +
+			m.st.Accent.Render("› ") + m.st.Text.Render(masked)
+		if m.authStatus != "" {
+			s += "\n" + m.st.Dim.Render(m.authStatus)
+		}
+		return s
+	}
+	s := m.st.Accent.Render("› ") + m.st.Text.Render(m.input)
+	if pal := m.viewPalette(); pal != "" {
+		s += "\n" + pal
+	}
+	return s
 }
+
+// lineCount counts the display lines in s.
+func lineCount(s string) int { return strings.Count(s, "\n") + 1 }
 
 // pin pads the top so content sits at the bottom of the alt-screen viewport, so
 // the input stays on the prompt line rather than floating at the top of an empty

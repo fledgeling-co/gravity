@@ -43,7 +43,6 @@ func main() {
 }
 
 func run(args []string) int {
-	noSplash := false
 	promptText := ""
 	format := "text"
 	permission := "ask"   // the safe default (config permission.mode, §12.2)
@@ -56,7 +55,7 @@ func run(args []string) int {
 		a := args[i]
 		switch {
 		case a == "--no-splash":
-			noSplash = true
+			// the inline TUI always starts without the animated splash; accept the flag
 		case a == "--version" || a == "version":
 			fmt.Println("gty", version)
 			return 0
@@ -105,7 +104,10 @@ func run(args []string) int {
 		return code
 	}
 
-	p := tea.NewProgram(tui.New(noSplash, tuiOptions()...), tea.WithAltScreen())
+	// Inline renderer (no alt-screen) so the conversation stays in the normal
+	// terminal buffer and can be selected and copied natively. The animated splash
+	// is alt-screen-only, so the inline TUI starts on the first-run screen.
+	p := tea.NewProgram(tui.New(true, tuiOptions()...))
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return 1
