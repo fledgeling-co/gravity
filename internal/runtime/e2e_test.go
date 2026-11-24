@@ -701,3 +701,25 @@ func TestE2E_SubscriptionEnvelopeAndUnwrap(t *testing.T) {
 		}
 	}
 }
+
+func TestE2E_MultiTurnHistoryContinues(t *testing.T) {
+	// One loop, two prompts: the second request must carry the first exchange, so
+	// the model has the conversation (SESS-1).
+	l, _, f := apiLoop(t,
+		fakeReply{text: "first answer"},
+		fakeReply{text: "second answer"},
+	)
+	if r := runLoop(t, l, "first question"); r.Text != "first answer" {
+		t.Fatalf("turn 1 text = %q", r.Text)
+	}
+	if r := runLoop(t, l, "second question"); r.Text != "second answer" {
+		t.Fatalf("turn 2 text = %q", r.Text)
+	}
+	reqs := f.requests()
+	last := string(reqs[len(reqs)-1])
+	for _, want := range []string{"first question", "first answer", "second question"} {
+		if !strings.Contains(last, want) {
+			t.Fatalf("the second request does not carry the history (missing %q)", want)
+		}
+	}
+}

@@ -80,6 +80,12 @@ type Loop struct {
 	// EnvSnapshot is the turn-0 environment snapshot (LOOP-7) placed in the first
 	// user turn; "" omits it. The cmd layer computes it from EnvSnapshotCommand.
 	EnvSnapshot string
+	// History is the prior conversation (user turns, model replies and tool
+	// results) for a multi-turn session (SESS-1). Run seeds the request from it and
+	// writes the full exchange back, so a reusing caller — the TUI — continues the
+	// conversation across prompts rather than starting blank each time. Empty for a
+	// one-shot headless run.
+	History []model.Content
 
 	gate  loop.Gate
 	spent loop.Spent
@@ -111,15 +117,21 @@ func isVerification(command string) bool {
 // (§7.2). It stops when the model replies without a tool call (the task is
 // reported done), when a budget is hit, when a loop is detected, or on an error.
 func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
-	var firstParts []model.Part
-	if strings.TrimSpace(l.Instructions) != "" {
-		firstParts = append(firstParts, model.Part{Text: l.Instructions})
+	var userParts []model.Part
+	if len(l.History) == 0 {
+		// First turn only: the instructions and environment snapshot sit once at the
+		// head of the conversation (CTX-1/CTX-7, LOOP-7), not repeated every turn.
+		if strings.TrimSpace(l.Instructions) != "" {
+			userParts = append(userParts, model.Part{Text: l.Instructions})
+		}
+		if strings.TrimSpace(l.EnvSnapshot) != "" {
+			userParts = append(userParts, model.Part{Text: "<environment>\n" + l.EnvSnapshot + "\n</environment>"})
+		}
 	}
-	if strings.TrimSpace(l.EnvSnapshot) != "" {
-		firstParts = append(firstParts, model.Part{Text: "<environment>\n" + l.EnvSnapshot + "\n</environment>"})
-	}
-	firstParts = append(firstParts, model.Part{Text: "<user_request>\n" + userPrompt + "\n</user_request>"})
-	contents := []model.Content{{Role: model.RoleUser, Parts: firstParts}}
+	userParts = append(userParts, model.Part{Text: "<user_request>\n" + userPrompt + "\n</user_request>"})
+	contents := append(append([]model.Content{}, l.History...), model.Content{Role: model.RoleUser, Parts: userParts})
+	// Persist the whole exchange back as history so the next prompt continues it (SESS-1).
+	defer func() { l.History = contents }()
 	l.record(session.EventUserTurn, map[string]any{"text": userPrompt})
 
 	var finalText string

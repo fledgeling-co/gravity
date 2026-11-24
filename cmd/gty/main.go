@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -261,6 +262,11 @@ func commandInfo(cwd, modelID string) func(name, arg string) (string, bool) {
 func tuiRunner(cwd, modelID string, newTransport func(allowExternal bool) (model.Transport, error), mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), modeOf func() string) tui.Runner {
 	tuiSession, tuiSessionID := startSession(cwd)
 	tuiEnv := envSnapshot(cwd)
+	// The conversation history persists across prompts so the TUI is multi-turn
+	// (SESS-1): each prompt continues the last. Prompts are sequential (the UI
+	// blocks input while a turn runs), and the mutex guards the handover.
+	var histMu sync.Mutex
+	var history []model.Content
 	return func(ctx context.Context, promptText string) <-chan tui.SessionEvent {
 		ch := make(chan tui.SessionEvent, 16)
 		mode := runtime.PermissionMode(modeOf())
@@ -278,6 +284,9 @@ func tuiRunner(cwd, modelID string, newTransport func(allowExternal bool) (model
 			return ch
 		}
 		l.Mode = mode // the mode the user chose (TUI-11)
+		histMu.Lock()
+		l.History = history // continue the conversation (SESS-1)
+		histMu.Unlock()
 		// Approval bridges to the UI: the loop blocks on Reply until the user decides,
 		// so an edit or command is actually asked, not silently refused (TUI-10). A
 		// destructive command is flagged so the UI never auto-approves it (POL-4).
@@ -301,6 +310,9 @@ func tuiRunner(cwd, modelID string, newTransport func(allowExternal bool) (model
 		go func() {
 			defer close(ch)
 			res, runErr := l.Run(ctx, promptText)
+			histMu.Lock()
+			history = l.History // retain the exchange for the next prompt
+			histMu.Unlock()
 			if runErr != nil {
 				ch <- tui.EvErr{Err: runErr}
 				return
