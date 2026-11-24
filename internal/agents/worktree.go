@@ -178,3 +178,28 @@ func (w *Worktree) git(ctx context.Context, args ...string) (string, error) {
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
+
+// WorkingDiff returns dir's working-tree changes for a read-only review (VER-2):
+// the tracked changes against HEAD plus the names of untracked files. It runs git
+// with the hardened config and isolated environment (isolateEnv + hardenedGit) so
+// an untrusted working tree cannot inject a diff driver, attribute source or
+// config, and it NEVER mutates the index. An empty result means no changes.
+func WorkingDiff(ctx context.Context, dir string) (string, error) {
+	diff := func(args ...string) (string, error) {
+		full := append(append([]string{}, hardenedGit...), args...)
+		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, full...)...)
+		cmd.Env = isolateEnv()
+		out, err := cmd.Output()
+		return string(out), err
+	}
+	tracked, err := diff("diff", "--no-ext-diff", "--no-textconv", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	others, _ := diff("ls-files", "--others", "--exclude-standard")
+	out := tracked
+	if strings.TrimSpace(others) != "" {
+		out += "\n--- untracked files ---\n" + others
+	}
+	return out, nil
+}

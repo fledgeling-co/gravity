@@ -2,10 +2,10 @@ package main
 
 import (
 	"context"
-	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/lprhodes/gravity/internal/agents"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/runtime"
 )
@@ -34,15 +34,15 @@ func runReview(transport model.Transport, cwd, modelID, task string) string {
 	return "--- review ---\n" + out
 }
 
-// workingDiff returns the working-tree diff (staged + unstaged + new files), or ""
-// when the directory is not a git tree or has no changes.
+// workingDiff returns the working-tree changes for the review, computed with the
+// hardened, index-non-mutating git in internal/agents (an untrusted tree cannot
+// inject a diff driver or config, and the user's index is left untouched).
 func workingDiff(cwd string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, "git", "-C", cwd, "add", "-AN").Run() // intent-to-add so new files show
-	out, err := exec.CommandContext(ctx, "git", "-C", cwd, "diff", "--no-ext-diff", "--no-textconv").Output()
+	out, err := agents.WorkingDiff(ctx, cwd)
 	if err != nil {
 		return ""
 	}
-	return string(out)
+	return out
 }
