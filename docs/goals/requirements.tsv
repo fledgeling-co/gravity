@@ -139,7 +139,7 @@ PLAN-2	done	internal/plan Offering: update_plan offered per-model with a default
 PLAN-3	done	internal/plan Artifacts task.md/implementation_plan.md/walkthrough.md on request; TestArtifactsAndStages
 PLAN-4	done	internal/plan PlanModeStages (explore→propose→approve→implement) + policy.ModePlan; TestArtifactsAndStages
 POL-1	done	internal/policy Evaluate (deny-wins) + Merge + the new JSON loader (LoadFile for .gravity/policy.json and ~/.config/gravity/policy.json) WIRED into the loop's gate via l.Policy/gateCall; JSON not YAML to keep zero extra deps; TestGatePolicyRules, TestPolicyDenyWins
-POL-2	done	internal/policy HeadlessDecide path: an un-allowed action in a non-auto mode ends the run needing approval with the action; the loop's gateCall returns NeedsApproval which headless surfaces as the approval-required end; TestHeadlessDecide
+POL-2	done	internal/policy HeadlessDecide/SuggestRule WIRED: a no-approver run that hits NeedsApproval ends with outcome needs_approval, the exact action, and a suggested policy rule (Rule.Describe); TestNeedsApprovalSuggestsRule
 POL-3	done	internal/policy Review.Decide computes allow/ask/deny from reversibility+blast_radius+needs_inspection; FailClosed=Ask; TestReviewDecide
 POL-4	done	internal/policy IsDestructive WIRED into the loop gate (gateCall): a destructive run_command (rm -rf, force-push, DROP, dd, guardrail edit) needs approval in EVERY mode, even auto; gty policy check reports it; TestGateDestructiveNeedsApproval, TestIsDestructive
 POL-5	done	internal/policy TruncationNotice tells the reviewer N bytes hidden, treat as unverified; TestTruncationNotice

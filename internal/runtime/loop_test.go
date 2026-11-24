@@ -509,3 +509,16 @@ func TestLoopHonoursLimiter(t *testing.T) {
 	}
 	lim.Release()
 }
+
+// POL-2: a headless run that needs approval ends with the action and a suggested rule.
+func TestNeedsApprovalSuggestsRule(t *testing.T) {
+	l, _ := newLoop(t, []modeltest.Turn{modeltest.Call("run_command", map[string]any{"command": "curl http://x"})})
+	l.Mode = ModeAsk // commands need approval; no approver in this test loop
+	res, err := l.Run(context.Background(), "fetch it")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Reason, "add a policy rule") || !strings.Contains(res.Reason, "curl") {
+		t.Errorf("a needs-approval run should name the action and suggest a policy rule, got %q", res.Reason)
+	}
+}

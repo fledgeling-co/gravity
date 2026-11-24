@@ -280,8 +280,10 @@ func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) ([]mode
 			continue
 		case NeedsApproval:
 			if l.Approve == nil || !l.Approve(c) {
+				cmd, _ := c.Args["command"].(string)
+				suggest := policy.SuggestRule(policy.Action{Tool: c.Name, Command: cmd, Path: argString(c.Args, "path")})
 				return nil, "approval required for " + c.Name + " " + summarizeArgs(c.Args) +
-					" (permission mode " + string(l.effectiveMode()) + ")"
+					" (permission mode " + string(l.effectiveMode()) + "). To allow it, add a policy rule: " + suggest.Describe()
 			}
 		}
 

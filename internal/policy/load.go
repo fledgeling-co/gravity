@@ -83,3 +83,26 @@ func OnlyRestrictions(p Policy) Policy {
 func (r Rule) matchesEverything() bool {
 	return r.Tool == "" && r.CommandPrefix == "" && r.PathPrefix == "" && r.Host == ""
 }
+
+// Describe renders a rule as a human-readable line, for the suggested rule shown
+// when a run ends needing approval (POL-2): "allow run_command starting with
+// 'go test'".
+func (r Rule) Describe() string {
+	verb := "allow"
+	if r.Effect == Deny {
+		verb = "deny"
+	} else if r.Effect == Ask {
+		verb = "ask before"
+	}
+	switch {
+	case r.CommandPrefix != "":
+		return verb + " a command starting with '" + r.CommandPrefix + "'"
+	case r.Tool != "":
+		return verb + " the " + r.Tool + " tool"
+	case r.PathPrefix != "":
+		return verb + " paths under '" + r.PathPrefix + "'"
+	case r.Host != "":
+		return verb + " the host " + r.Host
+	}
+	return verb + " (unspecified)"
+}
