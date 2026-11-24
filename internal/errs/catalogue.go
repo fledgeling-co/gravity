@@ -14,6 +14,7 @@ const (
 	ReasonEditTargetNotUnique     Reason = "EDIT_TARGET_NOT_UNIQUE"
 	ReasonModelRateLimited        Reason = "MODEL_RATE_LIMITED"
 	ReasonModelBackendError       Reason = "MODEL_BACKEND_ERROR"
+	ReasonModelUnavailable        Reason = "MODEL_UNAVAILABLE"
 	ReasonPolicyApprovalRequired  Reason = "POLICY_APPROVAL_REQUIRED"
 	ReasonUnsupportedClient       Reason = "UNSUPPORTED_CLIENT"
 	ReasonSubscriptionAuthExpired Reason = "SUBSCRIPTION_AUTH_EXPIRED"
@@ -67,7 +68,12 @@ var catalogue = map[Reason]entry{
 	ReasonModelBackendError: {
 		Code:    CodeInternal,
 		Meaning: "the model backend returned an error Gravity does not map to a specific reason",
-		Fix:     "check the message and upstreamReason metadata; run gty doctor if it persists",
+		Fix:     "send the prompt again; if it keeps failing, run gty doctor",
+	},
+	ReasonModelUnavailable: {
+		Code:    CodeUnavailable,
+		Meaning: "the model is overloaded or briefly unavailable",
+		Fix:     "wait a moment and send the prompt again, or switch model with /model",
 	},
 	ReasonPolicyApprovalRequired: {
 		Code:    CodePermissionDenied,

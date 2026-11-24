@@ -174,6 +174,7 @@ type aipErrorIn struct {
 // settable by a remote party.
 var upstreamReasonMap = map[string]Reason{
 	"RESOURCE_EXHAUSTED": ReasonModelRateLimited,
+	"UNAVAILABLE":        ReasonModelUnavailable, // 503: the model is overloaded or briefly down
 	// The subscription endpoint disabling an account for a terms-of-service
 	// violation (403 PERMISSION_DENIED, reason TOS_VIOLATION, observed live
 	// 2026-11-24). A backend reason, never a local one, so mapping it cannot let a

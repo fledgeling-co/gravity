@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"encoding/json"
 
@@ -94,6 +95,16 @@ type Loop struct {
 	// Thinking is the per-request reasoning effort (MODEL-5); "" leaves the model's
 	// own default in place and sends no thinking config.
 	Thinking model.ThinkingLevel
+	// OnToolStart is called when a tool call passes the gate and is about to run,
+	// so a renderer can show it in flight; nil ignores it.
+	OnToolStart func(call model.FunctionCall)
+	// OnToolResult receives each tool call with its result and how long it took —
+	// including a call the gate denied or a hook blocked — so a renderer can show
+	// the result size and expand the output (TUI-8); nil ignores it.
+	OnToolResult func(call model.FunctionCall, res ToolResult, dur time.Duration)
+	// OnUsage receives each model call's token usage, for the context and cost
+	// shelves (TUI-7); nil ignores it.
+	OnUsage func(u model.Usage)
 
 	gate  loop.Gate
 	spent loop.Spent
@@ -108,10 +119,18 @@ type Result struct {
 	Text    string      // the model's final reply text
 	Usage   model.Usage // accumulated token usage
 	Turns   int
+	// Err is the structured error behind an error outcome, when there is one, so
+	// a renderer can show what happened, what to do and the reason code (ERR-4).
+	// It is context.Canceled when the run was interrupted.
+	Err error
 }
 
 // verificationCommands names a run_command invocation that counts as verification
 // for the completion gate (LOOP-6): a build, test or type-check.
+// IsVerification reports whether a command counts as verification for the
+// completion gate (LOOP-6): a build, test or type-check.
+func IsVerification(command string) bool { return isVerification(command) }
+
 func isVerification(command string) bool {
 	c := strings.ToLower(command)
 	for _, v := range []string{"test", "build", "vet", "lint", "typecheck", "tsc", "go test", "pytest", "make"} {
@@ -181,7 +200,9 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 					continue
 				}
 			}
-			return l.end(outcome.Error, err.Error(), finalText), nil
+			res := l.end(outcome.Error, err.Error(), finalText)
+			res.Err = err
+			return res, nil
 		}
 		l.spent.Tokens += usage.Total()
 		l.usage = l.usage.Add(usage)
@@ -280,12 +301,20 @@ func (l *Loop) callModel(ctx context.Context, req model.Request) (parts []model.
 			usage = usage.Add(*ev.Usage)
 		}
 	}
+	// A stream cut off by cancellation ends without an error event; report the
+	// interruption rather than treating the partial reply as a finished turn.
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, "", usage, cerr
+	}
 	text = sb.String()
 	if text != "" {
 		l.record(session.EventModelDelta, map[string]any{"text": text})
 	}
 	if usage.Total() > 0 {
 		l.record(session.EventUsage, map[string]any{"input": usage.InputTokens, "output": usage.OutputTokens, "cached": usage.CachedInputTokens})
+		if l.OnUsage != nil {
+			l.OnUsage(usage)
+		}
 	}
 	return parts, text, usage, nil
 }
@@ -305,6 +334,9 @@ func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) ([]mode
 		switch l.gateCall(c) {
 		case Deny:
 			res := ToolResult{Output: c.Name + " is not allowed in " + string(l.effectiveMode()) + " mode", IsError: true}
+			if l.OnToolResult != nil {
+				l.OnToolResult(c, res, 0)
+			}
 			responses = append(responses, l.responsePart(c, res))
 			continue
 		case NeedsApproval:
@@ -322,12 +354,19 @@ func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) ([]mode
 			d := l.Hooks.Run(ctx, ext.PreTool, ext.HookInput{
 				Event: ext.PreTool, SessionID: l.SessionID, Turn: l.spent.Turns, Tool: c.Name, Args: argsJSON})
 			if d.Blocked {
-				responses = append(responses, l.responsePart(c, ToolResult{
-					Output: "blocked by a pre_tool hook: " + d.Output, IsError: true}))
+				res := ToolResult{Output: "blocked by a pre_tool hook: " + d.Output, IsError: true}
+				if l.OnToolResult != nil {
+					l.OnToolResult(c, res, 0)
+				}
+				responses = append(responses, l.responsePart(c, res))
 				continue
 			}
 		}
 
+		if l.OnToolStart != nil {
+			l.OnToolStart(c)
+		}
+		started := time.Now()
 		var res ToolResult
 		if c.Name == "delegate" {
 			res = l.runDelegate(ctx, c.Args)
@@ -335,6 +374,7 @@ func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) ([]mode
 			res = l.Exec.Execute(ctx, c)
 			l.noteGate(c)
 		}
+		took := time.Since(started)
 
 		// post_tool hook (EXT-9): observe the result; a block is surfaced to the model.
 		if l.Hooks != nil && l.Hooks.Any() {
@@ -353,6 +393,9 @@ func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) ([]mode
 		l.record(session.EventToolResult, map[string]any{"name": c.Name, "ok": !res.IsError, "bytes": len(res.Output)})
 		if l.OnTool != nil {
 			l.OnTool(c.Name, !res.IsError)
+		}
+		if l.OnToolResult != nil {
+			l.OnToolResult(c, res, took)
 		}
 		responses = append(responses, model.Part{FunctionResponse: &model.FunctionResponse{
 			Name:     c.Name,

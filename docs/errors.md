@@ -15,7 +15,8 @@ Reasons are `UPPER_SNAKE_CASE`, at most 63 characters, matching
 | `PATH_OUTSIDE_WORKSPACE` | `PERMISSION_DENIED` | a tool tried to read or write a path outside the workspace root | keep file operations within the workspace, or widen it with `--workspace` |
 | `EDIT_TARGET_NOT_UNIQUE` | `FAILED_PRECONDITION` | the text an edit anchors on appears zero or more than once in the file | give more surrounding context so the anchor matches exactly one location |
 | `MODEL_RATE_LIMITED` | `RESOURCE_EXHAUSTED` | the model backend returned a rate-limit response | wait for the backoff to retry, lower the concurrency cap, or switch to another account |
-| `MODEL_BACKEND_ERROR` | `INTERNAL` | the model backend returned an error Gravity does not map to a specific reason | check the message and upstreamReason metadata; run gty doctor if it persists |
+| `MODEL_BACKEND_ERROR` | `INTERNAL` | the model backend returned an error Gravity does not map to a specific reason | send the prompt again; if it keeps failing, run gty doctor |
+| `MODEL_UNAVAILABLE` | `UNAVAILABLE` | the model is overloaded or briefly unavailable | wait a moment and send the prompt again, or switch model with /model |
 | `POLICY_APPROVAL_REQUIRED` | `PERMISSION_DENIED` | the action needs approval under the current permission mode | approve the action, add an allow rule to the policy, or switch to a less strict mode |
 | `UNSUPPORTED_CLIENT` | `FAILED_PRECONDITION` | the model backend rejected the client identity | update the agy binary Gravity derives its identity from, or switch to the api-key backend |
 | `SUBSCRIPTION_AUTH_EXPIRED` | `UNAUTHENTICATED` | the subscription sign-in has expired and could not be refreshed | run `gty auth login` to sign in again, or switch to a metered key with `gty auth switch` |
