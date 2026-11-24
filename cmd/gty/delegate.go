@@ -23,7 +23,7 @@ import (
 // not bypassed), and a permission mode never looser than the parent's. A worker
 // writes only inside its own git worktree and returns a diff for the parent to
 // review (AGENT-4) — it never writes the parent's tree directly.
-func makeDelegate(transport model.Transport, cwd, modelID string, parentMode runtime.PermissionMode, parentHooks *ext.Hooks) func(ctx context.Context, kind, prompt string) (string, error) {
+func makeDelegate(transport model.Transport, cwd, modelID string, parentMode runtime.PermissionMode, parentHooks *ext.Hooks, limiter *model.Limiter) func(ctx context.Context, kind, prompt string) (string, error) {
 	runner := agents.NewRunner()
 	return func(ctx context.Context, kindStr, promptText string) (string, error) {
 		kind := agents.Kind(kindStr)
@@ -66,6 +66,7 @@ func makeDelegate(transport model.Transport, cwd, modelID string, parentMode run
 				}
 				sub.Exec.AllowedTools = allow
 				sub.Hooks = parentHooks // the parent's gates apply to the subagent too
+				sub.Limiter = limiter   // share the MODEL-13 cap across the run tree
 				// The subagent's mode is never looser than the parent's: read-only
 				// kinds run in plan; a worker's writes are confined to its worktree.
 				if agents.CanWrite(kind) {

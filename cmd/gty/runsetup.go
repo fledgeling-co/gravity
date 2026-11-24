@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 
 	"github.com/lprhodes/gravity/internal/account"
 	"github.com/lprhodes/gravity/internal/config"
@@ -80,11 +81,12 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 	}
 	l.Mode = mode
 	l.Policy = loadPolicy(cwd)       // POL-1
+	l.Limiter = concurrencyLimiter() // MODEL-13
 	l.EnvSnapshot = envSnapshot(cwd) // LOOP-7
 	l.Exec.LSP = lspServers()        // EDIT-8
 	mcpEnv.ApplyTo(l)
 	if delegationEnabled() {
-		l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks) // AGENT-1/2/4
+		l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks, l.Limiter) // AGENT-1/2/4
 	}
 	if choice.Mode == account.Subscription && hasActive {
 		l.Failover = func(e error) (model.Transport, string) {
@@ -108,4 +110,17 @@ func loadPolicy(cwd string) policy.Policy {
 	// A repo policy is untrusted (it ships with the code under work): it may only
 	// add Deny/Ask restrictions, never an Allow that lifts an approval (POL-1).
 	return policy.Merge(user, policy.OnlyRestrictions(repo))
+}
+
+// concurrencyLimiter builds the shared in-flight model-call cap (MODEL-13) from
+// concurrency.max (default 4). One limiter is shared across the loop and all its
+// subagents so a fan-out cannot burst past the cap.
+func concurrencyLimiter() *model.Limiter {
+	n := 4
+	if v, err := configResolver().Get("concurrency.max"); err == nil {
+		if k, e := strconv.Atoi(v); e == nil && k > 0 {
+			n = k
+		}
+	}
+	return model.NewLimiter(n)
 }

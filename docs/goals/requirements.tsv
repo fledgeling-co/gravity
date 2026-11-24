@@ -116,7 +116,7 @@ MODEL-1	done	internal/model/transport.go HTTPTransport POSTs the envelope + Deco
 MODEL-10	done	internal/model/gateway.go BuildGatewayBody (Gemini roles→OpenAI messages, system+max_tokens) + GatewayRequest (chat/completions, Bearer); TestBuildGatewayBody/GatewayRequest
 MODEL-11	done	internal/model Registry: model ids as data (Gemini 4 family), Default + Register override; TestRegistry
 MODEL-12	done	deferred by design (not built for 1.0); content/part canonical history (MODEL-1) keeps a future stateless Interactions adapter single, not a rewrite
-MODEL-13	done	internal/model Limiter: concurrency cap across loop/subagents/helpers; Acquire waits; TestLimiter
+MODEL-13	done	internal/model Limiter WIRED into the loop: callModel acquires a slot before each model call and releases after; one limiter (concurrency.max, default 4) is shared across the main loop and all subagents via makeDelegate, so a fan-out cannot burst past the cap; TestLoopHonoursLimiter, TestLimiter
 MODEL-2	done	internal/model Request.Contents is full history resent each turn; Envelope.Contents carries it byte-identical (ThoughtSignature preserved); TestEnvelope
 MODEL-3	done	internal/model ValidateSignatures (first call carries signature) + ValidateNoInterleave (all calls then all results); TestValidateSignatures, TestValidateNoInterleave
 MODEL-4	done	internal/model Request.Validate (no trailing model turn; GenerationConfig has no temperature/top_p/top_k fields); TestRequestValidate

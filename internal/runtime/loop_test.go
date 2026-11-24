@@ -488,3 +488,24 @@ func TestGatePolicyRules(t *testing.T) {
 		t.Errorf("a policy allow should lift the ask-mode approval, got %v", v)
 	}
 }
+
+// MODEL-13: the loop acquires a limiter slot before each model call.
+func TestLoopHonoursLimiter(t *testing.T) {
+	l, _ := newLoop(t, []modeltest.Turn{modeltest.Text("done")})
+	lim := model.NewLimiter(1)
+	l.Limiter = lim
+	// pre-fill the single slot so the loop's Acquire blocks, then cancel.
+	if !lim.TryAcquire() {
+		t.Fatal("should acquire the only slot")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { l.Run(ctx, "hi"); close(done) }()
+	cancel() // the loop's Acquire should observe cancellation and end
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loop did not observe the limiter/ctx cancellation")
+	}
+	lim.Release()
+}

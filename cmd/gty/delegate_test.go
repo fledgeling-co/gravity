@@ -11,7 +11,7 @@ import (
 // AGENT-1: makeDelegate runs a subagent over the transport and returns its text.
 func TestMakeDelegate(t *testing.T) {
 	tr := &modeltest.Scripted{Turns: []modeltest.Turn{modeltest.Text("explored: found 3 handlers")}}
-	d := makeDelegate(tr, t.TempDir(), "test-model", runtime.ModeAuto, nil)
+	d := makeDelegate(tr, t.TempDir(), "test-model", runtime.ModeAuto, nil, nil)
 
 	out, err := d(context.Background(), "explore", "survey the handlers")
 	if err != nil {
@@ -29,7 +29,7 @@ func TestMakeDelegate(t *testing.T) {
 // AGENT-4 / privilege: a worker is refused unless the parent run may write.
 func TestDelegateWorkerRequiresWritableParent(t *testing.T) {
 	tr := &modeltest.Scripted{Turns: []modeltest.Turn{modeltest.Text("ok")}}
-	d := makeDelegate(tr, t.TempDir(), "test-model", runtime.ModePlan, nil)
+	d := makeDelegate(tr, t.TempDir(), "test-model", runtime.ModePlan, nil, nil)
 	if _, err := d(context.Background(), "worker", "write a file"); err == nil {
 		t.Error("a worker must be refused when the parent is in plan mode (no privilege escalation)")
 	}

@@ -68,6 +68,9 @@ type Loop struct {
 	// Instructions is the assembled GEMINI.md/CLAUDE.md/AGENTS.md content for this
 	// workspace (CTX-7), placed in the first user turn before the prompt (CTX-1).
 	Instructions string
+	// Limiter caps concurrent in-flight model calls across the loop, subagents and
+	// helper models (MODEL-13); nil is unlimited. It is shared across the run tree.
+	Limiter *model.Limiter
 	// Policy is the merged allow/deny policy consulted in the gate (POL-1/2); the
 	// zero value matches nothing, so mode-only gating applies.
 	Policy policy.Policy
@@ -218,6 +221,14 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 
 // callModel streams one model response, accumulating parts, text and usage.
 func (l *Loop) callModel(ctx context.Context, req model.Request) (parts []model.Part, text string, usage model.Usage, err error) {
+	// Concurrency cap across the main loop, subagents and helper models (MODEL-13):
+	// a wide fan-out waits for a slot rather than bursting past the account's limit.
+	if l.Limiter != nil {
+		if aerr := l.Limiter.Acquire(ctx); aerr != nil {
+			return nil, "", usage, aerr
+		}
+		defer l.Limiter.Release()
+	}
 	ch, err := l.Transport.Stream(ctx, req)
 	if err != nil {
 		return nil, "", usage, err

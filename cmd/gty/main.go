@@ -177,7 +177,7 @@ func tuiOptions() []tui.Option {
 		l.Exec.LSP = lspServers() // EDIT-8
 		mcpEnv.ApplyTo(l)
 		if delegationEnabled() {
-			l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks) // AGENT-1/2/4
+			l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks, l.Limiter) // AGENT-1/2/4
 		}
 		if choice.Mode == account.Subscription && hasActive {
 			l.Failover = func(err error) (model.Transport, string) {
