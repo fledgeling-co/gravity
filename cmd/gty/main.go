@@ -145,12 +145,16 @@ func tuiOptions() []tui.Option {
 		modelID = m
 	}
 	mcpEnv := buildEnvironment(cwd)
-	// The permission mode the user changes with /mode or shift+tab; the runner reads
-	// it at the start of each turn (TUI-11).
-	var curMode atomic.Value
-	curMode.Store("ask")
+	// Session settings the user changes from the TUI; the runner reads each at the
+	// start of a turn, so a change applies to the next prompt.
+	var curMode, curModel, curThink atomic.Value
+	curMode.Store("ask")    // /mode and shift+tab (TUI-11)
+	curModel.Store(modelID) // /model
+	curThink.Store("")      // /think; "" = the model's default (MODEL-5)
 	modeOf := func() string { return curMode.Load().(string) }
-	modeSet := func(s string) { curMode.Store(s) }
+	modelOf := func() string { return curModel.Load().(string) }
+	thinkOf := func() string { return curThink.Load().(string) }
+	settings := tuiSettings{mode: modeOf, model: modelOf, think: thinkOf}
 	// The conversation and edit history threaded across prompts (memory + /rewind).
 	convo := newTuiConvo(cwd)
 	// The key sink stores a Gemini key in the keychain and returns a wired runner;
@@ -159,21 +163,38 @@ func tuiOptions() []tui.Option {
 		if err := storeAPIKey(key); err != nil {
 			return nil, err
 		}
-		factory := func(allowExternal bool) (model.Transport, error) {
-			return apiKeyTransport(mcpEnv, modelID, key, allowExternal && webSearchEnabled())
+		factory := func(id string, allowExternal bool) (model.Transport, error) {
+			return apiKeyTransport(mcpEnv, id, key, allowExternal && webSearchEnabled())
 		}
-		if _, err := factory(true); err != nil {
+		if _, err := factory(modelOf(), true); err != nil {
 			return nil, err
 		}
-		return tuiRunner(cwd, modelID, factory, mcpEnv, nil, modeOf, convo), nil
+		return tuiRunner(cwd, factory, mcpEnv, nil, settings, convo), nil
+	}
+	reg := model.NewRegistry()
+	var choices []tui.ModelChoice
+	for _, md := range reg.List() {
+		choices = append(choices, tui.ModelChoice{ID: md.ID, Detail: md.Description})
+	}
+	thinkLevels := func(id string) []string {
+		if md, ok := reg.Get(id); ok {
+			var out []string
+			for _, l := range md.Levels {
+				out = append(out, string(l))
+			}
+			return out
+		}
+		return []string{"low", "medium", "high"} // the levels every current Gemini model accepts
 	}
 	opts := []tui.Option{
 		tui.WithContext(modelID, "ask", cwd),
-		tui.WithExtensions(newExtManager(cwd)),         // /plugins panel
-		tui.WithKeyEntry(keySink),                      // /login and first-run key capture
-		tui.WithCommandInfo(commandInfo(cwd, modelID)), // /usage, /account, /mcp, /policy, /model
-		tui.WithModeControl("ask", modeSet),            // /mode and shift+tab (TUI-11)
-		tui.WithRewind(convo.rewind),                   // /rewind (EDIT-10, SESS-3)
+		tui.WithExtensions(newExtManager(cwd)),                                  // /plugins panel
+		tui.WithKeyEntry(keySink),                                               // /login and first-run key capture
+		tui.WithCommandInfo(commandInfo(cwd, modelOf)),                          // /usage, /account, /mcp, /policy
+		tui.WithModeControl("ask", func(s string) { curMode.Store(s) }),         // /mode and shift+tab (TUI-11)
+		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),     // /model picker
+		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }), // /think picker (MODEL-5)
+		tui.WithRewind(convo.rewind),                                            // /rewind (EDIT-10, SESS-3)
 	}
 
 	// Select the backend by the active account's mode (decision 2026-11-24). A
@@ -189,7 +210,7 @@ func tuiOptions() []tui.Option {
 		return opts
 	}
 
-	var newTransport func(allowExternal bool) (model.Transport, error)
+	var newTransport func(id string, allowExternal bool) (model.Transport, error)
 	var failover func(error) (model.Transport, string)
 	if choice.Mode == account.Subscription {
 		res := buildSubscriptionTransport(modelID)
@@ -199,8 +220,23 @@ func tuiOptions() []tui.Option {
 		if res.Blocked != "" {
 			return opts
 		}
-		sub := res.Transport
-		newTransport = func(bool) (model.Transport, error) { return sub, nil }
+		// Building a subscription transport runs the bootstrap call, so one is kept
+		// per model and reused across turns.
+		var subMu sync.Mutex
+		subs := map[string]model.Transport{modelID: res.Transport}
+		newTransport = func(id string, _ bool) (model.Transport, error) {
+			subMu.Lock()
+			defer subMu.Unlock()
+			if t, ok := subs[id]; ok {
+				return t, nil
+			}
+			r := buildSubscriptionTransport(id)
+			if r.Blocked != "" {
+				return nil, fmt.Errorf("%s", r.Blocked)
+			}
+			subs[id] = r.Transport
+			return r.Transport, nil
+		}
 		if hasActive {
 			failover = func(err error) (model.Transport, string) {
 				fix, latched := latchTOSViolation(store, active.ID, err)
@@ -215,11 +251,11 @@ func tuiOptions() []tui.Option {
 		if apiKey == "" {
 			return opts // no credential yet; first-run key capture (keySink) is wired
 		}
-		newTransport = func(allowExternal bool) (model.Transport, error) {
-			return apiKeyTransport(mcpEnv, modelID, apiKey, allowExternal && webSearchEnabled())
+		newTransport = func(id string, allowExternal bool) (model.Transport, error) {
+			return apiKeyTransport(mcpEnv, id, apiKey, allowExternal && webSearchEnabled())
 		}
 	}
-	return append(opts, tui.WithRunner(tuiRunner(cwd, modelID, newTransport, mcpEnv, failover, modeOf, convo)))
+	return append(opts, tui.WithRunner(tuiRunner(cwd, newTransport, mcpEnv, failover, settings, convo)))
 }
 
 // apiKeyTransport builds the api-key transport for the TUI, with the MCP tool
@@ -252,7 +288,7 @@ func storeAPIKey(key string) error {
 // same read-only logic the CLI subcommands use and returning the text to show. It
 // returns (_, false) for a command it does not own, so the TUI falls back to the
 // command's one-line help.
-func commandInfo(cwd, modelID string) func(name, arg string) (string, bool) {
+func commandInfo(cwd string, modelOf func() string) func(name, arg string) (string, bool) {
 	return func(name, arg string) (string, bool) {
 		var b strings.Builder
 		switch name {
@@ -263,7 +299,7 @@ func commandInfo(cwd, modelID string) func(name, arg string) (string, bool) {
 		case "/mcp":
 			cmdMCPManage(cli.Invocation{Command: "list"}, &b)
 		case "/model":
-			fmt.Fprintf(&b, "model: %s  (change with: gty config set model.default <id>)", modelID)
+			fmt.Fprintf(&b, "model: %s", modelOf())
 		case "/policy":
 			if arg == "" {
 				fmt.Fprint(&b, "check an action with /policy <command> — e.g. /policy rm -rf /")
@@ -358,16 +394,22 @@ func (c *tuiConvo) rewind() (string, error) {
 	return "rewound the last turn — files and conversation restored", nil
 }
 
-func tuiRunner(cwd, modelID string, newTransport func(allowExternal bool) (model.Transport, error), mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), modeOf func() string, convo *tuiConvo) tui.Runner {
+// tuiSettings are the per-turn session settings the TUI controls.
+type tuiSettings struct {
+	mode, model, think func() string
+}
+
+func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (model.Transport, error), mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), set tuiSettings, convo *tuiConvo) tui.Runner {
 	tuiSession, tuiSessionID := startSession(cwd)
 	tuiEnv := envSnapshot(cwd)
 	return func(ctx context.Context, promptText string) <-chan tui.SessionEvent {
 		ch := make(chan tui.SessionEvent, 16)
-		mode := runtime.PermissionMode(modeOf())
-		// Rebuild the transport for the current mode so a switch to plan drops the
-		// server-side web tools (TOOL-3, §12.2): they run outside the sandbox and the
-		// permission gate, and plan mode must make no such call.
-		transport, terr := newTransport(mode.AllowsExternalTools())
+		mode := runtime.PermissionMode(set.mode())
+		modelID := set.model()
+		// Rebuild the transport for the current model and mode, so /model applies and
+		// a switch to plan drops the server-side web tools (TOOL-3, §12.2): they run
+		// outside the sandbox and the permission gate, and plan mode makes no such call.
+		transport, terr := newTransport(modelID, mode.AllowsExternalTools())
 		if terr != nil {
 			go func() { ch <- tui.EvErr{Err: terr}; close(ch) }()
 			return ch
@@ -377,8 +419,9 @@ func tuiRunner(cwd, modelID string, newTransport func(allowExternal bool) (model
 			go func() { ch <- tui.EvErr{Err: err}; close(ch) }()
 			return ch
 		}
-		l.Mode = mode      // the mode the user chose (TUI-11)
-		l.Logger = diagLog // diagnostic log (LOG-1)
+		l.Mode = mode                                 // the mode the user chose (TUI-11)
+		l.Thinking = model.ThinkingLevel(set.think()) // the thinking level the user chose (MODEL-5)
+		l.Logger = diagLog                            // diagnostic log (LOG-1)
 		hist, editHist, turn := convo.begin()
 		l.History = hist            // continue the conversation (SESS-1)
 		l.Exec.Edit.Hist = editHist // record edits so /rewind can undo them (EDIT-10)

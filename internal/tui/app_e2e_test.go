@@ -218,19 +218,23 @@ type errTest string
 
 func (e errTest) Error() string { return string(e) }
 
-func TestTUI_SlashHelpPanel(t *testing.T) {
+func TestTUI_SlashHelpOpensPicker(t *testing.T) {
 	m := New(true)
 	m = typeStr(m, "/help")
 	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
-	if m.phase != phaseHelp {
-		t.Fatalf("phase = %d, want the help panel", m.phase)
+	if m.picker == nil {
+		t.Fatal("/help did not open the command picker")
 	}
-	if !strings.Contains(m.View(), "/plugins") {
-		t.Fatalf("help panel does not list commands:\n%s", m.View())
+	if !strings.Contains(m.View(), "/account") {
+		t.Fatalf("help picker does not list commands:\n%s", m.View())
+	}
+	m = typeStr(m, "plug") // typing filters the picker
+	if !strings.Contains(m.View(), "/plugins") || strings.Contains(m.View(), "/account") {
+		t.Fatalf("typing did not filter the picker:\n%s", m.View())
 	}
 	m = upd(m, tea.KeyMsg{Type: tea.KeyEsc})
-	if m.phase != phaseFirstRun {
-		t.Fatalf("esc did not close the help panel")
+	if m.picker != nil {
+		t.Fatal("esc did not close the help picker")
 	}
 }
 
@@ -433,7 +437,7 @@ func TestTUI_ModeSwitchClearsAutoApprove(t *testing.T) {
 	}
 }
 
-func TestTUI_StatusLineAndTokens(t *testing.T) {
+func TestTUI_InputShelvesShowModeModelTokens(t *testing.T) {
 	runner := func(ctx context.Context, p string) <-chan SessionEvent {
 		ch := make(chan SessionEvent, 2)
 		ch <- EvDone{Outcome: "done", Text: "hi", Tokens: 1500}
@@ -441,8 +445,10 @@ func TestTUI_StatusLineAndTokens(t *testing.T) {
 		return ch
 	}
 	m := New(true, WithContext("gemini-test", "auto", "/w"), WithRunner(runner))
-	if !strings.Contains(m.statusLine(), "gemini-test") || !strings.Contains(m.statusLine(), "auto") {
-		t.Fatalf("status line missing model/mode: %q", m.statusLine())
+	m = upd(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	box := m.inputBox("")
+	if !strings.Contains(box, "auto") || !strings.Contains(box, "gemini-test") {
+		t.Fatalf("input shelves missing mode chip / model:\n%s", box)
 	}
 	m = typeStr(m, "hi")
 	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
@@ -450,8 +456,8 @@ func TestTUI_StatusLineAndTokens(t *testing.T) {
 	if m.sessionTokens != 1500 {
 		t.Fatalf("sessionTokens = %d, want 1500", m.sessionTokens)
 	}
-	if !strings.Contains(m.statusLine(), "1.5k tokens") {
-		t.Fatalf("status line missing tokens: %q", m.statusLine())
+	if !strings.Contains(m.inputBox(""), "1.5k tokens") {
+		t.Fatalf("bottom shelf missing tokens:\n%s", m.inputBox(""))
 	}
 }
 
@@ -495,5 +501,79 @@ func TestTUI_PaletteWindowCapsRows(t *testing.T) {
 	rows := strings.Count(m.viewPalette(), "\n") + 1
 	if rows > paletteWindow+1 {
 		t.Fatalf("palette shows %d lines, want at most %d (a %d-row window + a position line)", rows, paletteWindow+1, paletteWindow)
+	}
+}
+
+func TestTUI_ModelPickerSwitchesModel(t *testing.T) {
+	var got string
+	m := New(true, WithContext("gemini-a", "ask", "/w"),
+		WithModelControl([]ModelChoice{{ID: "gemini-a", Detail: "first"}, {ID: "gemini-b", Detail: "second"}},
+			func(s string) { got = s }))
+	m = typeStr(m, "/model")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.picker == nil {
+		t.Fatal("/model did not open a picker")
+	}
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyDown})
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if got != "gemini-b" || m.model != "gemini-b" || m.picker != nil {
+		t.Fatalf("model pick: set=%q model=%q picker open=%v", got, m.model, m.picker != nil)
+	}
+}
+
+func TestTUI_ThinkPickerSetsLevel(t *testing.T) {
+	var got = "unset"
+	m := New(true, WithContext("gemini-a", "ask", "/w"),
+		WithThinkControl(func(string) []string { return []string{"low", "medium", "high"} },
+			func(s string) { got = s }))
+	m = typeStr(m, "/think")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.picker == nil {
+		t.Fatal("/think did not open a picker")
+	}
+	m = typeStr(m, "high") // filter, then pick
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if got != "high" || m.think != "high" {
+		t.Fatalf("think pick: set=%q think=%q", got, m.think)
+	}
+	m = typeStr(m, "/think xhigh")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.think != "high" {
+		t.Fatalf("an unsupported level was applied: %q", m.think)
+	}
+}
+
+func TestTUI_ModePickerSetsMode(t *testing.T) {
+	var got string
+	m := New(true, WithModeControl("ask", func(s string) { got = s }))
+	m = typeStr(m, "/mode")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.picker == nil {
+		t.Fatal("/mode did not open a picker")
+	}
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyDown}) // ask → accept-edits
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if got != "accept-edits" || m.mode != "accept-edits" {
+		t.Fatalf("mode pick: set=%q mode=%q", got, m.mode)
+	}
+}
+
+func TestTUI_CtrlCStopsRunningTurn(t *testing.T) {
+	var ctxSeen context.Context
+	runner := func(ctx context.Context, p string) <-chan SessionEvent {
+		ctxSeen = ctx
+		return make(chan SessionEvent)
+	}
+	m := New(true, WithRunner(runner))
+	m = typeStr(m, "go")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	if ctxSeen == nil || ctxSeen.Err() == nil {
+		t.Fatal("ctrl+c did not stop the running turn")
+	}
+	if cmd != nil {
+		if _, quit := cmd().(tea.QuitMsg); quit {
+			t.Fatal("ctrl+c quit the app instead of stopping the turn")
+		}
 	}
 }

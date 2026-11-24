@@ -744,3 +744,22 @@ func TestE2E_DiagnosticLogWritten(t *testing.T) {
 		t.Fatalf("diagnostic log missing the run lifecycle (LOG-1):\n%s", s)
 	}
 }
+
+func TestE2E_ThinkingConfigOnlyWhenSet(t *testing.T) {
+	l, _, f := apiLoop(t, fakeReply{text: "a"}, fakeReply{text: "b"}, fakeReply{text: "c"})
+	runLoop(t, l, "default")
+	l.Thinking = model.ThinkingHigh
+	runLoop(t, l, "high")
+	l.Thinking = model.ThinkingXHigh // subscription-only: the public API must not get it
+	runLoop(t, l, "xhigh")
+	reqs := f.requests()
+	if strings.Contains(string(reqs[0]), "thinkingConfig") {
+		t.Fatalf("thinkingConfig sent with no level set:\n%s", reqs[0])
+	}
+	if !strings.Contains(string(reqs[1]), `"thinkingConfig":{"thinkingLevel":"HIGH"}`) {
+		t.Fatalf("thinkingConfig HIGH missing:\n%s", reqs[1])
+	}
+	if strings.Contains(string(reqs[2]), "thinkingConfig") {
+		t.Fatalf("xhigh reached the public API:\n%s", reqs[2])
+	}
+}

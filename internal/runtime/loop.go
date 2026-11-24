@@ -91,6 +91,9 @@ type Loop struct {
 	// loop logs the run's start and outcome and each model request's shape (never
 	// its content), all redacted by the logger (LOG-2).
 	Logger *diag.Logger
+	// Thinking is the per-request reasoning effort (MODEL-5); "" leaves the model's
+	// own default in place and sends no thinking config.
+	Thinking model.ThinkingLevel
 
 	gate  loop.Gate
 	spent loop.Spent
@@ -163,7 +166,7 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 			l.record(session.EventCompaction, map[string]any{"turns": len(contents)})
 		}
 
-		req := model.Request{Model: l.Model, System: l.System, Contents: contents}
+		req := model.Request{Model: l.Model, System: l.System, Contents: contents, Config: model.GenerationConfig{Thinking: l.Thinking}}
 		modelParts, text, usage, err := l.callModel(ctx, req)
 		if err != nil {
 			if l.Failover != nil {

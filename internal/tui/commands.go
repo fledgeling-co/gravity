@@ -128,8 +128,7 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 
 	switch name {
 	case "/help":
-		m.phase = phaseHelp
-		return m, nil
+		return m.openPicker(m.helpPicker()), nil
 	case "/login", "/key":
 		if m.keySink == nil {
 			m.note("key entry is not available in this session")
@@ -147,13 +146,37 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "/mode":
 		if arg == "" {
-			return m.cycleMode(), nil
+			return m.openPicker(m.modePicker()), nil
 		}
 		if !validMode(arg) {
 			m.note("unknown mode " + arg + " — use ask, accept-edits, auto or plan")
 			return m, nil
 		}
 		return m.setMode(arg), nil
+	case "/model":
+		if m.modelSet == nil {
+			break // no model control wired: fall through to the info provider
+		}
+		if arg != "" {
+			return m.setModel(arg), nil
+		}
+		return m.openPicker(m.modelPicker()), nil
+	case "/think":
+		if m.thinkSet == nil {
+			break
+		}
+		if arg != "" {
+			level := arg
+			if level == "default" {
+				level = ""
+			}
+			if level != "" && !m.supportsThink(level) {
+				m.note("thinking level " + arg + " is not supported by " + m.model)
+				return m, nil
+			}
+			return m.setThink(level), nil
+		}
+		return m.openPicker(m.thinkPicker()), nil
 	case "/rewind":
 		if m.rewind == nil {
 			m.note("rewind is not available in this session")
@@ -187,18 +210,6 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 // note appends a dim informational line to the transcript.
 func (m *Model) note(s string) {
 	m.transcript = append(m.transcript, m.st.Dim.Render("· "+s))
-}
-
-// viewHelp renders the /help panel: every command with its one-line help.
-func (m Model) viewHelp() string {
-	var b strings.Builder
-	b.WriteString(m.st.Accent.Render("commands"))
-	b.WriteString("\n\n")
-	for _, c := range allCommands {
-		b.WriteString("  " + m.st.Text.Render(pad(c, 15)) + m.st.Dim.Render(commandHelp[c]) + "\n")
-	}
-	b.WriteString("\n" + m.st.Dim.Render("esc or q to close"))
-	return "\n" + b.String() + "\n"
 }
 
 // viewPalette renders the command palette under the input (TUI-14): the matching
@@ -250,4 +261,17 @@ func pad(s string, n int) string {
 		return s + " "
 	}
 	return s + strings.Repeat(" ", n-len(s))
+}
+
+// supportsThink reports whether the current model accepts a thinking level.
+func (m Model) supportsThink(level string) bool {
+	if m.thinkLevels == nil {
+		return false
+	}
+	for _, l := range m.thinkLevels(m.model) {
+		if l == level {
+			return true
+		}
+	}
+	return false
 }

@@ -8,7 +8,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -21,17 +20,15 @@ import (
 
 const (
 	splashW = 72
-	splashH = 16
+	splashH = 9 // the launch animation plays in the header rows (TUI-19)
 	fps     = 30
 )
 
 type phase int
 
 const (
-	phaseSplash phase = iota
-	phaseFirstRun
+	phaseFirstRun phase = iota
 	phasePlugins
-	phaseHelp
 )
 
 type tickMsg struct{}
@@ -103,6 +100,12 @@ type Model struct {
 	approvalReply    chan bool                             // the loop goroutine blocks on this
 	autoApprove      bool                                  // "yes, and don't ask again this session" (non-destructive only)
 	cwd, model, mode string
+	think            string                // thinking level; "" = the model's default (MODEL-5)
+	models           []ModelChoice         // offered by the /model picker
+	modelSet         func(string)          // apply a model change to the runner
+	thinkSet         func(string)          // apply a thinking-level change to the runner
+	thinkLevels      func(string) []string // the levels a model supports, for /think
+	picker           *picker               // an open /help, /model, /mode or /think list
 	input            string
 	palette          []string // command-palette matches for the current input (TUI-14)
 	paletteIdx       int
@@ -206,6 +209,48 @@ func WithRewind(fn func() (string, error)) Option {
 	return func(m *Model) { m.rewind = fn }
 }
 
+// ModelChoice is a model offered by the /model picker.
+type ModelChoice struct {
+	ID     string
+	Detail string
+}
+
+// WithModelControl wires /model: the models offered and the function that applies
+// a pick to the runner for the next turn.
+func WithModelControl(choices []ModelChoice, set func(string)) Option {
+	return func(m *Model) { m.models, m.modelSet = choices, set }
+}
+
+// WithThinkControl wires /think: levels reports what a model supports, and set
+// applies a pick ("" = the model's default) to the runner for the next turn.
+func WithThinkControl(levels func(model string) []string, set func(string)) Option {
+	return func(m *Model) { m.thinkLevels, m.thinkSet = levels, set }
+}
+
+// setModel switches the model for the next turn.
+func (m Model) setModel(id string) Model {
+	m.model = id
+	if m.modelSet != nil {
+		m.modelSet(id)
+	}
+	m.note("model: " + id)
+	return m
+}
+
+// setThink sets the thinking level for the next turn ("" = the model's default).
+func (m Model) setThink(level string) Model {
+	m.think = level
+	if m.thinkSet != nil {
+		m.thinkSet(level)
+	}
+	if level == "" {
+		m.note("thinking: the model's default")
+	} else {
+		m.note("thinking: " + level)
+	}
+	return m
+}
+
 // New builds the root model. The splash is skipped when asked, or when the
 // terminal has no colour (the glow and fades need colour to read).
 func New(noSplash bool, opts ...Option) Model {
@@ -256,14 +301,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.Type == tea.KeyCtrlC {
+		resume := false
 		if m.approvalReply != nil {
 			select {
-			case m.approvalReply <- false: // decline a pending approval before quitting
+			case m.approvalReply <- false: // decline a pending approval
 			default:
 			}
+			m.approving, m.approvalReply = false, nil
+			resume = true // the event pump paused for the approval; restart it
 		}
-		if m.cancel != nil {
+		// ctrl+c stops a running turn (the keybar's "ctrl+c stop"); idle, it quits.
+		if m.running && m.cancel != nil {
 			m.cancel()
+			if resume {
+				return m, waitForEvent(m.evCh)
+			}
+			return m, nil
 		}
 		return m, tea.Quit
 	}
@@ -274,11 +327,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.phase == phasePlugins {
 		return m.handlePluginsKey(msg)
 	}
-	if m.phase == phaseHelp {
-		if msg.Type == tea.KeyEsc || (msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == 'q') {
-			m.phase = phaseFirstRun
-		}
-		return m, nil
+	if m.picker != nil {
+		return m.handlePickerKey(msg)
 	}
 	// shift+tab cycles the permission mode (TUI-11), idle only.
 	if msg.Type == tea.KeyShiftTab && !m.running {
@@ -498,162 +548,80 @@ func (m Model) View() string {
 	if m.phase == phasePlugins {
 		return m.viewPlugins()
 	}
-	if m.phase == phaseHelp {
-		return m.pin(m.viewHelp())
-	}
-	cw := m.w - 2
-	if cw < 20 {
-		cw = 78
-	}
-	// The scrolling region above the footer: the first-run header (with the launch
-	// animation) when the conversation is empty, otherwise the transcript.
+	w := m.width()
+	// The top region: the first-run header (with the launch animation above it
+	// while it plays) when the conversation is empty, otherwise the transcript and
+	// the reply streaming in. Lines are wrapped to the width so the height
+	// arithmetic matches what the terminal draws.
 	var top []string
 	if len(m.transcript) == 0 && !m.running {
-		header := firstrun.View(m.st, cw, firstrun.Context{
-			Model: m.model, Mode: m.mode, Dir: m.cwd, Anim: m.animFrame()})
+		header := firstrun.View(m.st, w, firstrun.Context{
+			Model: m.model, Thinking: m.think, Dir: m.cwd, Anim: m.animFrame()})
 		top = strings.Split(header, "\n")
 	} else {
-		top = m.transcript
+		entries := m.transcript
+		if m.running && m.cur.Len() > 0 {
+			entries = append(append([]string{}, entries...), m.st.Text.Render(m.cur.String()))
+		}
+		top = m.wrapLines(entries)
 	}
-	// Inline renderer: everything is in the normal buffer (selectable and copyable),
-	// bounded to the terminal height so the view never overflows, footer at the
-	// bottom. When the top does not fit, its leading lines (the animation first)
-	// drop off.
-	footer := m.renderFooter()
-	avail := m.h
-	if avail <= 0 {
-		avail = 1 << 20 // untouched height (tests, or before the first size): show all
+	footer := strings.Split(m.renderFooter(), "\n")
+
+	// Inline renderer: the header sits at the top and the input at the bottom with
+	// empty space between (design of record main-empty), all in the normal buffer
+	// so it can be selected and copied. When the top does not fit, its oldest lines
+	// (the animation first) drop off; the view never exceeds the terminal height.
+	if m.h > 0 {
+		room := m.h - len(footer)
+		if room < 0 {
+			room = 0
+		}
+		if len(top) > room {
+			top = top[len(top)-room:]
+		}
+		for len(top) < room {
+			top = append(top, "")
+		}
 	}
-	room := avail - lineCount(footer) - 1
-	if room < 0 {
-		room = 0
-	}
-	if len(top) > room {
-		top = top[len(top)-room:]
-	}
-	var b strings.Builder
-	for _, line := range top {
-		b.WriteString(line)
-		b.WriteByte('\n')
-	}
-	b.WriteString(footer)
-	return m.pin(b.String())
+	return strings.Join(append(top, footer...), "\n")
 }
 
-// animFrame renders the current launch-animation frame for the first-run header,
-// or "" when the animation is disabled.
+// animFrame renders the launch animation's current frame while it plays; once it
+// settles it resolves to the static header (TUI-19), so the wordmark appears once.
 func (m Model) animFrame() string {
-	if m.noSplash {
+	if m.noSplash || m.anim.Done(m.frame) {
 		return ""
 	}
 	return m.anim.RenderANSI(m.frame, m.caps)
 }
 
-// inputLine renders the prompt input as a full-width bordered box (TUI-6).
-func (m Model) inputLine(content string) string {
-	w := m.w
-	if w < 24 {
-		w = 80
-	}
-	return m.st.Focus.Width(w - 2).Render(m.st.Accent.Render("› ") + m.st.Text.Render(content))
-}
-
-// renderFooter renders the live region below the scrolling content: the model's
-// streaming reply and the running/approval indicator, or the command palette (if
-// open) above a full-width input, with the api-key prompt or status line.
+// renderFooter renders the region pinned to the bottom: an open picker or the
+// command palette, the running/approval status line (while a turn runs), the
+// api-key prompt or the full-width input with its shelves, and the keybar.
 func (m Model) renderFooter() string {
-	if m.running {
-		var b strings.Builder
-		if t := m.cur.String(); t != "" {
-			b.WriteString(m.st.Text.Render(t))
-			b.WriteByte('\n')
-		}
-		if m.approving {
-			b.WriteString(m.approvalDialog())
-		} else {
-			b.WriteString(m.st.Dim.Render("⏺ running… (esc to interrupt)"))
-		}
-		return b.String()
+	var parts []string
+	switch {
+	case m.picker != nil:
+		parts = append(parts, m.viewPicker())
+	case len(m.palette) > 0:
+		parts = append(parts, m.viewPalette())
 	}
-	var b strings.Builder
-	if pal := m.viewPalette(); pal != "" {
-		b.WriteString(pal)
-		b.WriteByte('\n')
+	if m.running {
+		if m.approving {
+			parts = append(parts, m.approvalDialog())
+		} else {
+			parts = append(parts, m.st.Dim.Render("⏺ running…  esc or ctrl+c to stop"))
+		}
 	}
 	if m.showKeyEntry() {
-		b.WriteString(m.st.Text.Render("Paste your Gemini API key and press enter:"))
-		b.WriteByte('\n')
-		b.WriteString(m.inputLine(strings.Repeat("•", len([]rune(m.input)))))
+		parts = append(parts, m.st.Text.Render("Paste your Gemini API key and press enter — create one at https://aistudio.google.com/apikey"))
+		parts = append(parts, m.inputBox(strings.Repeat("•", len([]rune(m.input)))))
 		if m.authStatus != "" {
-			b.WriteString("\n" + m.st.Dim.Render(m.authStatus))
+			parts = append(parts, m.st.Dim.Render(m.authStatus))
 		}
-		return b.String()
+	} else {
+		parts = append(parts, m.inputBox(m.input))
 	}
-	b.WriteString(m.inputLine(m.input))
-	b.WriteString("\n" + m.statusLine())
-	return b.String()
-}
-
-// statusLine renders a truthful status line (TUI-7): the model, the permission
-// mode, and the session's token use once any has been counted. Fields the TUI
-// cannot yet measure (quota, context fill) are omitted rather than shown as zero.
-func (m Model) statusLine() string {
-	model := m.model
-	if model == "" {
-		model = "gemini"
-	}
-	mode := m.mode
-	if mode == "" {
-		mode = "ask"
-	}
-	line := model + "  ·  " + mode
-	if m.sessionTokens >= 1000 {
-		line += fmt.Sprintf("  ·  %.1fk tokens", float64(m.sessionTokens)/1000)
-	} else if m.sessionTokens > 0 {
-		line += fmt.Sprintf("  ·  %d tokens", m.sessionTokens)
-	}
-	return m.st.Dim.Render(line)
-}
-
-// lineCount counts the display lines in s.
-func lineCount(s string) int { return strings.Count(s, "\n") + 1 }
-
-// pin pads the top so content sits at the bottom of the alt-screen viewport, so
-// the input stays on the prompt line rather than floating at the top of an empty
-// screen (TUI-6). When content is taller than the viewport it is returned as-is.
-func (m Model) pin(content string) string {
-	if m.h <= 0 {
-		return content
-	}
-	lines := strings.Count(content, "\n") + 1
-	if pad := m.h - lines; pad > 0 {
-		return strings.Repeat("\n", pad) + content
-	}
-	return content
-}
-
-// center pads a block of blockW×blockH so it sits in the middle of w×h.
-func center(block string, blockW, blockH, w, h int) string {
-	if w <= 0 || h <= 0 {
-		return block
-	}
-	left := (w - blockW) / 2
-	if left < 0 {
-		left = 0
-	}
-	top := (h - blockH) / 2
-	if top < 0 {
-		top = 0
-	}
-	pad := strings.Repeat(" ", left)
-	var b strings.Builder
-	b.WriteString(strings.Repeat("\n", top))
-	for i, line := range strings.Split(block, "\n") {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(pad)
-		b.WriteString(line)
-	}
-	return b.String()
+	parts = append(parts, m.keybar())
+	return strings.Join(parts, "\n")
 }

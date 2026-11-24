@@ -47,7 +47,25 @@ type sysInstruction struct {
 }
 
 type genConfig struct {
-	MaxOutputTokens int `json:"maxOutputTokens,omitempty"`
+	MaxOutputTokens int             `json:"maxOutputTokens,omitempty"`
+	ThinkingConfig  *apiThinkConfig `json:"thinkingConfig,omitempty"`
+}
+
+// apiThinkConfig is generationConfig.thinkingConfig on the public API (MODEL-5):
+// the same field the Cloud Code envelope carries, with the level as an uppercase
+// enum name. Sent only when the user picked a level; otherwise the model's own
+// default applies and the field is omitted.
+type apiThinkConfig struct {
+	ThinkingLevel string `json:"thinkingLevel"`
+}
+
+// apiThinking maps a thinking level to the public-API config, or nil when unset
+// or not accepted by the public API (xhigh is subscription-only, MODEL-5).
+func apiThinking(l model.ThinkingLevel) *apiThinkConfig {
+	if l == "" || !l.PublicAPIValid() {
+		return nil
+	}
+	return &apiThinkConfig{ThinkingLevel: strings.ToUpper(string(l))}
 }
 
 // BuildAPIKeyTransport builds the transport for an api-key account (AUTH-16). The
@@ -71,7 +89,7 @@ func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string, web
 			toolBlocks := []any{apiToolBlock{FunctionDeclarations: append(tools.FunctionDeclarations(), extraDecls...)}}
 			body := apiKeyBody{
 				Contents:         r.Contents,
-				GenerationConfig: genConfig{MaxOutputTokens: r.Config.MaxOutputTokens},
+				GenerationConfig: genConfig{MaxOutputTokens: r.Config.MaxOutputTokens, ThinkingConfig: apiThinking(r.Config.Thinking)},
 			}
 			if webSearch {
 				for _, b := range tools.WebSearchToolBlocks() {
