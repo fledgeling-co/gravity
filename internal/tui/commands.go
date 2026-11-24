@@ -144,6 +144,15 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "/quit":
 		return m, tea.Quit
+	case "/mode":
+		if arg == "" {
+			return m.cycleMode(), nil
+		}
+		if !validMode(arg) {
+			m.note("unknown mode " + arg + " — use ask, accept-edits, auto or plan")
+			return m, nil
+		}
+		return m.setMode(arg), nil
 	}
 
 	// A command backed by cmd-layer data is answered by the info provider and

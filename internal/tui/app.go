@@ -56,10 +56,19 @@ type EvDone struct {
 // EvErr ends a turn with an error.
 type EvErr struct{ Err error }
 
-func (EvText) sessionEvent() {}
-func (EvTool) sessionEvent() {}
-func (EvDone) sessionEvent() {}
-func (EvErr) sessionEvent()  {}
+// EvApproval asks the user to approve a tool call (TUI-10). The loop goroutine
+// blocks on Reply until the UI sends the decision, so a headless-style auto-deny
+// never happens in the TUI — the user is actually asked.
+type EvApproval struct {
+	Prompt string
+	Reply  chan bool
+}
+
+func (EvText) sessionEvent()     {}
+func (EvTool) sessionEvent()     {}
+func (EvDone) sessionEvent()     {}
+func (EvErr) sessionEvent()      {}
+func (EvApproval) sessionEvent() {}
 
 // Runner starts a turn for a prompt and returns a channel of events; it closes
 // the channel after an EvDone or EvErr. ctx cancellation interrupts the turn
@@ -82,6 +91,11 @@ type Model struct {
 	info             func(name, arg string) (string, bool) // data-backed slash commands (TUI-14)
 	authStatus       string                                // status/error under the key prompt
 	capturingKey     bool                                  // /login asked to (re)enter a key
+	modeSet          func(string)                          // apply a permission-mode change to the runner
+	approving        bool                                  // a tool call awaits the user's decision (TUI-10)
+	approvalText     string                                // what is being approved
+	approvalReply    chan bool                             // the loop goroutine blocks on this
+	autoApprove      bool                                  // "yes, and don't ask again this session"
 	cwd, model, mode string
 	input            string
 	palette          []string // command-palette matches for the current input (TUI-14)
@@ -130,6 +144,51 @@ func (m Model) showKeyEntry() bool { return m.needKey() || m.capturingKey }
 // not import the cmd layer. It returns (text, true) when it handled the command.
 func WithCommandInfo(info func(name, arg string) (string, bool)) Option {
 	return func(m *Model) { m.info = info }
+}
+
+// modeCycle is the order shift+tab and /mode step through (TUI-11).
+var modeCycle = []string{"ask", "accept-edits", "auto", "plan"}
+
+// WithModeControl wires permission-mode switching: cur is the mode shown in the
+// header at start, and set applies a change to the runner for the next turn.
+func WithModeControl(cur string, set func(string)) Option {
+	return func(m *Model) {
+		if cur != "" {
+			m.mode = cur
+		}
+		m.modeSet = set
+	}
+}
+
+// setMode applies a permission mode (TUI-11): updates the header and the runner.
+func (m Model) setMode(mode string) Model {
+	m.mode = mode
+	if m.modeSet != nil {
+		m.modeSet(mode)
+	}
+	m.note("permission mode: " + mode)
+	return m
+}
+
+// cycleMode advances to the next permission mode (shift+tab, TUI-11).
+func (m Model) cycleMode() Model {
+	i := 0
+	for j, mode := range modeCycle {
+		if mode == m.mode {
+			i = j
+			break
+		}
+	}
+	return m.setMode(modeCycle[(i+1)%len(modeCycle)])
+}
+
+func validMode(s string) bool {
+	for _, mode := range modeCycle {
+		if mode == s {
+			return true
+		}
+	}
+	return false
 }
 
 // New builds the root model. The splash is skipped when asked, or when the
@@ -188,10 +247,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.Type == tea.KeyCtrlC {
+		if m.approvalReply != nil {
+			select {
+			case m.approvalReply <- false: // decline a pending approval before quitting
+			default:
+			}
+		}
 		if m.cancel != nil {
 			m.cancel()
 		}
 		return m, tea.Quit
+	}
+	// A pending approval takes the next key (TUI-10), even while a turn runs.
+	if m.approving {
+		return m.handleApprovalKey(msg)
 	}
 	if m.phase == phaseSplash {
 		m.phase = phaseFirstRun // any key skips the splash
@@ -205,6 +274,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.phase = phaseFirstRun
 		}
 		return m, nil
+	}
+	// shift+tab cycles the permission mode (TUI-11), idle only.
+	if msg.Type == tea.KeyShiftTab && !m.running {
+		return m.cycleMode(), nil
 	}
 	// Esc: interrupt a running turn, else clear the input and close the palette.
 	if msg.Type == tea.KeyEsc {
@@ -332,8 +405,64 @@ func (m Model) handleEvent(ev SessionEvent) (tea.Model, tea.Cmd) {
 		m.cancel = nil
 		m.evCh = nil
 		return m, nil
+	case EvApproval:
+		// Auto-approve when the user chose "don't ask again this session"; otherwise
+		// surface the dialog and stop pumping until they decide.
+		if m.autoApprove {
+			e.Reply <- true
+			return m, waitForEvent(m.evCh)
+		}
+		m.approving = true
+		m.approvalText = e.Prompt
+		m.approvalReply = e.Reply
+		return m, nil
 	}
 	return m, nil
+}
+
+// handleApprovalKey takes the user's decision on a pending tool-call approval
+// (TUI-10): 1/y/enter approve, 2/a approve and stop asking this session, 3/n/esc
+// decline. The decision is sent back to the blocked loop goroutine.
+func (m Model) handleApprovalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	decide := func(yes, remember bool) (tea.Model, tea.Cmd) {
+		if m.approvalReply != nil {
+			m.approvalReply <- yes
+		}
+		if remember {
+			m.autoApprove = true
+		}
+		m.approving = false
+		m.approvalReply = nil
+		m.approvalText = ""
+		if yes {
+			m.note("approved")
+		} else {
+			m.note("declined")
+		}
+		return m, waitForEvent(m.evCh)
+	}
+	switch {
+	case msg.Type == tea.KeyEnter:
+		return decide(true, false)
+	case msg.Type == tea.KeyEsc:
+		return decide(false, false)
+	case msg.Type == tea.KeyRunes && len(msg.Runes) == 1:
+		switch msg.Runes[0] {
+		case '1', 'y', 'Y':
+			return decide(true, false)
+		case '2', 'a', 'A':
+			return decide(true, true)
+		case '3', 'n', 'N':
+			return decide(false, false)
+		}
+	}
+	return m, nil
+}
+
+// approvalDialog renders the inline approval prompt (TUI-10).
+func (m Model) approvalDialog() string {
+	return m.st.Strong.Render("approve? ") + m.st.Text.Render(m.approvalText) + "\n" +
+		m.st.Dim.Render("  1 yes   2 yes, don't ask again   3 no   (enter = yes, esc = no)")
 }
 
 // waitForEvent reads the next event from the turn's channel. A closed channel
@@ -382,7 +511,21 @@ func (m Model) View() string {
 			b.WriteString(m.st.Text.Render(t))
 			b.WriteByte('\n')
 		}
-		b.WriteString(m.st.Dim.Render("⏺ running… (esc to interrupt)"))
+		if m.approving {
+			b.WriteString(m.approvalDialog())
+		} else {
+			b.WriteString(m.st.Dim.Render("⏺ running… (esc to interrupt)"))
+		}
+	} else if m.showKeyEntry() {
+		// A key is being entered mid-session (/login): mask it, never show it in the
+		// clear in the transcript branch.
+		masked := strings.Repeat("•", len([]rune(m.input)))
+		b.WriteString(m.st.Text.Render("Paste your Gemini API key and press enter:"))
+		b.WriteByte('\n')
+		b.WriteString(m.st.Accent.Render("› ") + m.st.Text.Render(masked))
+		if m.authStatus != "" {
+			b.WriteString("\n" + m.st.Dim.Render(m.authStatus))
+		}
 	} else {
 		b.WriteString(m.st.Accent.Render("› ") + m.st.Text.Render(m.input))
 		if pal := m.viewPalette(); pal != "" {

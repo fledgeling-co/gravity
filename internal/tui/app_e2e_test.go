@@ -272,7 +272,11 @@ func TestTUI_LoginCommandAsksForKey(t *testing.T) {
 	sink := func(key string) (Runner, error) {
 		return func(context.Context, string) <-chan SessionEvent { ch := make(chan SessionEvent); close(ch); return ch }, nil
 	}
-	runner := func(ctx context.Context, p string) <-chan SessionEvent { ch := make(chan SessionEvent); close(ch); return ch }
+	runner := func(ctx context.Context, p string) <-chan SessionEvent {
+		ch := make(chan SessionEvent)
+		close(ch)
+		return ch
+	}
 	m := New(true, WithRunner(runner), WithKeyEntry(sink))
 	if m.showKeyEntry() {
 		t.Fatalf("key entry should be hidden while a runner exists")
@@ -296,5 +300,106 @@ func TestTUI_CommandInfoShown(t *testing.T) {
 	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
 	if !strings.Contains(strings.Join(m.transcript, "\n"), "model: gemini-x") {
 		t.Fatalf("command info was not shown: %v", m.transcript)
+	}
+}
+
+func TestTUI_ApprovalApprove(t *testing.T) {
+	reply := make(chan bool, 1)
+	runner := func(ctx context.Context, p string) <-chan SessionEvent {
+		ch := make(chan SessionEvent, 4)
+		ch <- EvApproval{Prompt: "run: rm x", Reply: reply}
+		ch <- EvTool{Name: "run_command", OK: true}
+		ch <- EvDone{Outcome: "done"}
+		close(ch)
+		return ch
+	}
+	m := New(true, WithRunner(runner))
+	m = typeStr(m, "do it")
+	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = drainTurn(m, cmd) // stops at the approval
+	if !m.approving || !strings.Contains(m.View(), "approve?") {
+		t.Fatalf("approval dialog not shown:\n%s", m.View())
+	}
+	m, cmd = updC(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	m = drainTurn(m, cmd)
+	select {
+	case v := <-reply:
+		if !v {
+			t.Fatal("approval sent false for a yes")
+		}
+	default:
+		t.Fatal("no approval decision was sent to the loop")
+	}
+	if m.approving || !strings.Contains(strings.Join(m.transcript, "\n"), "done") {
+		t.Fatalf("turn did not resume after approval: %v", m.transcript)
+	}
+}
+
+func TestTUI_ApprovalDecline(t *testing.T) {
+	reply := make(chan bool, 1)
+	runner := func(ctx context.Context, p string) <-chan SessionEvent {
+		ch := make(chan SessionEvent, 2)
+		ch <- EvApproval{Prompt: "run: rm x", Reply: reply}
+		close(ch)
+		return ch
+	}
+	m := New(true, WithRunner(runner))
+	m = typeStr(m, "go")
+	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = drainTurn(m, cmd)
+	m, cmd = updC(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
+	_ = drainTurn(m, cmd)
+	if v := <-reply; v {
+		t.Fatal("decline sent true")
+	}
+}
+
+func TestTUI_ApprovalRememberAutoApproves(t *testing.T) {
+	r1 := make(chan bool, 1)
+	m := New(true)
+	m.running = true
+	m, _ = updC(m, EvApproval{Prompt: "x", Reply: r1})
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")}) // yes, don't ask again
+	if <-r1 != true || !m.autoApprove {
+		t.Fatal("remember did not set auto-approve")
+	}
+	r2 := make(chan bool, 1)
+	m, _ = updC(m, EvApproval{Prompt: "y", Reply: r2})
+	if <-r2 != true || m.approving {
+		t.Fatal("a later approval was not auto-approved")
+	}
+}
+
+func TestTUI_ModeCycleAndSet(t *testing.T) {
+	var got string
+	m := New(true, WithModeControl("ask", func(s string) { got = s }))
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyShiftTab})
+	if m.mode != "accept-edits" || got != "accept-edits" {
+		t.Fatalf("shift+tab: mode=%q set=%q", m.mode, got)
+	}
+	m = typeStr(m, "/mode auto")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.mode != "auto" || got != "auto" {
+		t.Fatalf("/mode auto: mode=%q set=%q", m.mode, got)
+	}
+}
+
+func TestTUI_LoginKeyMaskedMidSession(t *testing.T) {
+	runner := func(ctx context.Context, p string) <-chan SessionEvent {
+		ch := make(chan SessionEvent, 2)
+		ch <- EvDone{Outcome: "done", Text: "hi"}
+		close(ch)
+		return ch
+	}
+	sink := func(string) (Runner, error) { return runner, nil }
+	m := New(true, WithRunner(runner), WithKeyEntry(sink))
+	m = typeStr(m, "hi")
+	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = drainTurn(m, cmd) // transcript now non-empty
+	m = typeStr(m, "/login")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = typeStr(m, "AIzaSECRET999")
+	if strings.Contains(m.View(), "AIzaSECRET999") {
+		t.Fatalf("the api key is shown in the clear in the transcript branch:\n%s", m.View())
 	}
 }

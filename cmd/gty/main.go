@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -123,6 +124,12 @@ func tuiOptions() []tui.Option {
 	}
 	mcpEnv := buildEnvironment(cwd)
 	webSearch := webSearchEnabled() && runtime.ModeAsk.AllowsExternalTools()
+	// The permission mode the user changes with /mode or shift+tab; the runner reads
+	// it at the start of each turn (TUI-11).
+	var curMode atomic.Value
+	curMode.Store("ask")
+	modeOf := func() string { return curMode.Load().(string) }
+	modeSet := func(s string) { curMode.Store(s) }
 	// The key sink stores a Gemini key in the keychain and returns a wired runner;
 	// it backs both first-run capture and the /login command, so it is always wired.
 	keySink := func(key string) (tui.Runner, error) {
@@ -133,13 +140,14 @@ func tuiOptions() []tui.Option {
 		if err != nil {
 			return nil, err
 		}
-		return tuiRunner(cwd, modelID, t, mcpEnv, nil), nil
+		return tuiRunner(cwd, modelID, t, mcpEnv, nil, modeOf), nil
 	}
 	opts := []tui.Option{
 		tui.WithContext(modelID, "ask", cwd),
 		tui.WithExtensions(newExtManager(cwd)),         // /plugins panel
 		tui.WithKeyEntry(keySink),                      // /login and first-run key capture
 		tui.WithCommandInfo(commandInfo(cwd, modelID)), // /usage, /account, /mcp, /policy, /model
+		tui.WithModeControl("ask", modeSet),            // /mode and shift+tab (TUI-11)
 	}
 
 	// Select the backend by the active account's mode (decision 2026-11-24). A
@@ -186,7 +194,7 @@ func tuiOptions() []tui.Option {
 		}
 		transport = t
 	}
-	return append(opts, tui.WithRunner(tuiRunner(cwd, modelID, transport, mcpEnv, failover)))
+	return append(opts, tui.WithRunner(tuiRunner(cwd, modelID, transport, mcpEnv, failover, modeOf)))
 }
 
 // apiKeyTransport builds the api-key transport for the TUI, with the MCP tool
@@ -247,7 +255,7 @@ func commandInfo(cwd, modelID string) func(name, arg string) (string, bool) {
 // tuiRunner builds the TUI's loop runner over one transport. One session spans
 // the whole interactive conversation (SESS-1). failover is wired only for the
 // subscription backend; nil for api-key.
-func tuiRunner(cwd, modelID string, transport model.Transport, mcpEnv *runtime.Environment, failover func(error) (model.Transport, string)) tui.Runner {
+func tuiRunner(cwd, modelID string, transport model.Transport, mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), modeOf func() string) tui.Runner {
 	tuiSession, tuiSessionID := startSession(cwd)
 	tuiEnv := envSnapshot(cwd)
 	return func(ctx context.Context, promptText string) <-chan tui.SessionEvent {
@@ -256,6 +264,15 @@ func tuiRunner(cwd, modelID string, transport model.Transport, mcpEnv *runtime.E
 		if err != nil {
 			go func() { ch <- tui.EvErr{Err: err}; close(ch) }()
 			return ch
+		}
+		l.Mode = runtime.PermissionMode(modeOf()) // the mode the user chose (TUI-11)
+		// Approval bridges to the UI: the loop blocks on Reply until the user decides,
+		// so an edit or command in ask/accept-edits mode is actually asked, not
+		// silently refused the way a headless run would (TUI-10).
+		l.Approve = func(call model.FunctionCall) bool {
+			reply := make(chan bool, 1)
+			ch <- tui.EvApproval{Prompt: approvalPrompt(call), Reply: reply}
+			return <-reply
 		}
 		l.Session, l.SessionID = tuiSession, tuiSessionID
 		l.EnvSnapshot = tuiEnv    // turn-0 environment context (LOOP-7)
@@ -280,6 +297,18 @@ func tuiRunner(cwd, modelID string, transport model.Transport, mcpEnv *runtime.E
 		}()
 		return ch
 	}
+}
+
+// approvalPrompt renders a tool call for the TUI approval dialog (TUI-10): the
+// command, the path, or the tool name.
+func approvalPrompt(c model.FunctionCall) string {
+	if cmd, _ := c.Args["command"].(string); cmd != "" {
+		return "run: " + cmd
+	}
+	if p, _ := c.Args["path"].(string); p != "" {
+		return c.Name + " " + p
+	}
+	return c.Name
 }
 
 // runHeadless assembles the loop and runs one prompt, returning the CLI-5 exit
