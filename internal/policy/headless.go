@@ -34,19 +34,45 @@ func SuggestRule(a Action) Rule {
 	switch {
 	case a.Command != "":
 		fields := strings.Fields(a.Command)
+		// A shell wrapper or interpreter (bash -c, sh -c, env, xargs, sudo,
+		// python -c, …) carries its real action in its arguments, so a short prefix
+		// would allow anything run through it. For those, suggest the EXACT command.
+		if len(fields) > 0 && isWrapperCommand(fields[0]) {
+			r.CommandPrefix = a.Command
+			break
+		}
 		n := len(fields)
 		if n > 2 {
 			n = 2
 		}
 		r.CommandPrefix = strings.Join(fields[:n], " ")
+	case a.Path != "":
+		// A write/command tool scoped to a path: suggest the tool AND the path, never
+		// a bare tool-wide allow.
+		r.Tool = a.Tool
+		r.PathPrefix = a.Path
 	case a.Tool != "":
 		r.Tool = a.Tool
-	case a.Path != "":
-		r.PathPrefix = a.Path
 	case a.Host != "":
 		r.Host = a.Host
 	}
 	return r
+}
+
+// isWrapperCommand reports whether cmd runs whatever it is given, so a prefix of
+// it would be an over-broad allow. The base name is checked, so /usr/bin/bash and
+// bash both match.
+func isWrapperCommand(cmd string) bool {
+	base := cmd
+	if i := strings.LastIndexByte(base, '/'); i >= 0 {
+		base = base[i+1:]
+	}
+	switch base {
+	case "bash", "sh", "zsh", "fish", "dash", "env", "xargs", "sudo", "doas", "nohup",
+		"nice", "timeout", "python", "python3", "perl", "ruby", "node", "deno", "bun", "eval", "exec":
+		return true
+	}
+	return false
 }
 
 // TruncationNotice tells the reviewer how many bytes were hidden before it saw a

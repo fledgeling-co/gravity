@@ -42,7 +42,18 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 	webSearch := webSearchEnabled() && mode.AllowsExternalTools()
 
 	var transport model.Transport
-	if choice.Mode == account.Subscription {
+	if backend == "gateway" {
+		// OpenAI-compatible gateway backend (MODEL-10): for running inside a bench
+		// whose rows go through the gateway. Config from env: AI_GATEWAY_URL and
+		// AI_GATEWAY_API_KEY.
+		url, key := os.Getenv("AI_GATEWAY_URL"), os.Getenv("AI_GATEWAY_API_KEY")
+		if url == "" || key == "" {
+			fmt.Fprintln(os.Stderr, "gty: --backend gateway needs AI_GATEWAY_URL and AI_GATEWAY_API_KEY")
+			mcpEnv.Close()
+			return nil, nil, outcome.ExitError
+		}
+		transport = &model.GatewayTransport{BaseURL: url, APIKey: key}
+	} else if choice.Mode == account.Subscription {
 		res := buildSubscriptionTransport(modelID)
 		if res.TOSViolation && hasActive && store.MarkTOSDisabled(active.ID) {
 			_ = store.Save(accountsPath())

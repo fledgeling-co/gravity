@@ -218,8 +218,8 @@ func runHeadless(promptText, format, permission, backend string) int {
 		fmt.Fprintf(os.Stderr, "gty: unknown --output-format %q (use text, json or stream-json)\n", format)
 		return outcome.ExitUsage
 	}
-	if backend != "" && backend != "subscription" && backend != "api-key" {
-		fmt.Fprintf(os.Stderr, "gty: unknown --backend %q (use subscription or api-key)\n", backend)
+	if backend != "" && backend != "subscription" && backend != "api-key" && backend != "gateway" {
+		fmt.Fprintf(os.Stderr, "gty: unknown --backend %q (use subscription, api-key or gateway)\n", backend)
 		return outcome.ExitUsage
 	}
 	modelID := defaultModel

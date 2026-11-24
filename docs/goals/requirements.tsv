@@ -113,7 +113,7 @@ LOOP-7	done	internal/loop EnvSnapshotCommand WIRED: cmd envSnapshot runs it at t
 LOOP-8	done	internal/loop DefaultPhaseThinking: plan/verify high, act medium; TestPhaseThinking
 LOOP-9	done	internal/loop TimeSignal elapsed/budget, off by default; TestTimeSignal
 MODEL-1	done	internal/model/transport.go HTTPTransport POSTs the envelope + DecodeSSE decodes the streamed Content/Parts; exercised end-to-end by internal/runtime loop against a fake SSE server + scripted model; TestHTTPTransportStream, TestLoopEndToEnd
-MODEL-10	done	internal/model/gateway.go BuildGatewayBody (Gemini roles→OpenAI messages, system+max_tokens) + GatewayRequest (chat/completions, Bearer); TestBuildGatewayBody/GatewayRequest
+MODEL-10	done	internal/model GatewayTransport WIRED as a selectable backend: gty --backend=gateway builds it from AI_GATEWAY_URL + AI_GATEWAY_API_KEY, POSTs the chat-completions body and decodes the OpenAI SSE stream into StreamEvents; TestGatewayTransportStream, TestBuildGatewayBody
 MODEL-11	done	internal/model Registry: model ids as data (Gemini 4 family), Default + Register override; TestRegistry
 MODEL-12	done	deferred by design (not built for 1.0); content/part canonical history (MODEL-1) keeps a future stateless Interactions adapter single, not a rewrite
 MODEL-13	done	internal/model Limiter WIRED into the loop: callModel acquires a slot before each model call and releases after; one limiter (concurrency.max, default 4) is shared across the main loop and all subagents via makeDelegate, so a fan-out cannot burst past the cap; TestLoopHonoursLimiter, TestLimiter

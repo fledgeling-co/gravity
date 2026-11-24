@@ -41,3 +41,21 @@ func TestTruncationNotice(t *testing.T) {
 		t.Errorf("notice = %q", n)
 	}
 }
+
+func TestSuggestRuleNotOverBroad(t *testing.T) {
+	// a shell wrapper gets the exact command, not a 2-token prefix
+	r := SuggestRule(Action{Tool: "run_command", Command: "bash -c 'rm -rf /'"})
+	if r.CommandPrefix != "bash -c 'rm -rf /'" {
+		t.Errorf("a shell wrapper should suggest the exact command, got %q", r.CommandPrefix)
+	}
+	// a path-scoped tool suggests tool+path, not a bare tool allow
+	r = SuggestRule(Action{Tool: "write_to_file", Path: "src/a.go"})
+	if r.Tool == "" || r.PathPrefix == "" {
+		t.Errorf("a path-scoped tool should suggest tool+path, got %+v", r)
+	}
+	// an ordinary command still gets a bounded prefix
+	r = SuggestRule(Action{Tool: "run_command", Command: "go test ./..."})
+	if r.CommandPrefix != "go test" {
+		t.Errorf("an ordinary command should suggest a 2-token prefix, got %q", r.CommandPrefix)
+	}
+}
