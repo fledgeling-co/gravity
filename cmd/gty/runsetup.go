@@ -105,5 +105,7 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 func loadPolicy(cwd string) policy.Policy {
 	user, _ := policy.LoadFile(filepath.Join(config.ConfigDir(), "policy.json"))
 	repo, _ := policy.LoadFile(filepath.Join(config.RepoOverrideDir(cwd), "policy.json"))
-	return policy.Merge(user, repo)
+	// A repo policy is untrusted (it ships with the code under work): it may only
+	// add Deny/Ask restrictions, never an Allow that lifts an approval (POL-1).
+	return policy.Merge(user, policy.OnlyRestrictions(repo))
 }

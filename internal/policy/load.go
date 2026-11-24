@@ -49,10 +49,37 @@ func LoadFile(path string) (Policy, error) {
 		case "deny":
 			eff = Deny
 		}
-		p.Rules = append(p.Rules, Rule{
+		rule := Rule{
 			Effect: eff, Tool: r.Tool, CommandPrefix: r.CommandPrefix,
 			PathPrefix: r.PathPrefix, Host: r.Host,
-		})
+		}
+		if rule.Effect == Allow && rule.matchesEverything() {
+			continue // a match-everything allow is never intended
+		}
+		p.Rules = append(p.Rules, rule)
 	}
 	return p, nil
+}
+
+// OnlyRestrictions returns a copy of p with its Allow rules removed, so an
+// untrusted source (a repo policy under the code being worked on) may only ADD
+// Deny/Ask restrictions and can never grant an Allow that lifts an approval
+// (POL-1, "repo narrows user"). This is the trust boundary between the user
+// policy (trusted) and a repo policy (untrusted).
+func OnlyRestrictions(p Policy) Policy {
+	var out Policy
+	for _, r := range p.Rules {
+		if r.Effect == Allow {
+			continue
+		}
+		out.Rules = append(out.Rules, r)
+	}
+	return out
+}
+
+// matchesEverything reports whether a rule has no matcher set, so it would match
+// every action. An Allow that matches everything is never intended and is dropped
+// by the loader.
+func (r Rule) matchesEverything() bool {
+	return r.Tool == "" && r.CommandPrefix == "" && r.PathPrefix == "" && r.Host == ""
 }
