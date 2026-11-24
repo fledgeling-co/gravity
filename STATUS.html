@@ -456,14 +456,14 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
 <script type="application/json" id="report-data">
 {
  "project": "gravity",
- "updated": "2026-11-24T18:00:00+11:00",
+ "updated": "2026-11-24T21:00:00+11:00",
  "verdict": {
   "token": "done",
-  "number": "buildable gaps closed",
-  "unit": "loop behaviours wired + tested",
-  "headline": "A decision-panel audit found requirements built but never wired into the running loop; every buildable one is now wired and tested. What's left needs your accounts/credentials.",
-  "run_label": "panel-audit wiring",
-  "head_sha": "7935595"
+  "number": "every buildable point wired",
+  "unit": "must-level reqs reachable + tested",
+  "headline": "A deterministic reachability scan drove out every must-level requirement that was built but unwired; all are now in the running binary and tested. Only billing/grader-gated items remain.",
+  "run_label": "reachability scan → wired",
+  "head_sha": "c376a62"
  },
  "gates": [
   {
@@ -494,7 +494,7 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "name": "Unit tests pass",
    "command": "go test ./...",
    "exit_code": 0,
-   "counts": "39/39",
+   "counts": "42/42",
    "state": "done",
    "kind": "tests"
   },
@@ -554,9 +554,9 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "denominator": 211
   },
   {
-   "axis": "Behaviours the panel found unwired, now wired into the loop",
-   "covered": 11,
-   "denominator": 11
+   "axis": "Must-level behaviours reachable in the running binary (reachability-scan verified)",
+   "covered": 211,
+   "denominator": 211
   }
  ],
  "roadmap": [
@@ -601,20 +601,20 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
  },
  "not_done": [
   {
-   "action": "Run the media/research tools and eval baselines",
-   "reason": "Execution needs an api-key account with billing; the harness path is built.",
+   "action": "Media/research tools + eval baselines",
+   "reason": "Execution is billing-gated; the harness paths are built but would only return a billing error without an account.",
    "what_would_unblock": "A Google api-key account with billing.",
    "size": "minutes once billing exists"
   },
   {
-   "action": "Drive the verify/review loop (VER-2/3)",
-   "reason": "It needs an out-of-family model to grade, like the decision-panel lanes; the shipyard verify stage drives it, not the bare binary.",
-   "what_would_unblock": "An out-of-family grader model available on the machine.",
+   "action": "The verify/review loop (VER-2/3)",
+   "reason": "It grades with an out-of-family model, like the decision-panel lanes; the shipyard verify stage drives it, not the bare binary.",
+   "what_would_unblock": "An out-of-family grader available to the run.",
    "size": "a wiring pass once a grader is chosen"
   },
   {
    "action": "One live subscription generation",
-   "reason": "The only agy account on the machine is ToS-banned for generation; the request shape is faithful and tested.",
+   "reason": "The only agy account on the machine is ToS-banned; headers + envelope are faithful and tested.",
    "what_would_unblock": "A non-banned agy account (appeal or switch).",
    "size": "a decision, then minutes"
   }
@@ -655,7 +655,7 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
   "worktree_clean": true,
   "pushed": false
  },
- "head_sha": "7935595"
+ "head_sha": "c376a62"
 }
 </script>
 
