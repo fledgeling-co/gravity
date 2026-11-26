@@ -58,10 +58,12 @@ func cmdACPTools(args []string) int {
 	l.Exec.Network = networkFor(l.Policy) // SBX-4
 	l.Exec.LSP = lspServers()             // EDIT-8
 
-	mcpEnv := buildEnvironment(cwd) // for hooks (EXT-9); its MCP dispatch is unused by the core-only surface
-	defer mcpEnv.Close()
-
-	host := agydrive.NewGatedHost(l.Exec, runtime.PermissionMode(mode), l.Policy, mcpEnv.Hooks, runtime.ToolSurface{})
+	// No buildEnvironment here: it pulls plugin marketplaces and dials gty's own
+	// MCP servers (tens of seconds), which would stall this server's first
+	// tools/list past agy's MCP connect timeout, so agy would see no gravity tools.
+	// The server must answer instantly and serve only gravity's core action tools;
+	// hooks are not wired on this path for the same reason.
+	host := agydrive.NewGatedHost(l.Exec, runtime.PermissionMode(mode), l.Policy, nil, runtime.ToolSurface{})
 	if err := toolserver.Serve(context.Background(), os.Stdin, os.Stdout, host); err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitError
