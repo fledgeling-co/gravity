@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -115,5 +116,42 @@ func TestBootstrapError(t *testing.T) {
 	_, err := b.Binding(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "403") {
 		t.Errorf("a 403 should be reported with its status, got %v", err)
+	}
+}
+
+// Telemetry fires agy's five session-start RPCs with the right bodies and the agy
+// identity headers, so the subscription traffic pattern matches agy's (AUTH-2).
+func TestTelemetryFiresAgyRPCs(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		seen[r.URL.Path] = r.Header.Get("User-Agent") + "|" + string(b)
+		mu.Unlock()
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	boot := Bootstrap{Host: srv.URL, AuthToken: "tok",
+		Identity: Identity{Version: "1.5.17", OSType: "darwin", Arch: "arm64", Changelist: "1", AuthMethod: "consumer"}}
+	boot.Telemetry(context.Background(), "proj-1", "traj-1")
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, rpc := range []string{"/v1internal:fetchUserInfo", "/v1internal:fetchAdminControls",
+		"/v1internal:retrieveUserQuotaSummary", "/v1internal:listExperiments", "/v1internal:writeTrajectoryAcls"} {
+		got, ok := seen[rpc]
+		if !ok {
+			t.Fatalf("%s was not called", rpc)
+		}
+		if !strings.Contains(got, "antigravity/cli/1.5.17") {
+			t.Fatalf("%s did not carry agy's User-Agent: %s", rpc, got)
+		}
+	}
+	if !strings.Contains(seen["/v1internal:fetchUserInfo"], `"project":"proj-1"`) {
+		t.Fatalf("fetchUserInfo body: %s", seen["/v1internal:fetchUserInfo"])
+	}
+	if !strings.Contains(seen["/v1internal:writeTrajectoryAcls"], `"trajectoryId":"traj-1"`) {
+		t.Fatalf("writeTrajectoryAcls body: %s", seen["/v1internal:writeTrajectoryAcls"])
 	}
 }

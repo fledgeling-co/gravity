@@ -3,6 +3,8 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -362,5 +364,42 @@ func TestCLI6_StreamJSONEmitsEveryEvent(t *testing.T) {
 	}
 	if turns[0] || !turns[1] || !turns[3] {
 		t.Fatalf("turns should be numbered from 1: %v", turns)
+	}
+}
+
+// With agy tools on, an agy write/command is translated BEFORE the permission
+// gate, so it is gated as a write/command — not slipped through as an unknown
+// read (the AUTH-2 auth-bypass fix). In ask mode a headless run (no approver)
+// stops at needs_approval rather than editing the file.
+func TestAgyWriteIsGatedBeforeTranslation(t *testing.T) {
+	l, ws, _ := apiLoop(t, fakeReply{calls: []model.FunctionCall{
+		fc("edit_file", map[string]any{"Path": "a.go", "Target": "x", "Replacement": "y"})}})
+	l.Mode = ModeAsk // writes need approval
+	l.Exec.AgyTools = true
+	l.Approve = nil // headless: no approver
+	os.WriteFile(filepath.Join(ws, "a.go"), []byte("x\n"), 0o644)
+	res := runLoop(t, l, "edit it")
+	if res.Outcome != outcome.NeedsApproval {
+		t.Fatalf("outcome = %q, want needs_approval (an agy edit must be gated as a write)", res.Outcome)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ws, "a.go")); string(b) != "x\n" {
+		t.Fatalf("the gated edit still ran: %q", b)
+	}
+}
+
+
+// A destructive command arriving under agy's arg key (CommandLine) is still seen
+// by the POL-4 destructive-command gate after translation, so it needs approval
+// even in auto mode (AUTH-2 bypass fix; only translation-before-gating catches
+// this, because POL-4 reads the "command" arg).
+func TestAgyDestructiveCommandGated(t *testing.T) {
+	l, _, _ := apiLoop(t, fakeReply{calls: []model.FunctionCall{
+		fc("run_command", map[string]any{"CommandLine": "rm -rf /"})}})
+	l.Mode = ModeAuto // commands auto-run, but POL-4 destructive always asks
+	l.Exec.AgyTools = true
+	l.Approve = nil
+	res := runLoop(t, l, "go")
+	if res.Outcome != outcome.NeedsApproval {
+		t.Fatalf("outcome = %q, want needs_approval (a destructive agy command must hit POL-4)", res.Outcome)
 	}
 }

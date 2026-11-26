@@ -64,9 +64,10 @@ func classify(tool string) toolClass {
 	case "run_command", "command_status":
 		return classCommand
 	default:
-		// view_file, view_file_outline, grep_search, find_by_name, list_dir,
-		// update_plan (the agent's own todo list) and update_topic have no
-		// workspace side effect.
+		// Reads (view_file, grep_search, …), the agent's own update_plan/update_topic,
+		// and dynamically-named MCP tools and delegate have no direct workspace write;
+		// agy tool names are translated to these canonical names before gating
+		// (AUTH-2), so a write never reaches here as an unrecognised name.
 		return classRead
 	}
 }

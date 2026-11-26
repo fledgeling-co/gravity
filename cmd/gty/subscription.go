@@ -133,13 +133,20 @@ func buildSubscriptionTransport(modelID string, surface runtime.ToolSurface) sub
 			return subscriptionResult{Blocked: fmt.Sprintf("the subscription backend does not offer model %q; choose one from gty models list", modelID)}
 		}
 	}
+	// Fire agy's session-start telemetry RPCs so the traffic pattern matches agy's
+	// (AUTH-2), when presenting as agy. Best-effort; it does not block the build on
+	// failure.
+	trajectoryID := newUUID()
+	if presentAsAgy() {
+		boot.Telemetry(ctx, binding.Project, trajectoryID)
+	}
 	tr := runtime.BuildSubscriptionTransport(nil, runtime.SubscriptionConfig{
 		Host:         model.CloudCodeDailyHost,
 		UserAgent:    id.UserAgent(),
 		Token:        ts.Token, // AUTH-9: refreshed before expiry, re-stored on refresh
 		SessionID:    conversationSessionID(),
 		CascadeID:    newUUID(),
-		TrajectoryID: newUUID(),
+		TrajectoryID: trajectoryID,
 		Project:      binding.Project,
 		ModelEnum:    modelEnum,
 		Tools:        subscriptionToolBlock(surface), // agy's verbatim tools, or gravity's (AUTH-2)

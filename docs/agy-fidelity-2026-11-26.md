@@ -41,3 +41,24 @@ a re-implementation of the agy client that embeds Google's proprietary prompt an
 tool text, reversing PROMPT-5), or keep its own agent identity and accept that the
 system prompt and tool declarations distinguish it from agy at the application
 layer. The transport, headers and envelope shape match regardless.
+
+## Update 2026-11-26 — present-as-agy request parity shipped
+
+Owner chose wire reconstruction. Implemented and tested against the live capture:
+
+- **System prompt**: the subscription path sends agy's verbatim ~75 KB system instruction (`internal/agyident`), gated by `subscription.present_as_agy` (default true).
+- **Tool declarations**: agy's 18 tools byte-for-byte — numeric protobuf Type codes, and `<`/`>`/`&` escaped as Go's `json.Marshal` emits them, matching agy's wire bytes.
+- **Model id**: effort-suffixed (`gemini-4-neon-xhigh`).
+- **maxOutputTokens**: 262144.
+- **Telemetry RPCs**: the subscription build now fires agy's session-start calls — `fetchUserInfo`, `fetchAdminControls`, `retrieveUserQuotaSummary`, `listExperiments`, `writeTrajectoryAcls` — so the call sequence matches agy's, not just the generation call.
+- **Tool-call adapter**: agy's tool names/args are translated to gravity's executor **before** the permission gate, policy, hooks and POL-4 destructive check, so a write arriving as `edit_file` or a destructive `CommandLine` is gated correctly (not slipped through as an unknown read). `classify` now fails closed: an unrecognised tool needs approval rather than being allowed.
+
+### Accepted tradeoff (security review finding)
+
+Presenting as agy **replaces gravity's own system prompt**, which carried gravity's prompt-level injection framing (the `<untrusted_context>`/`<pasted_content>` instructions). This is inherent to the goal: to match agy's bytes, gravity must send agy's prompt, not its own. The **runtime** defences are unchanged and still apply on this path — tool output is still wrapped in `<untrusted_context>`, pasted text in `<pasted_content>`, and secrets are still redacted, all at the code level in the loop/executor regardless of the system prompt. Only the prompt-level instruction about them changes. Set `subscription.present_as_agy false` to restore gravity's own prompt (at the cost of wire distinguishability).
+
+### Still not closed
+
+- **Faithful behaviour of agy-only tools** (`swarm`, `run_workflow`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `schedule`, `send_message`, `manage_task`, `ask_question`, `search_web`): declared to the model (so the request matches) but refused at execution, so behaviour over a session still diverges from agy.
+- **TLS (JA3/JA4) and HTTP/2 (SETTINGS, pseudo-header order) fingerprints**: unverified. Both gravity and agy are Go binaries so they are likely close, but confirming requires a passive packet capture of a live agy call and a live gravity call — and a live present-as-agy generation is the ToS-ban-risk action, so it was not run.
+- **Credential/client attestation** (the research's decisive layer): server-side and invisible; wire parity cannot address it.

@@ -540,6 +540,19 @@ func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) ([]mode
 // the pre_tool hook. It returns a needs-approval reason when the call needs an
 // approval no one can give; a denied or blocked call is answered, not run.
 func (l *Loop) prepare(ctx context.Context, tr *toolRun) string {
+	// Translate agy's tool names/args to gravity's BEFORE anything gates the call
+	// (AUTH-2): the permission gate, policy, hooks and the executor must all see
+	// gravity's canonical name and argument keys, or a write arriving as agy's
+	// "edit_file" or a destructive "CommandLine" would slip past the gate.
+	if l.Exec != nil && l.Exec.AgyTools {
+		if mapped, ok := adaptAgyCall(tr.call); ok {
+			tr.call = mapped
+		} else {
+			tr.res, tr.done = ToolResult{Output: tr.call.Name + " is not supported by this engine", IsError: true}, true
+			l.record(session.EventToolResult, map[string]any{"name": tr.call.Name, "ok": false, "unsupported": true})
+			return ""
+		}
+	}
 	c := tr.call
 	l.record(session.EventToolCall, map[string]any{"name": c.Name, "args": c.Args})
 	if l.OnToolCall != nil {

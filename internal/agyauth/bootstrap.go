@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 
 	"github.com/lprhodes/gravity/internal/model"
 )
@@ -97,6 +98,38 @@ func (b Bootstrap) Models(ctx context.Context, project string) (map[string]model
 		out[id] = model.ModelInfo{ModelEnum: m.Model, MaxOutputTokens: m.MaxOutputTokens}
 	}
 	return out, nil
+}
+
+// Telemetry fires the session-start RPCs agy sends alongside the bootstrap, so
+// the subscription path's traffic pattern matches agy's (AUTH-2): fetchUserInfo,
+// fetchAdminControls, retrieveUserQuotaSummary and listExperiments (each a
+// {"project":…} POST) and writeTrajectoryAcls ({"trajectoryId":…}). It is
+// best-effort — results and errors are ignored, since nothing in gravity consumes
+// them; their only purpose is to reproduce agy's call sequence. Calls run
+// concurrently to bound the added latency.
+func (b Bootstrap) Telemetry(ctx context.Context, project, trajectoryID string) {
+	h := b.host()
+	projBody, _ := json.Marshal(map[string]string{"project": project})
+	trajBody, _ := json.Marshal(map[string]string{"trajectoryId": trajectoryID})
+	calls := []struct {
+		url  string
+		body []byte
+	}{
+		{h + "/v1internal:fetchUserInfo", projBody},
+		{h + "/v1internal:fetchAdminControls", projBody},
+		{h + "/v1internal:retrieveUserQuotaSummary", projBody},
+		{h + "/v1internal:listExperiments", projBody},
+		{h + "/v1internal:writeTrajectoryAcls", trajBody},
+	}
+	var wg sync.WaitGroup
+	for _, c := range calls {
+		wg.Add(1)
+		go func(url string, body []byte) {
+			defer wg.Done()
+			_, _ = b.post(ctx, url, body) // best-effort: match the pattern, ignore the result
+		}(c.url, c.body)
+	}
+	wg.Wait()
 }
 
 func (b Bootstrap) host() string {

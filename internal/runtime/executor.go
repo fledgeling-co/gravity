@@ -109,13 +109,8 @@ func (e *Executor) SetSandbox(state sandbox.State, refusal *errs.Error) {
 // Execute runs a tool call, then applies the two rules every output obeys: the
 // one redaction path (WS-6, SEC-2) and the output cap (TOOL-4).
 func (e *Executor) Execute(ctx context.Context, call model.FunctionCall) ToolResult {
-	if e.AgyTools {
-		if mapped, ok := adaptAgyCall(call); ok {
-			call = mapped
-		} else {
-			return ToolResult{Output: call.Name + " is not supported by this engine", IsError: true}
-		}
-	}
+	// agy tool-name translation happens in the loop before gating (AUTH-2), so by
+	// here the call already carries gravity's canonical name and argument keys.
 	res := e.execute(ctx, call)
 	if e.Rescan != nil {
 		switch call.Name {
