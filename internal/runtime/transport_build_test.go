@@ -188,3 +188,26 @@ func TestSubscriptionEnvelopeCarriesTools(t *testing.T) {
 		t.Fatalf("the subscription request carries a tool config agy does not send:\n%s", body)
 	}
 }
+
+// The subscription envelope sends agy's maxOutputTokens (262144), measured from a
+// live agy request, not gravity's smaller api-key default — so the request is
+// indistinguishable from agy's on the wire (AUTH-2).
+func TestSubscriptionMaxOutputTokensMatchesAgy(t *testing.T) {
+	tr := BuildSubscriptionTransport(nil, SubscriptionConfig{UserAgent: "antigravity", Tools: SubscriptionTools(ToolSurface{})})
+	body, err := tr.Build(model.Request{Model: "gemini-4-neon", Contents: []model.Content{{Role: model.RoleUser, Parts: []model.Part{{Text: "hi"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"maxOutputTokens":262144`) {
+		t.Fatalf("subscription maxOutputTokens is not agy's 262144:\n%s", body)
+	}
+	// The api-key path keeps the recommended default, not agy's value.
+	ak, err := BuildAPIKeyTransport(nil, "https://x", "gemini-4-neon", "k", false, ToolSurface{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	akb, _ := ak.Build(model.Request{Model: "gemini-4-neon", Contents: []model.Content{{Role: model.RoleUser, Parts: []model.Part{{Text: "hi"}}}}})
+	if !strings.Contains(string(akb), `"maxOutputTokens":32768`) {
+		t.Fatalf("api-key path should keep the 32768 default:\n%s", akb)
+	}
+}

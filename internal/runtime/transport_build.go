@@ -162,6 +162,11 @@ func BuildSubscriptionTransport(client *http.Client, cfg SubscriptionConfig) *mo
 		URL:            model.StreamGenerateContentURL(host),
 		UnwrapResponse: true,
 		Build: func(r model.Request) ([]byte, error) {
+			// Match agy's maxOutputTokens on the wire (AUTH-2), not gravity's smaller
+			// api-key default, so the subscription request is indistinguishable.
+			if r.Config.MaxOutputTokens == 0 || r.Config.MaxOutputTokens == model.DefaultMaxOutputTokens {
+				r.Config.MaxOutputTokens = model.SubscriptionMaxOutputTokens
+			}
 			r = r.WithDefaults()
 			epoch := time.Now().UnixMilli()
 			if cfg.EpochMs != nil {

@@ -39,6 +39,13 @@ func (l ThinkingLevel) SubscriptionValue() string {
 // thinking and output share the cap (MODEL-6).
 const DefaultMaxOutputTokens = 32768
 
+// SubscriptionMaxOutputTokens is the maxOutputTokens the agy CLI sends on the
+// subscription (Cloud Code) path, measured from a live agy streamGenerateContent
+// request on 2026-11-26 (gemini-4-neon-xhigh). The present-as-agy path sends the
+// same value so the request is indistinguishable from agy's (AUTH-2); the
+// api-key path keeps the smaller recommended default.
+const SubscriptionMaxOutputTokens = 262144
+
 // GenerationConfig is the request configuration. It deliberately has no
 // temperature, top_p or top_k fields: Gemini 4 ignores them and documents a
 // future 400, so Gravity never sends them (MODEL-4).
