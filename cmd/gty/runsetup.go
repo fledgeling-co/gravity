@@ -88,6 +88,7 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 		return nil, nil, outcome.ExitError
 	}
 	l.Mode = mode
+	applyAgyIdentity(l)            // AUTH-2: present as agy on the subscription path
 	l.Thinking = sessionThinking() // thinking.level (MODEL-5)
 	applySandbox(l.Exec)           // sandbox.mode (SBX-5)
 	configureRun(l, surface, modelID, true)

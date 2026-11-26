@@ -223,3 +223,25 @@ func TestUpdatePlanRejectsMalformedItems(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 }
+
+// With AgyTools on, the executor runs agy's tool names through gravity's own
+// tools: read_file reads the file, and an agy-only tool is refused, not crashed
+// (AUTH-2).
+func TestExecutorAgyToolsAdaptation(t *testing.T) {
+	ws := t.TempDir()
+	os.WriteFile(filepath.Join(ws, "a.txt"), []byte("hello\n"), 0o644)
+	l, err := AssembleLoop(ws, nil, "S", "m", loop.Budget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Exec.SetSandbox(sandbox.StateNone, nil)
+	l.Exec.AgyTools = true
+	res := l.Exec.Execute(context.Background(), model.FunctionCall{Name: "read_file", Args: map[string]any{"Path": "a.txt"}})
+	if res.IsError || !strings.Contains(res.Output, "hello") {
+		t.Fatalf("read_file via agy adapter: %+v", res)
+	}
+	res = l.Exec.Execute(context.Background(), model.FunctionCall{Name: "swarm", Args: map[string]any{}})
+	if !res.IsError || !strings.Contains(res.Output, "not supported") {
+		t.Fatalf("an agy-only tool should be refused cleanly: %+v", res)
+	}
+}

@@ -85,6 +85,9 @@ type Executor struct {
 	// file (an edit, a write, a command, a background command's output), before
 	// that call's output is redacted; nil skips it.
 	Rescan func()
+	// AgyTools maps agy's declared tool names/args onto this executor (AUTH-2),
+	// for the present-as-agy subscription path; false runs gravity's own tools.
+	AgyTools bool
 	// ArtifactDir receives a tool output past the 32 KB cap in full (TOOL-4); ""
 	// uses a gravity-artifacts directory under the OS temp dir.
 	ArtifactDir string
@@ -106,6 +109,13 @@ func (e *Executor) SetSandbox(state sandbox.State, refusal *errs.Error) {
 // Execute runs a tool call, then applies the two rules every output obeys: the
 // one redaction path (WS-6, SEC-2) and the output cap (TOOL-4).
 func (e *Executor) Execute(ctx context.Context, call model.FunctionCall) ToolResult {
+	if e.AgyTools {
+		if mapped, ok := adaptAgyCall(call); ok {
+			call = mapped
+		} else {
+			return ToolResult{Output: call.Name + " is not supported by this engine", IsError: true}
+		}
+	}
 	res := e.execute(ctx, call)
 	if e.Rescan != nil {
 		switch call.Name {

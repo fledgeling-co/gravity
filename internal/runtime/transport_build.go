@@ -172,6 +172,7 @@ func BuildSubscriptionTransport(client *http.Client, cfg SubscriptionConfig) *mo
 			if cfg.EpochMs != nil {
 				epoch = cfg.EpochMs()
 			}
+			r.Model = agyModelID(r.Model, r.Config.Thinking) // agy sends the effort-suffixed id (AUTH-2)
 			env := model.NewEnvelope(r, model.EnvelopeParams{
 				Project:         cfg.Project,
 				SessionID:       cfg.SessionID,
@@ -215,4 +216,24 @@ func priorModelCalls(contents []model.Content) int {
 		}
 	}
 	return n
+}
+
+// agyModelID returns the model id agy puts in the envelope: the base id with the
+// thinking level as a suffix (e.g. gemini-4-neon + xhigh -> gemini-4-neon-xhigh),
+// matching agy's wire form (AUTH-2). A base id that already carries a known
+// suffix, or no thinking level, is returned unchanged.
+func agyModelID(base string, think model.ThinkingLevel) string {
+	if think == "" {
+		return base
+	}
+	suffix := "-" + string(think)
+	if len(base) >= len(suffix) && base[len(base)-len(suffix):] == suffix {
+		return base
+	}
+	for _, s := range []string{"-low", "-medium", "-high", "-xhigh"} {
+		if len(base) >= len(s) && base[len(base)-len(s):] == s {
+			return base // already suffixed with some level
+		}
+	}
+	return base + suffix
 }
