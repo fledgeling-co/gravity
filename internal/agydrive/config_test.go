@@ -8,7 +8,7 @@ import (
 )
 
 func TestBuildConfigDirDisablesBaseToolsAndUserMCP(t *testing.T) {
-	dir, cleanup, err := BuildConfigDir()
+	dir, cleanup, err := BuildConfigDir("/work/project")
 	if err != nil {
 		t.Fatalf("BuildConfigDir: %v", err)
 	}
@@ -44,10 +44,20 @@ func TestBuildConfigDirDisablesBaseToolsAndUserMCP(t *testing.T) {
 	if err != nil || len(g) == 0 {
 		t.Errorf("GEMINI.md addendum missing: err=%v len=%d", err, len(g))
 	}
+
+	// The workspace must be trusted so a driven run is not blocked on a prompt.
+	tf, err := os.ReadFile(filepath.Join(dir, "trustedFolders.json"))
+	if err != nil {
+		t.Fatalf("trustedFolders.json missing: %v", err)
+	}
+	var trust map[string]string
+	if json.Unmarshal(tf, &trust) != nil || trust["/work/project"] != "TRUST_FOLDER" {
+		t.Errorf("workspace not trusted: %s", tf)
+	}
 }
 
 func TestBuildConfigDirCleanupRemoves(t *testing.T) {
-	dir, cleanup, err := BuildConfigDir()
+	dir, cleanup, err := BuildConfigDir("/work/project")
 	if err != nil {
 		t.Fatalf("BuildConfigDir: %v", err)
 	}

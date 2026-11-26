@@ -65,7 +65,7 @@ func runDriveAgy(cwd, userPrompt, mode string) int {
 		return outcome.ExitError
 	}
 
-	dir, cleanup, err := agydrive.BuildConfigDir()
+	dir, cleanup, err := agydrive.BuildConfigDir(cwd)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitError

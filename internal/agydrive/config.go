@@ -30,19 +30,27 @@ var baseToolDenylist = []string{
 	"search_file_content", "grep", "web_fetch", "web_search", "save_memory",
 }
 
+// authFilesToCarry are the files copied from the user's real ~/.gemini into the
+// isolated dir so the driven agy can authenticate and resolve its Cloud Code
+// project. They are identity/auth metadata only (the OAuth token itself lives in
+// the keychain); the user's settings.json and MCP config are deliberately NOT
+// copied, so agy's base tools stay disabled and none of the user's MCP servers are
+// in scope.
+var authFilesToCarry = []string{"google_accounts.json", "projects.json"}
+
 // BuildConfigDir writes an isolated agy config directory for a driven session and
 // returns it with a cleanup. It is the other half of the MODEL-9 security
 // boundary (Spawn refuses to run without it): agy's base tools are disabled so
 // every action must go through gravity's gated MCP server, and the directory
-// carries none of the user's real MCP servers, so a driven session cannot reach
-// them. The gravity tool server itself is registered per-session over ACP
-// (session/new), not here, so this directory is purely the restriction.
+// carries none of the user's MCP servers. It carries only enough of the user's
+// real config for agy to authenticate — the account and project metadata — and
+// trusts the workspace so a driven run is not blocked on a folder-trust prompt.
 //
 // Disabling built-ins here is defense in depth, not the sole control: the drive
 // path also does not auto-approve permissions and allows only gravity's offered
-// tool names at the permission layer, so a built-in that a workspace .gemini/
-// re-enabled would still be refused when agy asked to run it.
-func BuildConfigDir() (dir string, cleanup func() error, err error) {
+// tool names at the permission layer, so a built-in that a stray config re-enabled
+// would still be refused when agy asked to run it.
+func BuildConfigDir(cwd string) (dir string, cleanup func() error, err error) {
 	dir, err = os.MkdirTemp("", "gty-agydrive-*")
 	if err != nil {
 		return "", nil, err
@@ -70,7 +78,32 @@ func BuildConfigDir() (dir string, cleanup func() error, err error) {
 		_ = cleanup()
 		return "", nil, err
 	}
+	// Trust the workspace so the driven agy is not blocked on a folder-trust prompt
+	// (there is no interactive user). Only this cwd is trusted, nothing broader.
+	if cwd != "" {
+		if err := writeJSON(filepath.Join(dir, "trustedFolders.json"), map[string]string{cwd: "TRUST_FOLDER"}); err != nil {
+			_ = cleanup()
+			return "", nil, err
+		}
+	}
+	// Carry the account + project metadata so agy can authenticate (the token is in
+	// the keychain). Best-effort: a missing file is skipped, so a run without one
+	// fails with agy's own auth error rather than here.
+	if home, herr := os.UserHomeDir(); herr == nil {
+		for _, name := range authFilesToCarry {
+			_ = copyFileIfExists(filepath.Join(home, ".gemini", name), filepath.Join(dir, name))
+		}
+	}
 	return dir, cleanup, nil
+}
+
+// copyFileIfExists copies src to dst when src exists; a missing src is not an error.
+func copyFileIfExists(src, dst string) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return nil
+	}
+	return os.WriteFile(dst, b, 0o600)
 }
 
 func writeJSON(path string, v any) error {
