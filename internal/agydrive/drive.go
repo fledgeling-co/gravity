@@ -134,35 +134,29 @@ type Session struct {
 // Spawn launches `agy acp --stdio` as a child and wires an ACP client to it.
 // Telemetry is deliberately left ON (no --disable-telemetry): genuine agy
 // telemetry is what makes a driven session indistinguishable from an interactive
-// one, so suppressing it would itself be the anomaly. geminiDir isolates agy's
-// config (base tools disabled, only gravity's MCP) from the user's real
-// ~/.gemini. The read loop runs until the child exits; Close stops it.
-// Spawn launches `agy acp --stdio` as a child and wires an ACP client to it.
-// Telemetry is deliberately left ON (no --disable-telemetry): genuine agy
-// telemetry is what makes a driven session indistinguishable from an interactive
-// one, so suppressing it would itself be the anomaly. geminiDir isolates agy's
-// config (base tools disabled, only gravity's MCP) from the user's real
-// ~/.gemini and is required.
+// one, so suppressing it would itself be the anomaly.
 //
-// skipPermissions passes --dangerously-skip-permissions, which makes agy auto-run
-// its tools without asking. It is OFF by default and unsafe unless it has been
-// confirmed that agy exposes no built-in tools: with it off, a tool agy wants to
-// run is announced as a permission request the client answers, so a built-in that
-// slipped past the isolated config is refused there rather than run unseen. Leave
-// it off and answer permissions with an allowlist (AllowOnly) unless a live check
-// of agy's tool list has proven the built-ins are gone.
+// geminiDir, when set, points agy at an isolated config; empty uses agy's real
+// ~/.gemini, so auth, folder trust and MCP all work natively and gravity's tools
+// are added over the ACP session instead. skipPermissions passes
+// --dangerously-skip-permissions (auto-run tools without asking); it is opt-in.
+// The one combination refused is skip-permissions against the real config: that
+// would auto-approve agy's own built-in tools, which never pass gravity's gate.
+// With skip-permissions off (the default), the client answers each permission
+// request with an allowlist of only gravity's tools, so a built-in is refused at
+// approval even on the real config. The read loop runs until the child exits;
+// Close stops it.
 func Spawn(ctx context.Context, agyPath, geminiDir string, skipPermissions bool) (*Session, error) {
-	// Fail closed: the isolated gemini-dir disables agy's base tools and routes
-	// every tool through gravity's gated MCP server. Without it, driving agy would
-	// expose agy's own read_file/run_command, which never pass gravity's gate — so
-	// refuse to spawn rather than drive an unrestricted agy.
-	if geminiDir == "" {
-		return nil, fmt.Errorf("agydrive: refusing to spawn without an isolated --gemini-dir that disables agy's base tools")
+	if skipPermissions && geminiDir == "" {
+		return nil, fmt.Errorf("agydrive: refusing to skip permissions without an isolated --gemini-dir: agy's own tools would run auto-approved, bypassing gravity's gate")
 	}
 	runCtx, cancel := context.WithCancel(ctx)
-	args := []string{"acp", "--stdio", "--gemini-dir", geminiDir}
+	args := []string{"acp", "--stdio"}
 	if skipPermissions {
 		args = append(args, "--dangerously-skip-permissions")
+	}
+	if geminiDir != "" {
+		args = append(args, "--gemini-dir", geminiDir)
 	}
 	cmd := exec.CommandContext(runCtx, agyPath, args...)
 	stdin, err := cmd.StdinPipe()

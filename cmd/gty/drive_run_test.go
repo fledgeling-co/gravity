@@ -1,24 +1,6 @@
 package main
 
-import (
-	"os"
-	"path/filepath"
-	"testing"
-)
-
-func TestProjectGeminiConfigPresent(t *testing.T) {
-	clean := t.TempDir()
-	if projectGeminiConfigPresent(clean) {
-		t.Error("a workspace with no .gemini/ must report absent")
-	}
-	withCfg := t.TempDir()
-	if err := os.Mkdir(filepath.Join(withCfg, ".gemini"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if !projectGeminiConfigPresent(withCfg) {
-		t.Error("a workspace with a project .gemini/ must be detected so the drive path declines")
-	}
-}
+import "testing"
 
 func TestCoreToolNamesAreTheActionSurfaceOnly(t *testing.T) {
 	names := map[string]bool{}

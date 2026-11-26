@@ -682,11 +682,7 @@ func runHeadless(promptText, format, permission, backend string, review bool) in
 			active, hasActive = store.Active()
 		}
 		if choice := resolveBackend(active, hasActive, backend); choice.Blocked == "" && choice.Mode == account.Subscription {
-			if projectGeminiConfigPresent(cwd) {
-				fmt.Fprintln(os.Stderr, "gty: project .gemini/ present — using the reconstruct path instead of driving agy (its config could re-enable agy's tools)")
-			} else {
-				return runDriveAgy(cwd, promptText, string(mode))
-			}
+			return runDriveAgy(cwd, promptText, string(mode))
 		}
 	}
 
