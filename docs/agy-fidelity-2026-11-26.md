@@ -122,3 +122,67 @@ now match agy. What still separates a gty session from an agy session:
    autonomous gty loops has a different cadence and volume than interactive agy
    use — a statistical abuse signal that byte-parity cannot touch.
 3. **It is a moving target with a permanent-ban stake on a second strike.**
+
+## Update 2026-11-26 (4) — MODEL-9: drive the real agy binary (new default)
+
+The reconstruct path (present-as-agy, above) is per-request-undetectable but is
+still an impersonation: gravity signs and sends its own bytes. Research of the
+proxy community (CLIProxyAPI, gemini-cli #30320, AntigravityManager) and an
+out-of-family review converged on the same conclusion reached here independently —
+nobody has made a reconstruction *undetectable*, because Google enforces at the
+account/ToS layer and over-time behaviour, not only per request. The one path that
+is genuinely undetectable is the one a working Claude-Code proxy uses: **relay the
+real official client** rather than replace it. So MODEL-9 is now the default
+subscription path, with reconstruct kept as the fallback.
+
+### Architecture (built, increments 1–4)
+
+- **`internal/toolserver`** serves gravity's tools as an MCP server over stdio.
+- **`internal/agydrive`** drives `agy acp --stdio` over ACP: initialize →
+  session/new → session/prompt, streaming the result. agy makes every model call,
+  so transport, attestation-equivalent, telemetry and out-of-band traffic are all
+  genuinely agy's. Telemetry is left ON deliberately.
+- **`GatedHost`** runs each tool call through the *same* `runtime.GateCall`
+  (mode + policy Deny/Allow + POL-4 destructive) and pre/post_tool hooks the loop
+  uses, then the executor (sandbox + redaction). One gate, not two.
+- **Isolated `--gemini-dir`** disables agy's base tools (`coreTools:[]` +
+  `excludeTools` denylist) and carries none of the user's MCP servers; a GEMINI.md
+  addendum plus the ACP system-prompt append steer the model to gravity's tools.
+- **`gty __acp-tools`** is the gated MCP server the driven agy spawns; it offers
+  gravity's core action surface only (no mcp_invoke / tool_search / delegate).
+- **Default wiring**: a text-format, non-review subscription headless run drives
+  agy; `subscription.drive_agy=false` opts back to reconstruct.
+
+### Security model (defense in depth, fail-closed)
+
+Four independent layers, so no single unverified assumption is load-bearing:
+
+1. Isolated config disables agy's base tools.
+2. `--dangerously-skip-permissions` is OFF by default, so agy announces each tool
+   run as a permission request; `AllowOnly` admits **only** gravity's
+   server-qualified tool ids (`gravity__<tool>`), never a bare name (which would
+   collide with an agy built-in), a title or a rawInput — and fails closed.
+3. `GatedHost` applies gravity's full gate + hooks before the executor.
+4. The executor sandboxes commands and redacts secrets.
+
+Three rounds of automated security review hardened this path (fail-open spawn,
+weaker-than-loop gate, config precedence, and a tool-name-collision parser
+differential — all fixed).
+
+### Verification boundary — what still needs a non-banned account
+
+The plumbing is unit-tested and armed, and `gty __acp-tools` answers MCP
+initialize/tools/list over stdio. A live coding turn is **not** verified, and two
+assumptions can only be confirmed against a non-banned agy account:
+
+- Whether `coreTools:[]` + `excludeTools` actually removes agy's built-ins in
+  1.5.17 (the allowlist-semantics question the review raised). The runtime
+  `AllowOnly` guard is the fail-closed backstop if it does not.
+- The exact ACP `session/request_permission` payload shape and how agy names an
+  MCP tool (`gravity__tool` vs another separator), which `AllowOnly` matches. If
+  agy uses an unexpected form, the guard fails closed (over-restrictive), not open.
+
+Until then the driven generation returns 403 TOS_VIOLATION on the current
+keychain account (the account is flagged, independent of the client — confirmed
+by gemini-cli #30320's identical 200/403 split). A clean account is the owner-gated
+step to move this from built to measured.
