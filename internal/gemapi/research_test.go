@@ -1,25 +1,28 @@
 package gemapi
 
 import (
-	"encoding/json"
 	"testing"
 )
 
-// GAPI-3: Deep Research creates a background interaction on the public API with
-// the right model and built-in tools.
+// GAPI-3: Deep Research creates a background interaction on the public API as an
+// AGENT — the body carries "agent" (not "model") and no tools (the agent owns its
+// own), the shape the live Interactions API expects.
 func TestCreateResearchBody(t *testing.T) {
 	b := CreateResearchBody("what changed in Go 1.26", false)
-	if b["model"] != DeepResearchStandard || b["background"] != true {
+	if b["agent"] != DeepResearchStandard || b["background"] != true {
 		t.Errorf("body wrong: %+v", b)
 	}
-	if DeepResearchModel(true) != DeepResearchMax {
-		t.Error("--max should pick the max model")
+	if b["input"] != "what changed in Go 1.26" {
+		t.Errorf("input not carried: %+v", b)
 	}
-	tools, _ := json.Marshal(b["tools"])
-	for _, want := range []string{"google_search", "url_context", "code_execution"} {
-		if !containsJSON(string(tools), want) {
-			t.Errorf("built-in tool %q should be on by default", want)
-		}
+	if _, ok := b["model"]; ok {
+		t.Error("body must not send 'model' — Deep Research runs as an agent")
+	}
+	if _, ok := b["tools"]; ok {
+		t.Error("body must not send 'tools' — the agent owns its built-in tools")
+	}
+	if DeepResearchModel(true) != DeepResearchMax {
+		t.Error("--max should pick the max agent")
 	}
 }
 
@@ -34,6 +37,9 @@ func TestResearchRequestsUsePublicAPI(t *testing.T) {
 	if req.Header.Get("x-goog-api-key") != "key" {
 		t.Error("missing api key header")
 	}
+	if req.Header.Get("Api-Revision") != InteractionsRevision {
+		t.Errorf("missing Api-Revision header: the Interactions shape is versioned by it, got %q", req.Header.Get("Api-Revision"))
+	}
 	if _, err := CreateResearchRequest("", `{}`); err == nil {
 		t.Error("no api key should fail (needs a billed account)")
 	}
@@ -45,8 +51,8 @@ func TestResearchRequestsUsePublicAPI(t *testing.T) {
 }
 
 func TestInteractionStatusTerminal(t *testing.T) {
-	if !StatusCompleted.Terminal() || !StatusFailed.Terminal() {
-		t.Error("completed/failed are terminal")
+	if !StatusCompleted.Terminal() || !StatusFailed.Terminal() || !StatusCancelled.Terminal() {
+		t.Error("completed/failed/cancelled are terminal")
 	}
 	if StatusRunning.Terminal() || StatusQueued.Terminal() {
 		t.Error("running/queued are not terminal")
@@ -75,17 +81,4 @@ func TestAgentResources(t *testing.T) {
 	if _, err := AgentRequest("", "GET", ResourceWebhook, "", ""); err == nil {
 		t.Error("no api key should fail")
 	}
-}
-
-func containsJSON(hay, needle string) bool {
-	return len(hay) > 0 && (indexOf(hay, needle) >= 0)
-}
-
-func indexOf(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
 }

@@ -34,21 +34,25 @@ type ResearchRunner struct {
 }
 
 // interactionResponse is the Interactions API's create/get shape (GAPI-3). The
-// fields Gravity reads: the id, the status, the output text and its citations,
+// agent's work arrives as a typed list of steps (user_input, thought,
+// function_call, model_output, …); the report is the text content of the
+// model_output steps. The fields gravity reads: the id, the status, those steps,
 // and an error message when the run failed.
 type interactionResponse struct {
 	Name   string `json:"name"`
 	ID     string `json:"id"`
 	Status string `json:"status"`
-	Output []struct {
+	Steps  []struct {
+		Type    string `json:"type"`
 		Content []struct {
-			Text string `json:"text"`
+			Type      string `json:"type"`
+			Text      string `json:"text"`
+			Citations []struct {
+				Title string `json:"title"`
+				URI   string `json:"uri"`
+			} `json:"citations"`
 		} `json:"content"`
-		Citations []struct {
-			Title string `json:"title"`
-			URI   string `json:"uri"`
-		} `json:"citations"`
-	} `json:"output"`
+	} `json:"steps"`
 	Error struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -129,18 +133,25 @@ func (r *ResearchRunner) do(ctx context.Context, req *http.Request) (interaction
 	return ir, nil
 }
 
-// report flattens an interaction response into a ResearchReport (GAPI-3): its
-// text, its citations, and the error when it failed. Every field is backend text
-// printed to the terminal, so control and escape characters are stripped here
-// (SEC-3), protecting every consumer; newlines in the body are kept.
+// report flattens an interaction response into a ResearchReport (GAPI-3): the
+// text of the model_output steps, their citations, and the error when it failed.
+// Only model_output steps are read, so a thought or a function_call step does not
+// leak into the report. Every field is backend text printed to the terminal, so
+// control and escape characters are stripped here (SEC-3), protecting every
+// consumer; newlines in the body are kept.
 func report(ir interactionResponse) ResearchReport {
 	rep := ResearchReport{Status: InteractionStatus(ir.Status), Error: scrub(ir.Error.Message, false)}
-	for _, o := range ir.Output {
-		for _, c := range o.Content {
-			rep.Text += c.Text
+	for _, s := range ir.Steps {
+		if s.Type != "model_output" {
+			continue
 		}
-		for _, c := range o.Citations {
-			rep.Citations = append(rep.Citations, Citation{Title: scrub(c.Title, false), URI: scrub(c.URI, false)})
+		for _, c := range s.Content {
+			if c.Type == "text" {
+				rep.Text += c.Text
+			}
+			for _, cit := range c.Citations {
+				rep.Citations = append(rep.Citations, Citation{Title: scrub(cit.Title, false), URI: scrub(cit.URI, false)})
+			}
 		}
 	}
 	rep.Text = scrub(rep.Text, true)

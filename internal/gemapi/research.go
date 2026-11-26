@@ -25,14 +25,21 @@ const (
 	DeepResearchMax      = "deep-research-max-preview-04-2026"
 )
 
-// DeepResearchModel picks the model for a research request (GAPI-3): max when
-// --max is set, standard otherwise.
+// DeepResearchModel picks the Deep Research agent id for a request (GAPI-3): max
+// when --max is set, standard otherwise. It is an agent id, sent as the body's
+// "agent" field, not a generateContent model id.
 func DeepResearchModel(max bool) string {
 	if max {
 		return DeepResearchMax
 	}
 	return DeepResearchStandard
 }
+
+// InteractionsRevision is the Interactions API revision gravity targets. The API
+// is versioned by this header, and the documented Deep Research shape (agent +
+// steps) is this revision; omitting it lets the server pick a default revision
+// whose shape may differ.
+const InteractionsRevision = "2026-05-20"
 
 // InteractionStatus is the lifecycle of a background interaction (GAPI-3).
 type InteractionStatus string
@@ -42,26 +49,24 @@ const (
 	StatusRunning   InteractionStatus = "running"
 	StatusCompleted InteractionStatus = "completed"
 	StatusFailed    InteractionStatus = "failed"
+	StatusCancelled InteractionStatus = "cancelled"
 )
 
 // Terminal reports whether a status needs no further polling (GAPI-3).
 func (s InteractionStatus) Terminal() bool {
-	return s == StatusCompleted || s == StatusFailed
+	return s == StatusCompleted || s == StatusFailed || s == StatusCancelled
 }
 
 // CreateResearchBody builds the create-interaction request body for Deep Research
-// (GAPI-3): background mode, the chosen model, and the built-in tools
-// google_search, url_context and code_execution on by default.
+// (GAPI-3). The Interactions API runs Deep Research as an AGENT, not a model, so
+// the body sets "agent" (not "model") and sends no tools — the agent owns its own
+// built-in tools (search, browsing, code execution). "background": true is
+// required because a run takes minutes.
 func CreateResearchBody(question string, max bool) map[string]any {
 	return map[string]any{
-		"model":      DeepResearchModel(max),
-		"background": true,
 		"input":      question,
-		"tools": []map[string]any{
-			{"google_search": map[string]any{}},
-			{"url_context": map[string]any{}},
-			{"code_execution": map[string]any{}},
-		},
+		"agent":      DeepResearchModel(max),
+		"background": true,
 	}
 }
 
@@ -78,6 +83,7 @@ func CreateResearchRequest(apiKey, body string) (*http.Request, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", apiKey)
+	req.Header.Set("Api-Revision", InteractionsRevision)
 	return req, nil
 }
 
@@ -91,6 +97,7 @@ func PollRequest(apiKey, interactionID string) (*http.Request, error) {
 		return nil, err
 	}
 	req.Header.Set("x-goog-api-key", apiKey)
+	req.Header.Set("Api-Revision", InteractionsRevision)
 	return req, nil
 }
 

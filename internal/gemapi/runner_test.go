@@ -34,7 +34,7 @@ func TestResearchRunnerPollsToCompletion(t *testing.T) {
 				_, _ = w.Write([]byte(`{"id":"int-1","status":"running"}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"id":"int-1","status":"completed","output":[{"content":[{"text":"The answer."}],"citations":[{"title":"Src","uri":"https://x"}]}]}`))
+			_, _ = w.Write([]byte(`{"id":"int-1","status":"completed","steps":[{"type":"thought","content":[{"type":"text","text":"thinking..."}]},{"type":"model_output","content":[{"type":"text","text":"The answer.","citations":[{"title":"Src","uri":"https://x"}]}]}]}`))
 		}
 	}))
 	defer srv.Close()
@@ -96,7 +96,7 @@ func TestResearchRunnerNeedsAKey(t *testing.T) {
 // printing; newlines in the body are kept (SEC-3).
 func TestResearchReportStripsControlChars(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("{\"id\":\"i\",\"status\":\"completed\",\"output\":[{\"content\":[{\"text\":\"line1\\u001b[31mred\\nline2\"}],\"citations\":[{\"title\":\"t\\u001b]0;x\\u0007\",\"uri\":\"https://x\\u001b\"}]}]}"))
+		_, _ = w.Write([]byte("{\"id\":\"i\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"line1\\u001b[31mred\\nline2\",\"citations\":[{\"title\":\"t\\u001b]0;x\\u0007\",\"uri\":\"https://x\\u001b\"}]}]}]}"))
 	}))
 	defer srv.Close()
 	oldBase := InteractionsBase
