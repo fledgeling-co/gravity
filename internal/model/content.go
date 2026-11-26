@@ -26,13 +26,19 @@ type Part struct {
 }
 
 // FunctionCall is a tool call the model emitted.
+// FunctionCall is a tool call the model emitted. ID is the call id the backend
+// assigns (the subscription/Cloud Code path sends one, which agy echoes on the
+// result); "" on backends that send none.
 type FunctionCall struct {
+	ID   string         `json:"id,omitempty"`
 	Name string         `json:"name"`
 	Args map[string]any `json:"args,omitempty"`
 }
 
-// FunctionResponse is a tool result returned to the model.
+// FunctionResponse is a tool result returned to the model. ID echoes the call id
+// the backend assigned (AUTH-2: agy includes it), omitted when there is none.
 type FunctionResponse struct {
+	ID       string         `json:"id,omitempty"`
 	Name     string         `json:"name"`
 	Response map[string]any `json:"response,omitempty"`
 }

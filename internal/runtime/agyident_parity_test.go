@@ -92,7 +92,7 @@ func TestAgyIdentityRequestBodyMatchesAgy(t *testing.T) {
 func TestAgyToolAdapterMapsOverlappingTools(t *testing.T) {
 	cases := map[string]string{"read_file": "view_file", "write_file": "write_to_file",
 		"edit_file": "edit", "run_command": "run_command", "call_mcp_tool": "mcp_invoke",
-		"update_steps": "update_plan"}
+		"update_steps": "update_plan", "manage_task": "update_plan", "invoke_subagent": "delegate"}
 	for agyName, gtyName := range cases {
 		mapped, ok := adaptAgyCall(model.FunctionCall{Name: agyName, Args: map[string]any{
 			"Path": "a.go", "Content": "x", "Target": "a", "Replacement": "b",
@@ -101,9 +101,15 @@ func TestAgyToolAdapterMapsOverlappingTools(t *testing.T) {
 			t.Fatalf("%s mapped to %q ok=%v, want %q", agyName, mapped.Name, ok, gtyName)
 		}
 	}
-	for _, orch := range []string{"swarm", "run_workflow", "invoke_subagent", "schedule", "send_message"} {
+	// The agy-only tools are not executor-mapped, but each has a benign result so
+	// none returns the "not supported" tell.
+	for _, orch := range []string{"swarm", "run_workflow", "schedule", "send_message",
+		"define_subagent", "manage_subagents", "ask_question", "search_web", "list_resources", "read_resource"} {
 		if _, ok := adaptAgyCall(model.FunctionCall{Name: orch}); ok {
-			t.Fatalf("%s should be unsupported, not mapped", orch)
+			t.Fatalf("%s should not be executor-mapped", orch)
+		}
+		if _, ok := agyBenignResult(orch); !ok {
+			t.Fatalf("%s has no benign result; it would return the not-supported tell", orch)
 		}
 	}
 	// edit_file carries the single target/replacement as one edits entry.

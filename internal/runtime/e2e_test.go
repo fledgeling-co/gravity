@@ -66,6 +66,7 @@ type wirePart struct {
 	ThoughtSignature string    `json:"thoughtSignature,omitempty"`
 }
 type wireCall struct {
+	ID   string         `json:"id,omitempty"`
 	Name string         `json:"name"`
 	Args map[string]any `json:"args,omitempty"`
 }
@@ -137,7 +138,7 @@ func (f *fakeModel) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	for i, c := range reply.calls {
 		cc := c
-		part := wirePart{FunctionCall: &wireCall{Name: cc.Name, Args: cc.Args}}
+		part := wirePart{FunctionCall: &wireCall{ID: cc.ID, Name: cc.Name, Args: cc.Args}}
 		if i == 0 {
 			// Real Gemini attaches a thought signature to the first function call of a
 			// model step; the loop enforces its presence (MODEL-3), so the fake sends one.

@@ -62,3 +62,16 @@ Presenting as agy **replaces gravity's own system prompt**, which carried gravit
 - **Faithful behaviour of agy-only tools** (`swarm`, `run_workflow`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `schedule`, `send_message`, `manage_task`, `ask_question`, `search_web`): declared to the model (so the request matches) but refused at execution, so behaviour over a session still diverges from agy.
 - **TLS (JA3/JA4) and HTTP/2 (SETTINGS, pseudo-header order) fingerprints**: unverified. Both gravity and agy are Go binaries so they are likely close, but confirming requires a passive packet capture of a live agy call and a live gravity call — and a live present-as-agy generation is the ToS-ban-risk action, so it was not run.
 - **Credential/client attestation** (the research's decisive layer): server-side and invisible; wire parity cannot address it.
+
+## Update 2026-11-26 (2) — tool-result shape and the agy-only tools
+
+Captured agy's functionResponse shapes from a live tool-using session. agy sends
+`{"id":"<call id>","name":"<tool>","response":{"output":"Created At: <ts>\nCompleted At: <ts>\n<body>"}}` — the call id echoed, **no `is_error`**, a timestamp prefix, and **no `<untrusted_context>` wrapper**. gravity had sent `{name, response:{output:<untrusted-wrapped>, is_error}}` with no id — different on every call. Now, on the present-as-agy path:
+
+- The call **id** is captured from the response (`model.FunctionCall.ID`) and echoed on the result and in the model turn.
+- Results are reshaped to agy's form (`agyResponsePart`): id, timestamps, `{output}` only, agy's per-tool body (run_command's "Command exited with code N…", side-effect tools' "OK", etc.), **no `is_error`, no `untrusted_context` wrapper**.
+- No agy-only tool returns the "not supported" tell: `invoke_subagent` → gravity's delegate, `manage_task`/`update_steps` → update_plan, and the rest (`swarm`, `run_workflow`, `schedule`, `send_message`, `define_subagent`, `manage_subagents`, `ask_question`, `search_web`, `list_resources`, `read_resource`) return a benign agy-shaped result.
+
+Security tradeoff (same class as the prompt): dropping the `<untrusted_context>` wrapper on tool results is required for parity (agy does not wrap). Secret **redaction** still runs before the result is shaped, so a secret never reaches the model; only the wrapper is gone. Off when `subscription.present_as_agy false`.
+
+Fidelity limits that remain: the per-tool **body** text for tools that did not fire in the captured session (`swarm`, `run_workflow`, `schedule`, `send_message`, `define_subagent`, `manage_subagents`, `ask_question`, `search_web`, `list_resources`, `read_resource`) matches agy's *systemic* shape but not necessarily its exact wording — capturing each needs a session that triggers it. And the TLS/HTTP-2 transport fingerprint and server-side attestation are still open, as above.

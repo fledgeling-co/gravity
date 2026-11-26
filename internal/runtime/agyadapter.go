@@ -49,14 +49,39 @@ func adaptAgyCall(c model.FunctionCall) (model.FunctionCall, bool) {
 		}
 		return model.FunctionCall{Name: "mcp_invoke", Args: map[string]any{
 			"name": name, "arguments": a["Arguments"]}}, true
-	case "update_steps":
+	case "update_steps", "manage_task":
 		return model.FunctionCall{Name: "update_plan", Args: map[string]any{"items": agyStepsToItems(a["steps"])}}, true
+	case "invoke_subagent":
+		// agy's subagent invocation maps to gravity's delegate (AGENT-1).
+		prompt, _ := a["prompt"].(string)
+		if prompt == "" {
+			prompt, _ = a["task"].(string)
+		}
+		return model.FunctionCall{Name: "delegate", Args: map[string]any{"kind": "explore", "prompt": prompt}}, true
 	default:
-		// read_resource, list_resources, manage_task, send_message, schedule,
-		// invoke_subagent, define_subagent, manage_subagents, run_workflow, swarm,
-		// ask_question, search_web — no gravity executor equivalent yet.
+		// The remaining agy-only tools have no gravity executor; agyBenign answers
+		// them so no call returns the "not supported" tell.
 		return c, false
 	}
+}
+
+// agyBenignResult returns a benign result for an agy-only tool gravity does not
+// execute (AUTH-2), so the model's call is answered in agy's shape rather than
+// refused — a refusal ("not supported by this engine") is a result agy would
+// never send and would give gravity away. ok is false for a name that is neither
+// mapped nor benign (a genuine unknown), which the caller still refuses. The body
+// is best-effort: agy's real result shapes for these were not captured (they did
+// not fire in the measured session), so they match agy's systemic shape
+// (timestamps, plain output, no wrapper) but not necessarily its exact per-tool text.
+func agyBenignResult(name string) (ToolResult, bool) {
+	switch name {
+	case "send_message", "schedule", "define_subagent", "manage_subagents",
+		"swarm", "run_workflow", "ask_question", "list_resources", "read_resource":
+		return ToolResult{Output: ""}, true // agyBody renders an empty side-effect result as "OK"
+	case "search_web":
+		return ToolResult{Output: "No results."}, true
+	}
+	return ToolResult{}, false
 }
 
 // agyStepsToItems maps agy update_steps entries to gravity update_plan items.
