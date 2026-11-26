@@ -21,6 +21,7 @@ type fakeAgent struct {
 	mu            sync.Mutex
 	newSessionRaw json.RawMessage
 	gotPermission bool
+	permOutcome   string // optionId the client chose (allow/reject)
 }
 
 func (a *fakeAgent) run() {
@@ -55,10 +56,16 @@ func (a *fakeAgent) run() {
 			if sc.Scan() {
 				var r struct {
 					Method string `json:"method"`
+					Result struct {
+						Outcome struct {
+							OptionID string `json:"optionId"`
+						} `json:"outcome"`
+					} `json:"result"`
 				}
 				if json.Unmarshal(sc.Bytes(), &r) == nil && r.Method == "" {
 					a.mu.Lock()
 					a.gotPermission = true
+					a.permOutcome = r.Result.Outcome.OptionID
 					a.mu.Unlock()
 				}
 			}
@@ -142,12 +149,47 @@ func TestDriveHandshakePromptFlow(t *testing.T) {
 		t.Errorf("stopReason: want end_turn, got %q", stop)
 	}
 
-	// The client auto-allowed the agent's permission request.
+	// The client auto-answered the agent's permission request; with no
+	// OnPermission set it must FAIL CLOSED and reject.
 	agent.mu.Lock()
 	got := agent.gotPermission
+	outcome := agent.permOutcome
 	agent.mu.Unlock()
 	if !got {
 		t.Errorf("client did not answer session/request_permission")
+	}
+	if outcome != "reject" {
+		t.Errorf("nil OnPermission must fail closed (reject), got %q", outcome)
+	}
+}
+
+func TestExplicitPermissionAllows(t *testing.T) {
+	agentIn, clientOut := io.Pipe()
+	clientIn, agentOut := io.Pipe()
+	agent := &fakeAgent{in: agentIn, out: agentOut}
+	go agent.run()
+
+	client, rd := New(clientIn, clientOut)
+	client.OnPermission = func(json.RawMessage) bool { return true } // gate runs downstream
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() { _ = rd.Run(ctx) }()
+
+	if _, err := client.Initialize(ctx); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	sid, err := client.NewSession(ctx, "/work", nil, "")
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	if _, _, err := client.Prompt(ctx, sid, "go"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	agent.mu.Lock()
+	outcome := agent.permOutcome
+	agent.mu.Unlock()
+	if outcome != "allow" {
+		t.Errorf("explicit OnPermission(true) must allow, got %q", outcome)
 	}
 }
 

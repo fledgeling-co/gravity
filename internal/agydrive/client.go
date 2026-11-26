@@ -38,9 +38,11 @@ type Client struct {
 	// OnUpdate receives each session/update notification (assistant text, tool
 	// calls, plan). nil drops them.
 	OnUpdate func(Update)
-	// OnPermission answers the agent's session/request_permission. nil allows
-	// every request, which is correct here: gravity's own gate runs inside the
-	// tool server, so agy's permission layer is redundant and set to auto.
+	// OnPermission answers the agent's session/request_permission. nil REJECTS
+	// (fail closed): an allow must be set explicitly by the caller, which does so
+	// only because gravity's own gate runs downstream in the tool server, making
+	// agy's permission layer redundant. A forgotten OnPermission denies rather
+	// than silently allowing.
 	OnPermission func(params json.RawMessage) bool
 }
 
@@ -156,7 +158,7 @@ func (c *Client) handleNotification(m wireMsg) {
 func (c *Client) handleAgentRequest(m wireMsg) {
 	id := *m.ID
 	if m.Method == "session/request_permission" {
-		allow := true
+		allow := false // fail closed: a nil OnPermission denies
 		if c.OnPermission != nil {
 			allow = c.OnPermission(m.Params)
 		}

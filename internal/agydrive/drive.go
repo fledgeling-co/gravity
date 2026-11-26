@@ -138,11 +138,17 @@ type Session struct {
 // config (base tools disabled, only gravity's MCP) from the user's real
 // ~/.gemini. The read loop runs until the child exits; Close stops it.
 func Spawn(ctx context.Context, agyPath, geminiDir string) (*Session, error) {
-	runCtx, cancel := context.WithCancel(ctx)
-	args := []string{"acp", "--stdio", "--dangerously-skip-permissions"}
-	if geminiDir != "" {
-		args = append(args, "--gemini-dir", geminiDir)
+	// Fail closed: --dangerously-skip-permissions tells agy not to prompt, which
+	// is safe ONLY when the isolated gemini-dir disables agy's base tools and
+	// routes every tool through gravity's gated MCP server. Without that dir, agy
+	// would run its own read_file/run_command auto-approved, bypassing gravity's
+	// permission gate entirely — so refuse to spawn rather than skip permissions
+	// against an unrestricted agy.
+	if geminiDir == "" {
+		return nil, fmt.Errorf("agydrive: refusing to spawn without an isolated --gemini-dir that disables agy's base tools; --dangerously-skip-permissions against an unrestricted agy would bypass gravity's gate")
 	}
+	runCtx, cancel := context.WithCancel(ctx)
+	args := []string{"acp", "--stdio", "--dangerously-skip-permissions", "--gemini-dir", geminiDir}
 	cmd := exec.CommandContext(runCtx, agyPath, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
