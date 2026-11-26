@@ -58,15 +58,33 @@ type ImportedLogin struct {
 	Token   string // the token read from agy's keyring item
 }
 
-// ImportAgyLogin reads agy's active account and its token from the keyring
-// service agy writes, returning them for Gravity to re-store under its own
-// service (AUTH-7). It is a single, bounded read: one accounts-file read and one
-// keyring read. It never falls back to another credential on a miss — a missing
-// token is reported with the fix.
+// ImportAgyLogin reads agy's sign-in and returns it for Gravity to re-store under
+// its own service (AUTH-7, AUTH-8). It prefers agy's current keyring item
+// (service "gemini", account "antigravity"), which carries both the token and the
+// signed-in email, so an import works even when google_accounts.json has no
+// active account (the file records `active: null` after agy rotates or signs the
+// account out, while the keyring token is still valid). It falls back to the
+// older layout — the active account from google_accounts.json plus a token under
+// the per-email service — for an agy install that still uses it. A missing token
+// in both places is reported with the fix, never a silent miss.
 func ImportAgyLogin(ctx context.Context, kr keyring.Keyring, geminiDir string) (ImportedLogin, error) {
+	// Current layout: the go-keyring-base64 item under gemini/antigravity.
+	if tok, err := ReadAgyToken(ctx, kr); err == nil && strings.TrimSpace(tok.AccessToken) != "" {
+		account := strings.TrimSpace(tok.Email)
+		if account == "" {
+			account = "subscription" // the token carried no email; name it generically
+		}
+		encoded, err := EncodeAgyToken(tok)
+		if err != nil {
+			return ImportedLogin{}, fmt.Errorf("re-encode agy token: %w", err)
+		}
+		return ImportedLogin{Account: account, Token: encoded}, nil
+	}
+
+	// Older layout: the active account from google_accounts.json, token per email.
 	email, err := ActiveAgyAccount(geminiDir)
 	if err != nil {
-		return ImportedLogin{}, err
+		return ImportedLogin{}, fmt.Errorf("%w (sign in with agy first, or run gty auth login without --import-agy)", err)
 	}
 	token, err := kr.Get(ctx, AgyKeyringService, email)
 	if err != nil {

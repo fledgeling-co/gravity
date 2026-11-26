@@ -52,3 +52,33 @@ func TestImportMissingToken(t *testing.T) {
 		t.Error("a missing token should error, not fall back")
 	}
 }
+
+// AUTH-8: when google_accounts.json has no active account, import falls back to
+// agy's current keyring item (gemini/antigravity), using the email the token
+// carries — so a working agy session imports even with active:null.
+func TestImportFallsBackToKeychainToken(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "google_accounts.json"),
+		[]byte(`{"active":null,"old":["me@gmail.com"]}`), 0o600)
+
+	kr := keyring.NewMemory()
+	ctx := context.Background()
+	enc, err := EncodeAgyToken(AgyToken{AccessToken: "ya29.live", RefreshToken: "r", Email: "me@gmail.com", AuthMethod: "consumer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr.Set(ctx, AgyTokenService, AgyTokenAccount, enc)
+
+	got, err := ImportAgyLogin(ctx, kr, dir)
+	if err != nil {
+		t.Fatalf("fallback import failed: %v", err)
+	}
+	if got.Account != "me@gmail.com" {
+		t.Fatalf("account = %q, want the email from the token", got.Account)
+	}
+	// The stored token must decode back (so the subscription path can read it).
+	back, err := DecodeAgyToken(got.Token)
+	if err != nil || back.AccessToken != "ya29.live" || back.Email != "me@gmail.com" {
+		t.Fatalf("stored token does not round-trip: %+v err=%v", back, err)
+	}
+}
