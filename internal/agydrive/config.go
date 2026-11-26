@@ -42,15 +42,21 @@ var authFilesToCarry = []string{"google_accounts.json", "projects.json"}
 // returns it with a cleanup. It is the other half of the MODEL-9 security
 // boundary (Spawn refuses to run without it): agy's base tools are disabled so
 // every action must go through gravity's gated MCP server, and the directory
-// carries none of the user's MCP servers. It carries only enough of the user's
-// real config for agy to authenticate — the account and project metadata — and
-// trusts the workspace so a driven run is not blocked on a folder-trust prompt.
+// declares ONLY gravity's server — none of the user's. It carries only enough of
+// the user's real config for agy to authenticate — the account and project
+// metadata — and trusts the workspace so a driven run is not blocked on a
+// folder-trust prompt.
+//
+// gravity's tool server is declared here in settings.json, not only over ACP,
+// because agy's tool-safety monitor treats a tool as supported only when its MCP
+// server is a configured one; a server added over the session alone has its tools
+// rejected as "unsupported_tool". serverName/command/args describe that server;
+// an empty serverName writes no server (for callers that add it another way).
 //
 // Disabling built-ins here is defense in depth, not the sole control: the drive
 // path also does not auto-approve permissions and allows only gravity's offered
-// tool names at the permission layer, so a built-in that a stray config re-enabled
-// would still be refused when agy asked to run it.
-func BuildConfigDir(cwd string) (dir string, cleanup func() error, err error) {
+// tool names at the permission layer.
+func BuildConfigDir(cwd, serverName, command string, args []string) (dir string, cleanup func() error, err error) {
 	dir, err = os.MkdirTemp("", "gty-agydrive-*")
 	if err != nil {
 		return "", nil, err
@@ -61,14 +67,18 @@ func BuildConfigDir(cwd string) (dir string, cleanup func() error, err error) {
 	// none, so agy's model has no built-in file/shell tools and must use the MCP
 	// tools gravity serves. tools.core is the nested spelling agy also reads;
 	// excludeTools / tools.exclude name every built-in as an explicit denylist, so
-	// the restriction does not rest on allowlist semantics alone. mcpServers is
-	// empty here: the only server is added per-session over ACP, so none of the
-	// user's real servers are in scope.
+	// the restriction does not rest on allowlist semantics alone. mcpServers
+	// declares ONLY gravity's server, so none of the user's real servers are in
+	// scope but agy still treats gravity's tools as supported.
+	servers := map[string]any{}
+	if serverName != "" {
+		servers[serverName] = map[string]any{"command": command, "args": args}
+	}
 	settings := map[string]any{
 		"coreTools":    []string{},
 		"excludeTools": baseToolDenylist,
 		"tools":        map[string]any{"core": []string{}, "exclude": baseToolDenylist, "autoAccept": false},
-		"mcpServers":   map[string]any{},
+		"mcpServers":   servers,
 	}
 	if err := writeJSON(filepath.Join(dir, "settings.json"), settings); err != nil {
 		_ = cleanup()

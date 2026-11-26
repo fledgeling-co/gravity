@@ -65,7 +65,7 @@ func runDriveAgy(cwd, userPrompt, mode string) int {
 		return outcome.ExitError
 	}
 
-	dir, cleanup, err := agydrive.BuildConfigDir(cwd)
+	dir, cleanup, err := agydrive.BuildConfigDir(cwd, "gravity", gtyPath, []string{"__acp-tools", "--cwd", cwd, "--mode", mode})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitError
@@ -89,12 +89,9 @@ func runDriveAgy(cwd, userPrompt, mode string) int {
 		fmt.Fprintln(os.Stderr, "gty: agy initialize failed:", err)
 		return outcome.ExitError
 	}
-	servers := []agydrive.MCPServer{{
-		Name:    "gravity",
-		Command: gtyPath,
-		Args:    []string{"__acp-tools", "--cwd", cwd, "--mode", mode},
-	}}
-	sid, err := c.NewSession(ctx, cwd, servers, agydrive.ToolGuidance)
+	// gravity's MCP server is declared in the isolated settings.json (so agy's
+	// tool-safety monitor treats its tools as supported), not over the session.
+	sid, err := c.NewSession(ctx, cwd, nil, agydrive.ToolGuidance)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty: agy session failed:", err)
 		return outcome.ExitError

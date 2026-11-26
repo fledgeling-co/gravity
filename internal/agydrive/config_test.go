@@ -8,7 +8,7 @@ import (
 )
 
 func TestBuildConfigDirDisablesBaseToolsAndUserMCP(t *testing.T) {
-	dir, cleanup, err := BuildConfigDir("/work/project")
+	dir, cleanup, err := BuildConfigDir("/work/project", "gravity", "/bin/gty", []string{"__acp-tools", "--cwd", "/work/project"})
 	if err != nil {
 		t.Fatalf("BuildConfigDir: %v", err)
 	}
@@ -36,8 +36,11 @@ func TestBuildConfigDirDisablesBaseToolsAndUserMCP(t *testing.T) {
 	if core, ok := s.Tools["core"].([]any); !ok || len(core) != 0 {
 		t.Errorf("tools.core must be an empty list, got %v", s.Tools["core"])
 	}
-	if len(s.MCPServers) != 0 {
-		t.Errorf("isolated config must carry none of the user's MCP servers, got %v", s.MCPServers)
+	if len(s.MCPServers) != 1 {
+		t.Errorf("isolated config must declare exactly gravity's server and none of the user's, got %v", s.MCPServers)
+	}
+	if _, ok := s.MCPServers["gravity"]; !ok {
+		t.Errorf("gravity's MCP server must be declared so agy treats its tools as supported, got %v", s.MCPServers)
 	}
 
 	g, err := os.ReadFile(filepath.Join(dir, "GEMINI.md"))
@@ -57,7 +60,7 @@ func TestBuildConfigDirDisablesBaseToolsAndUserMCP(t *testing.T) {
 }
 
 func TestBuildConfigDirCleanupRemoves(t *testing.T) {
-	dir, cleanup, err := BuildConfigDir("/work/project")
+	dir, cleanup, err := BuildConfigDir("/work/project", "gravity", "/bin/gty", nil)
 	if err != nil {
 		t.Fatalf("BuildConfigDir: %v", err)
 	}
