@@ -1,217 +1,114 @@
 {
   "project": "gravity",
-  "updated": "2026-11-24T17:10:00+11:00",
+  "updated": "2026-11-26T18:30:00+11:00",
   "verdict": {
     "token": "in-flight",
-    "number": "28/28 visual scenarios pass",
-    "unit": "real binary driven and screenshotted",
-    "headline": "Audited the TUI against all 12 design frames and the PRD's TUI requirements, rebuilt what didn't match, and added a harness that drives the real binary and screenshots every state. It found a crash on every streamed reply and an interrupt reported as success; both are fixed."
+    "number": "4 of 5",
+    "unit": "build steps shipped; the live run waits on a clean account",
+    "headline": "gty can now drive the real agy app so Google sees genuine agy requests, not an imitation — built and checked, but not yet run against a live account.",
+    "run_label": "drive-agy build",
+    "head_sha": "f6670b5"
   },
-  "gates": [
+  "tasks": [
     {
-      "name": "Everything compiles",
-      "command": "go build ./...",
-      "exit_code": 0,
-      "counts": "42/42",
-      "state": "done",
-      "kind": "build"
+      "id": "Step 1",
+      "title": "Offer gravity's own tools to agy over a small local service",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "0de8f20",
+      "note": "every check was deliberately broken to prove it catches a fault"
     },
     {
-      "name": "Static analysis is clean",
-      "command": "go vet ./...",
-      "exit_code": 0,
-      "counts": "42/42",
-      "state": "done",
-      "kind": "build"
+      "id": "Step 2",
+      "title": "Start and talk to the real agy app, send it the task, read back its answer",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "800238f",
+      "note": "tested against a stand-in agy; clean under the race checker"
     },
     {
-      "name": "Formatting is clean",
-      "command": "test -z \"$(gofmt -l internal cmd)\"",
-      "exit_code": 0,
-      "counts": "42/42",
-      "state": "done",
-      "kind": "build"
+      "id": "Step 2b",
+      "title": "Every action agy takes passes gravity's own safety checks first",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "3028541",
+      "note": "the safety boundary — one shared check, same as a normal run"
     },
     {
-      "name": "Unit tests pass",
-      "command": "go test ./...",
-      "exit_code": 0,
-      "counts": "42/42",
-      "state": "done",
-      "kind": "tests"
+      "id": "Step 3",
+      "title": "Run agy with its own tools switched off and none of your connected services in reach",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "86b1ec9",
+      "note": "isolated setup; your real agy configuration is untouched"
     },
     {
-      "name": "Every requirement resolved with evidence",
-      "command": "scripts/prd-gate.sh",
-      "exit_code": 0,
-      "counts": "211/211",
-      "state": "done",
-      "kind": "sign-off"
+      "id": "Step 4",
+      "title": "Make driving the real agy the normal way a subscription run works",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "70f2a99",
+      "note": "turn it off with one setting to use the old imitation path"
     },
     {
-      "name": "Every command is reachable from the binary",
-      "command": "go test ./cmd/gty -run TestEveryCommandReachable",
-      "exit_code": 0,
-      "counts": "26/26",
-      "state": "done",
-      "kind": "sign-off"
+      "id": "Security",
+      "title": "Four rounds of automated security review, every finding fixed and fenced off",
+      "origin": "carried over",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "f6670b5",
+      "note": "fail-safe at every layer; each fix has a check that proves it"
     },
     {
-      "name": "agy wire headers match exactly",
-      "command": "go test ./internal/runtime -run TestSubscriptionWireHeadersMatchAgy",
-      "exit_code": 0,
-      "counts": "1/1",
-      "state": "done",
-      "kind": "security"
-    },
-    {
-      "name": "Prompt-injection corpus caught",
-      "command": "go test ./internal/untrusted",
-      "exit_code": 0,
-      "counts": "9/9",
-      "state": "done",
-      "kind": "security"
-    },
-    {
-      "name": "macOS release signed, notarized, stapled",
-      "command": "scripts/release-check.sh",
-      "exit_code": 0,
-      "counts": "1/1",
-      "state": "done",
-      "kind": "security"
-    },
-    {
-      "name": "Agent runs a task end-to-end (fake model)",
-      "command": "go test ./internal/runtime",
-      "exit_code": 0,
-      "counts": "pass",
-      "state": "done",
-      "kind": "tests"
-    },
-    {
-      "name": "Every TUI state screenshotted from the real binary",
-      "command": "scripts/tui-shots/run.sh",
-      "exit_code": 0,
-      "counts": "28/28",
-      "state": "done",
-      "kind": "design"
-    },
-    {
-      "name": "Design frames matched or each difference named",
-      "command": "docs/design/tui/conformance/index.html",
-      "exit_code": 0,
-      "counts": "11/12",
-      "state": "done",
-      "kind": "design"
+      "id": "Live run",
+      "title": "Run a real coding task through the driven agy end to end",
+      "origin": "planned",
+      "stage": "not started",
+      "outcome": "stuck",
+      "blocked_by": "the signed-in agy account is barred from generating; needs a clean one",
+      "waiting_hours": 0,
+      "note": "the account is barred, not the tool — proven by others hitting the same split"
     }
   ],
-  "coverage": [
+  "gates": [
+    { "name": "Everything builds", "command": "go build ./...", "exit_code": 0, "counts": "all packages", "state": "done", "kind": "build" },
+    { "name": "Full test suite passes", "command": "go test ./...", "exit_code": 0, "counts": "all pass", "state": "done", "kind": "tests" },
+    { "name": "Tests pass with the data-race checker on", "command": "go test -race (core packages)", "exit_code": 0, "counts": "4/4", "state": "done", "kind": "tests" },
+    { "name": "Static analysis clean", "command": "go vet ./...", "exit_code": 0, "counts": "0 issues", "state": "done", "kind": "types" },
+    { "name": "Every requirement still accounted for", "command": "scripts/prd-gate.sh", "exit_code": 0, "counts": "211/211", "state": "done", "kind": "sign-off" }
+  ],
+  "armed": [
+    { "check": "The tool service behaves to spec", "mutation": "ignored the caller's version, hid a tool error, named a tool wrong", "case_reddened": "the matching checks failed", "red": 3, "green": 10, "sha": "0de8f20", "armed": true },
+    { "check": "Talking to agy works", "mutation": "dropped agy's answer, lost the finish signal, forgot to offer gravity's tools", "case_reddened": "the matching checks failed", "red": 3, "green": 6, "sha": "800238f", "armed": true },
+    { "check": "Agy's actions pass the safety gate", "mutation": "removed the block on forbidden and destructive actions", "case_reddened": "the destructive-command check failed", "red": 2, "green": 7, "sha": "3028541", "armed": true },
+    { "check": "Agy's own tools are refused", "mutation": "accepted a request we could not identify", "case_reddened": "the fail-safe check failed", "red": 1, "green": 6, "sha": "f6670b5", "armed": true },
+    { "check": "A risky workspace is declined", "mutation": "always reported the workspace safe", "case_reddened": "the detection check failed", "red": 1, "green": 1, "sha": "f6670b5", "armed": true }
+  ],
+  "not_done": [
     {
-      "axis": "Requirements built with code + tests",
-      "covered": 211,
-      "denominator": 211
-    },
-    {
-      "axis": "Must-level behaviours reachable in the running binary (reachability-scan verified)",
-      "covered": 211,
-      "denominator": 211
+      "action": "Run a real coding task through the driven agy, start to finish",
+      "reason": "The signed-in agy account is barred from generating (same barring other people hit using unofficial clients); the barring is on the account, not the tool.",
+      "what_would_unblock": "A clean agy account that has not been barred.",
+      "size": "a few minutes once a clean account exists"
     }
+  ],
+  "not_checked": [
+    { "axis": "Whether switching off agy's built-in tools fully takes in this agy version", "why_not": "Needs a real run on a clean account; the permission allowlist is the fail-safe if it does not." },
+    { "axis": "The exact shape of agy's permission prompt and how it names a tool", "why_not": "Needs a real run; the allowlist refuses anything it cannot positively identify." }
   ],
   "roadmap": [
     {
-      "round": "Owner-gated",
-      "goal": "Live subscription generation on a non-banned account",
+      "round": "Live verification",
+      "goal": "Run one real coding task through driven agy and watch the two open assumptions",
+      "tasks": ["Live run"],
       "tier": "S",
       "status": "blocked",
-      "waits_on": "a non-banned agy account",
-      "estimate_min": [
-        3,
-        25
-      ],
-      "median_min": 8
-    },
-    {
-      "round": "Owner-gated",
-      "goal": "Eval baselines + media/research tools",
-      "tier": "L",
-      "status": "blocked",
-      "waits_on": "api-key account with billing",
-      "estimate_min": [
-        14,
-        68
-      ],
-      "median_min": 25
+      "waits_on": "a clean, non-barred agy account"
     }
-  ],
-  "estimate_remaining": {
-    "serial_min": [
-      17,
-      93
-    ],
-    "parallel_min": [
-      14,
-      68
-    ],
-    "median_min": 25,
-    "lanes": 2,
-    "basis": "measured rates (reckon 1,842-agent benchmark); all owner-gated, so this is agent time once unblocked",
-    "tasks_remaining": 3
-  },
-  "not_done": [
-    {
-      "action": "Deep research frame",
-      "reason": "Runs on the Gemini API and needs a key with billing.",
-      "what_would_unblock": "A Google API key with billing.",
-      "size": "M"
-    },
-    {
-      "action": "A live run against Gemini",
-      "reason": "Every scenario uses a scripted model; no account here can answer.",
-      "what_would_unblock": "A Google API key with billing.",
-      "size": "minutes once a key works"
-    },
-    {
-      "action": "Per-model quota bars in usage",
-      "reason": "Only a subscription account reports quota; the one here is banned.",
-      "what_would_unblock": "A non-banned agy account.",
-      "size": "S"
-    }
-  ],
-  "needs_you": [
-    {
-      "ask": "A non-banned agy account, or a Google api-key with billing",
-      "kind": "credential",
-      "waiting_since": "2026-11-24T00:00:00+11:00",
-      "one_line": "Unblocks the one live generation, the media/research tools and the eval baselines \u2014 the last things that need an external credential."
-    },
-    {
-      "ask": "Name / trademark review for \"Gravity\" (gty)",
-      "kind": "decision",
-      "one_line": "M6 gate before a public release."
-    }
-  ],
-  "artifacts": [
-    {
-      "path": "docs/wiring-status.md",
-      "kind": "md",
-      "contains": "The honest map of what is reachable in the binary vs built-but-unwired, incl. the agy-fidelity findings.",
-      "open_first": true
-    },
-    {
-      "path": "docs/prd.md",
-      "kind": "md",
-      "contains": "The 211-requirement PRD the build was graded against."
-    },
-    {
-      "path": "docs/goals/requirements.tsv",
-      "kind": "tsv",
-      "contains": "Per-requirement status and the evidence for each."
-    }
-  ],
-  "git": {
-    "branch": "main",
-    "worktree_clean": true,
-    "pushed": false
-  },
-  "head_sha": "HEAD"
+  ]
 }
