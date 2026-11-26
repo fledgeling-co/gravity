@@ -29,6 +29,11 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 	if len(args) == 0 {
 		return false, 0
 	}
+	// Internal: the gated MCP tool server a driven agy spawns (MODEL-9). Not a
+	// user-facing command, so it is intercepted before cli.Parse.
+	if args[0] == "__acp-tools" {
+		return true, cmdACPTools(args[1:])
+	}
 	inv, err := cli.Parse(args)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)

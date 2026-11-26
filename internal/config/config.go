@@ -89,6 +89,7 @@ var registry = map[string]Spec{
 	"model.retries":               {Default: "4", Doc: "retries of a model call after a 429, 500, 503 or 504, with exponential backoff; 0 disables them (MODEL-8)"},
 	"plan.offer":                  {Default: "true", Doc: "offer the update_plan tool by default (PLAN-2)", Enum: []string{"true", "false"}},
 	"subscription.present_as_agy": {Default: "true", Doc: "on the subscription path, send agy's own system prompt and tool declarations so the request is indistinguishable from agy's (AUTH-2); false sends gravity's own", Enum: []string{"true", "false"}},
+	"subscription.drive_agy":      {Default: "true", Doc: "on the subscription path, drive the real agy binary over ACP so the request to Google is genuinely agy's rather than reconstructed (MODEL-9); false uses the present-as-agy reconstruct transport", Enum: []string{"true", "false"}},
 	"plan.offer_models":           {Default: "", Doc: "per-model update_plan offering, e.g. gemini-4-neon=false,gemini-4-argon=true (PLAN-2)"},
 	"thinking.plan":               {Default: "", Doc: "thinking level while planning (the run's first call, or plan mode); empty uses the session level (LOOP-8)", Enum: []string{"", "low", "medium", "high", "xhigh"}},
 	"thinking.act":                {Default: "", Doc: "thinking level while acting; empty uses the session level (LOOP-8)", Enum: []string{"", "low", "medium", "high", "xhigh"}},

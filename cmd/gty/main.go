@@ -670,6 +670,22 @@ func runHeadless(promptText, format, permission, backend string, review bool) in
 		return outcome.ExitError
 	}
 
+	// Default subscription path: drive the real agy binary (MODEL-9), so the
+	// request to Google is genuinely agy's rather than a reconstruction. Text
+	// output only; json/stream-json and --review stay on the transport path, and
+	// subscription.drive_agy=false opts back to the present-as-agy reconstruct
+	// transport.
+	if format == "text" && !review && driveAgyEnabled() {
+		store, _ := account.Load(accountsPath())
+		active, hasActive := account.Account{}, false
+		if store != nil {
+			active, hasActive = store.Active()
+		}
+		if choice := resolveBackend(active, hasActive, backend); choice.Blocked == "" && choice.Mode == account.Subscription {
+			return runDriveAgy(cwd, promptText, string(mode))
+		}
+	}
+
 	l, mcpEnv, code := prepareLoop(cwd, modelID, mode, backend)
 	if code != 0 {
 		return code
