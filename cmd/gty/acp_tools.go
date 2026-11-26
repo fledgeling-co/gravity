@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/lprhodes/gravity/internal/agydrive"
+	"github.com/lprhodes/gravity/internal/ext"
 	"github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/runtime"
@@ -58,15 +59,37 @@ func cmdACPTools(args []string) int {
 	l.Exec.Network = networkFor(l.Policy) // SBX-4
 	l.Exec.LSP = lspServers()             // EDIT-8
 
-	// No buildEnvironment here: it pulls plugin marketplaces and dials gty's own
-	// MCP servers (tens of seconds), which would stall this server's first
-	// tools/list past agy's MCP connect timeout, so agy would see no gravity tools.
-	// The server must answer instantly and serve only gravity's core action tools;
-	// hooks are not wired on this path for the same reason.
-	host := agydrive.NewGatedHost(l.Exec, runtime.PermissionMode(mode), l.Policy, nil, runtime.ToolSurface{})
+	// Load lifecycle hooks (EXT-9) the light way: enumerate the local plugin store
+	// and read each plugin's hook file. This is the hook half of buildEnvironment
+	// without its slow parts (no marketplace pull, no MCP dialing), so the server
+	// still answers tools/list instantly while pre/post_tool hooks still gate the
+	// driven agy's tool calls. A hook file that fails to parse is reported on
+	// stderr rather than silently skipped, so a missing gate is visible.
+	hooks := acpToolHooks()
+	host := agydrive.NewGatedHost(l.Exec, runtime.PermissionMode(mode), l.Policy, hooks, runtime.ToolSurface{})
 	if err := toolserver.Serve(context.Background(), os.Stdin, os.Stdout, host); err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitError
 	}
 	return 0
+}
+
+// acpToolHooks loads plugin lifecycle hooks from the local plugin store only — no
+// marketplace pull and no MCP dialing — so the tool server starts instantly while
+// still running the pre/post_tool hooks that gate tool calls on a normal run.
+func acpToolHooks() *ext.Hooks {
+	h := ext.NewHooks()
+	store, err := openPluginStore()
+	if err != nil || store == nil {
+		return h
+	}
+	for _, c := range store.Contributions() {
+		if c.HooksFile == "" {
+			continue
+		}
+		if err := ext.LoadHooksInto(h, c.HooksFile, c.Root); err != nil {
+			fmt.Fprintf(os.Stderr, "gty: a plugin hook file failed to load, its gate will not run: %v\n", err)
+		}
+	}
+	return h
 }
