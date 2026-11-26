@@ -75,3 +75,50 @@ Captured agy's functionResponse shapes from a live tool-using session. agy sends
 Security tradeoff (same class as the prompt): dropping the `<untrusted_context>` wrapper on tool results is required for parity (agy does not wrap). Secret **redaction** still runs before the result is shaped, so a secret never reaches the model; only the wrapper is gone. Off when `subscription.present_as_agy false`.
 
 Fidelity limits that remain: the per-tool **body** text for tools that did not fire in the captured session (`swarm`, `run_workflow`, `schedule`, `send_message`, `define_subagent`, `manage_subagents`, `ask_question`, `search_web`, `list_resources`, `read_resource`) matches agy's *systemic* shape but not necessarily its exact wording — capturing each needs a session that triggers it. And the TLS/HTTP-2 transport fingerprint and server-side attestation are still open, as above.
+
+## Update 2026-11-26 (3) — TLS fingerprint measured; per-tool wording limits
+
+### TLS/JA3 (gap #2) — measured, already matching
+
+Captured both binaries' raw TLS ClientHello at a local capture proxy (CONNECT →
+read the first TLS record → drop; no request reached Google, so measuring gty's
+hello carried no ban risk). Result:
+
+- **gty's Cloud Code ClientHello → JA3 `03117a8ed39ef02427ebbc39f121275c`.**
+- **agy's Cloud Code ClientHello → the same JA3 `03117a8ed39ef02427ebbc39f121275c`** (32 of agy's 41 captured connections — the Go-stdlib handshake it uses for `*.googleapis.com`). Identical cipher list, extension list and curve list.
+
+So on the generation path the TLS fingerprint is **already indistinguishable** — both are Go `crypto/tls` with the same profile; no uTLS needed. agy's other two fingerprints (`375c…` ×1, `944d…` ×8) are its **bundled browser/analytics components** hitting *other* hosts (play.googleapis.com, analytics, lh3, etc.), not the Cloud Code API — see the correlation note below.
+
+### HTTP/2 (gap #2) — inferred, not directly measured
+
+Both agy and gty use Go's standard `net/http2`, whose SETTINGS frame and
+pseudo-header order are constant per toolchain, so the HTTP/2 fingerprint is
+very likely identical too. Not directly captured (the capture proxy does not
+complete the handshake); confirming would need an h2-completing MITM.
+
+### Per-tool result wording (gap #1) — partially closed
+
+The common tools' result bodies are matched to agy's live capture (`read_file`,
+`run_command`, `edit_file`, `update_steps`). The rare orchestration tools
+(`swarm`, `run_workflow`, `schedule`, `send_message`, `define_subagent`,
+`manage_subagents`, `ask_question`, `search_web`, `list_resources`,
+`read_resource`) keep agy's *systemic* result shape (id, timestamps, `{output}`,
+no wrapper) but their exact body text is **not** verified: they did not fire in
+the captured sessions, their format strings are not cleanly recoverable from the
+binary, and they cannot be triggered reliably through `-p`. This is a residual
+gap for a session that actually invokes one of them.
+
+### The real remaining exposure is not the wire
+
+The generation request, its result, the call sequence and the TLS fingerprint
+now match agy. What still separates a gty session from an agy session:
+
+1. **Out-of-band traffic.** agy's process also opens the browser/analytics
+   connections above (different JA3s, other Google hosts). While agy's token is
+   generating, Google sees that side traffic from a real agy install; a gty
+   session generating on the same token emits none of it. Replicating all of
+   agy's side-channels is a much larger surface than the generation path.
+2. **Behaviour and volume.** A flat-rate subscription token driving long
+   autonomous gty loops has a different cadence and volume than interactive agy
+   use — a statistical abuse signal that byte-parity cannot touch.
+3. **It is a moving target with a permanent-ban stake on a second strike.**
