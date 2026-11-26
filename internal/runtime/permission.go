@@ -1,5 +1,10 @@
 package runtime
 
+import (
+	"github.com/lprhodes/gravity/internal/model"
+	"github.com/lprhodes/gravity/internal/policy"
+)
+
 // Permission gating (PRD §12.2, POL-*). Every tool call is classified against the
 // active permission mode before it runs, so a prompt-injected file the model reads
 // cannot drive an edit or a shell command the mode does not allow. Read-only
@@ -101,4 +106,33 @@ func Gate(mode PermissionMode, tool string) Verdict {
 		}
 	}
 	return NeedsApproval
+}
+
+// GateCall is the full gate for one call: the permission-mode gate (§12.2) plus
+// policy (POL). An explicit policy Deny wins over everything (POL-1/2); an
+// explicit Allow lifts an approval the mode would otherwise require; and a
+// deterministically destructive run_command needs approval in every mode, even
+// auto (POL-4), so a recursive delete or a force-push never runs unseen. The loop
+// and the agy-drive tool server both call this, so a call is gated identically
+// whichever path runs it — there is one gate, not two.
+func GateCall(mode PermissionMode, pol policy.Policy, c model.FunctionCall) Verdict {
+	base := Gate(mode, c.Name)
+	cmd, _ := c.Args["command"].(string)
+	act := policy.Action{Tool: c.Name, Command: cmd, Path: argString(c.Args, "path")}
+	if dec, ok := pol.Evaluate(act); ok {
+		switch dec {
+		case policy.Deny:
+			return Deny
+		case policy.Allow:
+			if base == NeedsApproval {
+				base = Allow
+			}
+		}
+	}
+	if c.Name == "run_command" && cmd != "" {
+		if destructive, _ := policy.IsDestructive(cmd); destructive && base == Allow {
+			return NeedsApproval
+		}
+	}
+	return base
 }

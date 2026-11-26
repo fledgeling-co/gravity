@@ -19,15 +19,19 @@ func TestBuildConfigDirDisablesBaseToolsAndUserMCP(t *testing.T) {
 		t.Fatalf("read settings.json: %v", err)
 	}
 	var s struct {
-		CoreTools  []string       `json:"coreTools"`
-		Tools      map[string]any `json:"tools"`
-		MCPServers map[string]any `json:"mcpServers"`
+		CoreTools    []string       `json:"coreTools"`
+		ExcludeTools []string       `json:"excludeTools"`
+		Tools        map[string]any `json:"tools"`
+		MCPServers   map[string]any `json:"mcpServers"`
 	}
 	if err := json.Unmarshal(b, &s); err != nil {
 		t.Fatalf("decode settings.json: %v", err)
 	}
 	if len(s.CoreTools) != 0 {
 		t.Errorf("coreTools must be empty to disable agy's built-ins, got %v", s.CoreTools)
+	}
+	if len(s.ExcludeTools) == 0 {
+		t.Errorf("excludeTools denylist must name agy's built-ins as a second layer")
 	}
 	if core, ok := s.Tools["core"].([]any); !ok || len(core) != 0 {
 		t.Errorf("tools.core must be an empty list, got %v", s.Tools["core"])

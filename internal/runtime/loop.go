@@ -867,31 +867,8 @@ func endsWithQuestion(text string) bool {
 	return false
 }
 
-// gateCall combines the permission-mode gate (§12.2) with policy (POL): an
-// explicit policy rule can deny or pre-approve an action (deny wins, POL-1/2), and
-// a deterministically destructive run_command needs approval in every mode, even
-// auto (POL-4), so a recursive delete or a force-push never runs unseen.
+// gateCall combines the permission-mode gate (§12.2) with policy (POL) via the
+// shared GateCall, so the loop and the agy-drive tool server gate identically.
 func (l *Loop) gateCall(c model.FunctionCall) Verdict {
-	base := Gate(l.Mode, c.Name)
-	cmd, _ := c.Args["command"].(string)
-	// Policy rules, when a policy is loaded: an explicit Deny wins over everything;
-	// an explicit Allow lifts an approval the mode would otherwise require.
-	act := policy.Action{Tool: c.Name, Command: cmd, Path: argString(c.Args, "path")}
-	if dec, ok := l.Policy.Evaluate(act); ok {
-		switch dec {
-		case policy.Deny:
-			return Deny
-		case policy.Allow:
-			if base == NeedsApproval {
-				base = Allow
-			}
-		}
-	}
-	// POL-4: a destructive command needs approval in every mode.
-	if c.Name == "run_command" && cmd != "" {
-		if destructive, _ := policy.IsDestructive(cmd); destructive && base == Allow {
-			return NeedsApproval
-		}
-	}
-	return base
+	return GateCall(l.Mode, l.Policy, c)
 }

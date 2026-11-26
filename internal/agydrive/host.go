@@ -2,42 +2,99 @@ package agydrive
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
+	"github.com/lprhodes/gravity/internal/ext"
 	"github.com/lprhodes/gravity/internal/model"
+	"github.com/lprhodes/gravity/internal/policy"
 	"github.com/lprhodes/gravity/internal/runtime"
 	"github.com/lprhodes/gravity/internal/tools"
 )
 
 // GatedHost serves gravity's tools to a driven agy and is the security boundary
-// of MODEL-9: it runs gravity's permission gate (§12.2) before the executor, so
-// agy's auto-approval (--dangerously-skip-permissions) cannot drive an edit or a
-// command the mode forbids. It implements toolserver.Host.
+// of MODEL-9: a tool call that reaches it is gated exactly as the loop gates its
+// own calls — the same runtime.GateCall (permission mode + policy Deny/Allow +
+// the POL-4 destructive-command check) and the same pre/post_tool hooks — before
+// Executor.Execute, which still sandboxes commands and redacts output underneath.
+// agy's --dangerously-skip-permissions auto-approval therefore cannot drive an
+// edit, a command, a policy-denied action or a destructive delete the mode or
+// policy forbids. It implements toolserver.Host.
 //
-// Driving agy is autonomous: there is no one to answer an approval prompt, so a
-// call the mode marks NeedsApproval is refused (returned as an error result the
-// model sees), exactly as a headless run refuses rather than blocking. Run with
-// permission mode auto to let edits and commands through, or accept-edits for
-// edits only; the executor still sandboxes every command (SBX-*) and redacts
-// every output (SEC-2) underneath.
+// Driving is autonomous, so a NeedsApproval verdict (from the mode, a policy rule,
+// or POL-4) is refused as an error result the model sees, exactly as a headless
+// run refuses rather than blocking. Build it with NewGatedHost so the executor's
+// own allowlist is pinned to the offered surface as a second layer.
 type GatedHost struct {
 	Exec    *runtime.Executor
 	Mode    runtime.PermissionMode
+	Policy  policy.Policy
+	Hooks   *ext.Hooks
 	Surface runtime.ToolSurface
+
+	declared map[string]bool
+}
+
+// NewGatedHost builds a host and pins the executor's allowlist to the offered
+// surface, so even a bug that let an undeclared name reach Execute is refused
+// there too (defense in depth).
+func NewGatedHost(exec *runtime.Executor, mode runtime.PermissionMode, pol policy.Policy, hooks *ext.Hooks, surface runtime.ToolSurface) *GatedHost {
+	h := &GatedHost{Exec: exec, Mode: mode, Policy: pol, Hooks: hooks, Surface: surface, declared: map[string]bool{}}
+	for _, d := range surface.Declarations() {
+		h.declared[d.Name] = true
+	}
+	allow := map[string]bool{}
+	for name := range h.declared {
+		allow[name] = true
+	}
+	exec.AllowedTools = allow
+	return h
 }
 
 // Tools is the declarations agy is offered — gravity's own, from the surface.
 func (h *GatedHost) Tools() []tools.FunctionDeclaration { return h.Surface.Declarations() }
 
-// Call gates then runs one tool. A gate refusal is returned as an error result
+// Call gates then runs one tool. A refusal is returned as an error result
 // (isError true), not a transport error, so agy's model sees why and can adapt.
 func (h *GatedHost) Call(ctx context.Context, name string, args map[string]any) (string, bool) {
-	switch runtime.Gate(h.Mode, name) {
-	case runtime.Deny:
-		return fmt.Sprintf("refused: %q is not permitted in %s mode", name, h.Mode), true
-	case runtime.NeedsApproval:
-		return fmt.Sprintf("refused: %q needs approval, which is unavailable while driving agy autonomously; run with permission mode auto to allow it", name), true
+	// Only a tool actually offered may run: refuse a name that is not in the
+	// declared surface, so agy cannot reach a tool gravity did not advertise.
+	if !h.isDeclared(name) {
+		return fmt.Sprintf("refused: %q is not an offered tool", name), true
 	}
-	r := h.Exec.Execute(ctx, model.FunctionCall{Name: name, Args: args})
+	call := model.FunctionCall{Name: name, Args: args}
+	switch runtime.GateCall(h.Mode, h.Policy, call) {
+	case runtime.Deny:
+		return fmt.Sprintf("refused: %q is not permitted in %s mode or by policy", name, h.Mode), true
+	case runtime.NeedsApproval:
+		return fmt.Sprintf("refused: %q needs approval (mode, policy, or a destructive command), unavailable while driving agy autonomously; run with permission mode auto and an allowing policy to permit it", name), true
+	}
+	// pre_tool hook (EXT-9): a blocking hook skips the call and tells the model why.
+	if h.Hooks != nil && h.Hooks.Any() {
+		argsJSON, _ := json.Marshal(args)
+		d := h.Hooks.Run(ctx, ext.PreTool, ext.HookInput{Event: ext.PreTool, Tool: name, Args: argsJSON})
+		if d.Blocked {
+			return "blocked by a pre_tool hook: " + d.Output, true
+		}
+	}
+	r := h.Exec.Execute(ctx, call)
+	// post_tool hook (EXT-9): observe the result; a block is surfaced to the model.
+	if h.Hooks != nil && h.Hooks.Any() {
+		if d := h.Hooks.Run(ctx, ext.PostTool, ext.HookInput{Event: ext.PostTool, Tool: name}); d.Blocked {
+			return "flagged by a post_tool hook: " + d.Output, true
+		}
+	}
 	return r.Output, r.IsError
+}
+
+// isDeclared reports whether name is an offered tool. When the host was built with
+// a struct literal rather than NewGatedHost, the set is computed on first use.
+func (h *GatedHost) isDeclared(name string) bool {
+	if h.declared == nil {
+		h.declared = map[string]bool{}
+		for _, d := range h.Surface.Declarations() {
+			h.declared[d.Name] = true
+		}
+	}
+	return h.declared[name]
 }

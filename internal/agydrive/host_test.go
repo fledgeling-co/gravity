@@ -76,3 +76,22 @@ func TestGatedHostToolsIncludeCore(t *testing.T) {
 		}
 	}
 }
+
+func TestGatedHostRefusesDestructiveCommandEvenInAuto(t *testing.T) {
+	// POL-4: a deterministically destructive command needs approval in every mode,
+	// so it is refused on the autonomous drive path even under auto.
+	h, _ := newHost(t, runtime.ModeAuto)
+	out, isErr := h.Call(context.Background(), "run_command", map[string]any{"command": "rm -rf build"})
+	if !isErr || !strings.Contains(out, "needs approval") {
+		t.Errorf("destructive command must be refused even in auto: out=%q isErr=%v", out, isErr)
+	}
+}
+
+func TestGatedHostRefusesUndeclaredTool(t *testing.T) {
+	// delegate is deliberately not in the offered surface; agy must not reach it.
+	h, _ := newHost(t, runtime.ModeAuto)
+	out, isErr := h.Call(context.Background(), "delegate", map[string]any{"prompt": "x"})
+	if !isErr || !strings.Contains(out, "not an offered tool") {
+		t.Errorf("undeclared tool must be refused: out=%q isErr=%v", out, isErr)
+	}
+}
