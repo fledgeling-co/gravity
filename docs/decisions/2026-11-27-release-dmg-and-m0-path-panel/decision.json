@@ -1,0 +1,114 @@
+{
+  "lang": "en-AU",
+  "title": "How should Gravity close local release packaging and the M0 benchmark adapter now?",
+  "kicker": "gravity · decision · 27 November 2026",
+  "status": "decided",
+  "decision": {
+    "option": "N",
+    "summary": "Cut and Gatekeeper-verify a local signed, notarized, stapled macOS pre-release .dmg with a genuine SPDX SBOM and checksums passing scripts/release-check.sh now (no public push), and implement and offline-contract-test the gravity adapter in a separate clean local clone of diolog-swe-bench pinned to committed HEAD e1f4f4ad, leaving the dirty disclosure-desk-judging checkout untouched and keeping live metered baselines and public 1.0 gated on owner billing and approvals.",
+    "confidence": "high",
+    "tally": "2 of 2 valid lanes in round two (Astra, Fable); Argon and Grok unavailable"
+  },
+  "why": "The 24 November deferral on cutting a signed DMG waited for a live coding run (docs/status/2026-11-24-whats-left/questions.json:101-105), and docs/wiring-status.md:16 now documents live MODEL-9 verification across headless, ACP, eval, and PTY TUI paths. In round two, Fable moved from B to Astra's proposed N on direct repository evidence: diolog-swe-bench defines ProviderId as a closed union from PROVIDERS (packages/harness/src/types.ts:11,26), registers adapters in packages/harness/src/adapters/index.ts:22, and imports six harness modules by relative path (packages/harness/src/adapters/types.ts:6-18), so an adapter staged inside Gravity's contrib/ could neither typecheck nor run offline contract tests. Cloning locally from committed HEAD e1f4f4ad826948290aeb5671cf458c41cdfb790b avoids writing into the dirty checkout or its .git worktree metadata while leaving uncommitted routes.ts untouched; EVAL-3 in docs/goals/requirements.tsv:76 must be reworded honestly until merged and run on live suites.",
+  "next": [
+    {
+      "action": "Build a local pre-release dist/ with a signed, notarized, stapled macOS .dmg, genuine SPDX SBOM (via syft), and verified checksums (no unsigned bare gty in dist/), and pass scripts/release-check.sh.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Clone /Volumes/LLMs/Dev/diolog-swe-bench at committed HEAD e1f4f4ad to an independent local directory, add and register gravity in packages/harness/src/types.ts, adapters/index.ts, adapters/gravity.ts, and adapters/gravity.test.ts (leaving routes.ts untouched), verify with tsgo --noEmit and the harness test runner, and reword EVAL-3 in docs/goals/requirements.tsv honestly.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Enable Gemini API billing, run paired M0/§18.4 held-out baselines, and publish a public 1.0 release.",
+      "needs_confirmation": true
+    }
+  ],
+  "options": [
+    {
+      "id": "N",
+      "label": "Cut local signed DMG + build/test gravity adapter in clean local benchmark clone",
+      "outcome": "chosen",
+      "added_by_panel": true,
+      "votes": ["Astra", "Fable"],
+      "reason": "Exercises SEC-5 locally and compiles/tests the real ProviderAdapter/ProviderId contract at e1f4f4ad without touching the dirty checkout."
+    },
+    {
+      "id": "B",
+      "label": "Cut local signed DMG + stage standalone adapter in Gravity contrib/",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Cannot resolve harness-relative imports or typecheck against the closed ProviderId union and adapter registry."
+    },
+    {
+      "id": "A",
+      "label": "Cut local signed DMG only; leave benchmark adapter for later",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Leaves EVAL-3 adapter code unwritten despite an unmodified types.ts/index.ts boundary on committed HEAD."
+    },
+    {
+      "id": "C",
+      "label": "Cut local signed DMG + edit dirty diolog-swe-bench checkout directly",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Collides with 24+ modified files including antigravity.ts and routes.ts and cannot name a reproducible suite version."
+    },
+    {
+      "id": "D",
+      "label": "Hold both DMG and adapter until billing, Harbor, and name sign-off",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Unnecessarily couples local Gatekeeper verification and offline adapter work to metered spending and public launch."
+    }
+  ],
+  "models": [
+    {
+      "name": "Astra",
+      "model": "gpt-6-astra",
+      "verdict": "chose",
+      "option": "N",
+      "position": "Verify local signed/notarized DMG with verified SPDX SBOM/checksums now, and implement/test gravity in a clean independent clone pinned to e1f4f4ad.",
+      "changed": "Held N in round two."
+    },
+    {
+      "name": "Fable",
+      "model": "fable",
+      "verdict": "chose",
+      "option": "N",
+      "position": "Chose B in round one; moved to N in round two after verifying closed ProviderId union, in-tree REGISTRY, and relative imports in diolog-swe-bench.",
+      "changed": "Changed from B to N on new repo evidence (types.ts:11,26; adapters/index.ts:22; adapters/types.ts:6-18)."
+    },
+    {
+      "name": "Argon",
+      "model": "gemini-4-neon-high",
+      "verdict": "failed",
+      "option": "",
+      "position": "Unavailable: failed twice in headless agy mode after attempting a command tool call (auto-denied)."
+    },
+    {
+      "name": "Grok",
+      "model": "grok-4.7",
+      "verdict": "failed",
+      "option": "",
+      "position": "Unavailable: HTTP 402 Payment Required (Grok Build usage balance exhausted)."
+    }
+  ],
+  "dissent": [],
+  "evidence": [
+    "docs/status/2026-11-24-whats-left/questions.json:94-116",
+    "docs/wiring-status.md:16",
+    "scripts/make-macos-dmg.sh:29,51-73",
+    "scripts/release-check.sh:34-42,85-99",
+    "docs/prd.md:573,577,592-601,664,670",
+    "docs/goals/requirements.tsv:66,76",
+    "diolog-swe-bench@e1f4f4ad:packages/harness/src/types.ts:11,26",
+    "diolog-swe-bench@e1f4f4ad:packages/harness/src/adapters/index.ts:22",
+    "diolog-swe-bench@e1f4f4ad:packages/harness/src/adapters/types.ts:6-18"
+  ],
+  "made": [
+    "Round one ran four families with swapped option order (Fable/Argon A-to-D, Astra/Grok D-to-A). Argon failed twice on headless command auto-deny and Grok failed with HTTP 402; Fable chose B and Astra proposed N.",
+    "Round two ran Fable and Astra with anonymous shuffled positions and a new option order (B, N, A, D, C). Fable inspected diolog-swe-bench directly and moved to N on new evidence, reaching 2-0 unanimous agreement."
+  ],
+  "source": "docs/decisions/2026-11-27-release-dmg-and-m0-path-panel/"
+}

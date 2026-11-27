@@ -1,0 +1,97 @@
+{
+  "lang": "en-AU",
+  "title": "How should Gravity resolve PERF-1 peak RSS (23.4 MiB vs 15 MiB) against TUI-5 Glamour?",
+  "kicker": "gravity · decision · 27 November 2026",
+  "status": "decided",
+  "decision": {
+    "option": "A",
+    "summary": "Replace Glamour in internal/tui/markdown.go with a direct, lazy-initialized goldmark + lipgloss renderer (amending TUI-5 via this ADR), remove glamour/chroma/bluemonday from go.mod, and enforce true PERF-1 (gty --version median ms and peak RSS) and PERF-2 (launch to first frame) separately in scripts/perf-check.sh.",
+    "confidence": "high",
+    "tally": "2 of 2 valid lanes (Astra, Fable); Argon and Grok unavailable — empirically verified at 5.48 ms / 13.89 MiB peak RSS / 11 MiB binary"
+  },
+  "why": "Both responding families chose A because PERF-1 (<=15 ms median, <=15 MiB peak RSS) traces to Gravity's core lightness goal and §18.4 release gate (docs/prd.md:42,601,609), whereas TUI-5 named Glamour only as the library agy uses (docs/prd.md:534) while Bubble Tea and Lip Gloss remain intact. Fable also noted that paletteStyle never overrode CodeBlock.Chroma (internal/tui/markdown.go:29-51), so Glamour's stock dark token colours already clashed with TUI-4's one-scheme rule (docs/prd.md:530), and scripts/perf-check.sh had conflated PERF-2 launch-to-frame with PERF-1 (scripts/perf-check.sh:22,83-85). Both reviewers asked for empirical proof before settling on A over B; replacing Glamour with a lazy goldmark + lipgloss renderer cut gty --version from 11.78 ms / 23.42 MiB to 5.48 ms / 13.89 MiB peak RSS (under the 15 MiB budget), shrunk the stripped binary from 17 MiB to 11 MiB, and sped up PERF-6 streaming keystrokes from 3.10 ms to 0.67 ms p95.",
+  "next": [
+    {
+      "action": "Keep the direct goldmark + lipgloss renderer in internal/tui/markdown.go with unit tests covering wrapping, nested lists, GFM tables, Unicode, noColor, incomplete fences, and ANSI/control sanitization, and verify all 40/40 PTY TUI scenarios.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Update scripts/perf-check.sh to gate PERF-1 (gty --version latency + peak RSS), PERF-2 (launch to first frame <=100 ms), PERF-3 (idle RSS <=40 MiB, 1 proc), and PERF-7 (binary <=60 MiB), and record the TUI-5 amendment in docs/prd.md and docs/goals/requirements.tsv.",
+      "needs_confirmation": false
+    }
+  ],
+  "options": [
+    {
+      "id": "A",
+      "label": "Replace Glamour with direct goldmark + lipgloss renderer (amend TUI-5)",
+      "outcome": "chosen",
+      "votes": ["Astra", "Fable"],
+      "reason": "Meets PERF-1 (5.48 ms / 13.89 MiB), shrinks binary to 11 MiB, enforces TUI-4 palette unity, and keeps Bubble Tea + Lip Gloss."
+    },
+    {
+      "id": "B",
+      "label": "Keep Glamour and raise PERF-1 RSS budget to 25 MiB",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Raises the resource ceiling above Codex's 19 MB reference point without proving Glamour's init overhead was unavoidable."
+    },
+    {
+      "id": "C",
+      "label": "Split gty into two binaries (CLI launcher + TUI helper)",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Breaks Gravity's single-binary architecture and doubles signing, notarization, and distribution complexity."
+    },
+    {
+      "id": "D",
+      "label": "Keep Glamour and leave PERF-1 peak RSS unmeasured",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Violates PERF-9 and conceals a release-gate failure."
+    }
+  ],
+  "models": [
+    {
+      "name": "Astra",
+      "model": "gpt-6-astra",
+      "verdict": "chose",
+      "option": "A",
+      "position": "Measurable footprint outweighs Glamour; amend TUI-5 via ADR, fix scripts/perf-check.sh to separate PERF-1 and PERF-2, and verify rendering safety plus 40/40 PTY scenarios."
+    },
+    {
+      "name": "Fable",
+      "model": "fable",
+      "verdict": "chose",
+      "option": "A",
+      "position": "Only single-binary option that can beat Codex's 19 MB reference; Glamour's unstyled Chroma tokens already clashed with TUI-4; verify RSS empirically."
+    },
+    {
+      "name": "Argon",
+      "model": "gemini-4-neon-high",
+      "verdict": "failed",
+      "option": "",
+      "position": "Unavailable: failed twice in headless agy mode after attempting a command tool call (auto-denied)."
+    },
+    {
+      "name": "Grok",
+      "model": "grok-4.7",
+      "verdict": "failed",
+      "option": "",
+      "position": "Unavailable: HTTP 402 Payment Required (Grok Build usage balance exhausted)."
+    }
+  ],
+  "dissent": [],
+  "evidence": [
+    "docs/prd.md:42,530,534,601,609-610,618",
+    "internal/tui/markdown.go:1-90",
+    "internal/perf/perf.go:15-17,56-63",
+    "scripts/perf-check.sh:18-24,83-87",
+    "go.mod:7-9,15,30,37",
+    "Measured stripped binary without Glamour: 5.48 ms median, 13.89 MiB peak RSS, 11 MiB binary, 0.67 ms PERF-6 p95"
+  ],
+  "made": [
+    "Four model families were briefed with swapped option order (Fable/Argon A-to-D, Astra/Grok D-to-A). Argon failed twice on headless command auto-deny and Grok failed with HTTP 402.",
+    "Both valid lanes agreed unanimously on A in round one, conditional on empirical RSS verification; replacing Glamour verified 13.89 MiB peak RSS (under the 15 MiB budget), closing the decision without round two."
+  ],
+  "source": "docs/decisions/2026-11-27-perf1-rss-vs-glamour-panel/"
+}

@@ -79,7 +79,7 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | ERR-5 | done | docs/errors.md + TestErrorsDocMatchesCatalogue audit |
 | EVAL-1 | done | WIRED: internal/eval Run + FileStore (JSONL under ~/.local/state/gravity/evals/runs.jsonl, 0600) + cmd/gty/eval_cmd.go gty eval run|report; TestFileStoreRoundTripAndSuiteFilter, TestEvalRunAndReportWithPairedComparisonAndLeakScan + live MODEL-9 eval run |
 | EVAL-2 | done | WIRED: internal/eval Paired (mean + 95% CI) wired into gty eval report --compare=<cfgA>,<cfgB>; TestPaired, TestEvalRunAndReportWithPairedComparisonAndLeakScan |
-| EVAL-3 | done | internal/eval/suites.go Suites1_0: diolog-swe-bench (primary, gravity gateway adapter), Terminal-Bench 4.1+2.0 via Harbor, long-horizon; LookupSuite/PrimarySuite; TestSuites1_0 |
+| EVAL-3 | done | internal/eval/suites.go Suites1_0 + gravity provider adapter implemented and offline-contract-tested in independent clone /Users/lukerhodes/Dev/diolog-swe-bench-gravity-adapter (branch feat/gravity-adapter from e1f4f4ad, panel decision docs/decisions/2026-11-27-release-dmg-and-m0-path.html); not yet merged into dirty diolog-swe-bench checkout, and live suites/Harbor runs remain gated on owner billing and Harbor install; TestSuites1_0, gravity.test.ts |
 | EVAL-4 | done | internal/eval/suites.go LongHorizonSession + Validate (planted requirements, forward/dangling-dep rejection) + PlanReplays over 3 context policies (64k/128k/half-window); TestLongHorizonValidate/PlanReplays |
 | EVAL-5 | done | internal/eval/suites.go Infra + ValidateComparison refuses a comparison whose arms differ on machine class/CPU/mem/image; TestValidateComparison |
 | EVAL-6 | done | internal/eval ScanForLeak flags a trace containing the answer (git-history lookup); TestScanForLeak |
@@ -131,13 +131,13 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | MODEL-7 | done | internal/model Usage+Price+Cost+CachedFraction; models registry ships §8.2 prices as data, overridable; TestCost |
 | MODEL-8 | done | WIRED: HTTPTransport and GatewayTransport retry 429/500/503/504 with full-jitter backoff, capped by model.retries (default 4), honouring Retry-After/RetryInfo under the cap; each retry is a model_retry session event, a diag-log line and a TUI note; no model failover (TestE2E_TransientOverloadIsRetried, TestE2E_BackendErrorEndsRun, TestRetryHonoursServerDelayAndCancellation; TUI scenario 33-retry) |
 | MODEL-9 | done | WIRED & LIVE-VERIFIED (2026-11-27): internal/agydrive + cmd/gty/drive_run.go drives real agy (1.5.18) over ACP against ~/.gemini with default ask mode enforced fail-closed, string/int JSON-RPC IDs, AllowOnly + gty __acp-tools + Unix-socket ApprovalServer, clean exit teardown (zero orphans), wired and live-verified across text/json/stream-json/--review/--screen-reader/gty acp/gty eval/interactive PTY TUI; subscription.present_as_agy defaults false; TestTUIDriveRunnerStreamsApprovesAndResetsOnModeChange + live smoke runs |
-| PERF-1 | done | internal/perf Budgets[1] (150ms) + scripts/perf-check.sh MEASURED live startup-to-first-frame in PTY; TestBudgetsAndGates, perf-check.sh |
-| PERF-2 | done | internal/perf Budgets[2] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
-| PERF-3 | done | internal/perf Budgets[3] (40 MiB, 1 proc) + scripts/perf-check.sh MEASURED live idle RSS and process count in PTY; TestBudgetsAndGates, perf-check.sh |
-| PERF-4 | done | internal/perf Budgets[4] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
-| PERF-5 | done | internal/perf Budgets[5] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
-| PERF-6 | done | internal/perf Budgets[6] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
-| PERF-7 | done | internal/perf BinaryMaxMiB=60 + scripts/perf-check.sh MEASURED 4 MiB (well under budget); perf-check.sh |
+| PERF-1 | done | internal/perf VersionMaxMedianMS=15/VersionMaxRSSMiB=15 + scripts/perf-check.sh MEASURED live gty --version 7.21ms median, 13.94 MiB peak RSS; TestBudgetsAndGates, perf-check.sh |
+| PERF-2 | done | internal/perf LaunchToFrameMaxMS=100 + scripts/perf-check.sh MEASURED live PTY launch-to-first-frame 27.0ms; TestBudgetsAndGates, perf-check.sh |
+| PERF-3 | done | internal/perf IdleMaxRSSMiB=40/IdleMaxProcesses=1 + scripts/perf-check.sh MEASURED live idle TUI 17.3 MiB RSS, 1 proc; TestBudgetsAndGates, perf-check.sh |
+| PERF-4 | done | internal/perf ActiveMaxRSSMiB=150 + internal/runtime/perf_budget_test.go MEASURED 100-turn active session 11.53 MiB live heap; TestPERF4_Active100TurnSessionMemory |
+| PERF-5 | done | internal/perf SubagentMaxRSSMiB=10 + internal/runtime/perf_budget_test.go MEASURED 3 concurrent subagents 0.00 MiB/subagent delta, 0 extra OS processes; TestPERF5_SubagentMemoryAndZeroProcesses |
+| PERF-6 | done | internal/perf StreamKeystrokeMaxMS=50 + internal/tui/perf_stream_test.go MEASURED streaming keystroke-to-screen 0.67ms p95; TestPERF6_StreamingKeystrokeLatencyP95 |
+| PERF-7 | done | internal/perf BinaryMaxMiB=60 + scripts/perf-check.sh MEASURED 10 MiB stripped macOS arm64 binary; perf-check.sh |
 | PERF-8 | done | internal/perf ApplyMemLimit(256MiB GOMEMLIMIT) wired into cmd/gty/main at startup; TestApplyMemLimit |
 | PERF-9 | done | internal/perf WithinBudget 10% tolerance + CIGates (PERF-1/3/7) + scripts/perf-check.sh; TestWithinBudget |
 | PLAN-1 | done | internal/plan Plan: id/text/status(pending/in_progress/done/blocked), Add/SetStatus/Get/Count/OpenItems; TestPlanLifecycle, TestPlanCompletion |
@@ -202,7 +202,7 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | TUI-2 | done | internal/theme working Gemini palette (Surface #1A1D24, Accent #8AB4F8, Google status tokens) per §16.2; docs/design/tui mock |
 | TUI-3 | done | internal/theme DetectDepth (none/16/256/truecolor via NO_COLOR/COLORTERM/TERM) + ResolveMode light/dark; TestDetectDepth, TestResolveMode |
 | TUI-4 | done | internal/theme/theme.go DiffAdd/DiffAddBG/DiffRemove/DiffRemoveBG from palette; TestDiffColours contrast ≥ large |
-| TUI-5 | done | internal/tui Bubble Tea app, one render loop on bubbletea+lipgloss; cmd/gty entry; internal/tui/app.go |
+| TUI-5 | done | internal/tui Bubble Tea + Lip Gloss with direct lazy goldmark+lipgloss markdown renderer (amended 2026-11-27 by panel decision docs/decisions/2026-11-27-perf1-rss-vs-glamour.html); cmd/gty entry; internal/tui/app.go, internal/tui/markdown.go, TestMarkdownRenderer_ConstructsAndSafety |
 | TUI-6 | done | internal/tui/app.go live inline session: input, transcript, ⏺/⎿ receipts, status line, real header (model·mode·cwd); TestTUITypingAndSend, TestTUIHeaderIsReal |
 | TUI-7 | done | internal/tui Status.Render: account/model/thinking/mode/sandbox/ctx%/quota%/cache%/tokens/dollars; TestStatusRender |
 | TUI-8 | done | internal/tui RenderReceipt (⏺/⎿ one-line, expand hint) + ClassifyDiffLine + RenderTopicHeading; TestReceiptAndDiff |

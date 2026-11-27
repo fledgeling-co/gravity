@@ -1,5 +1,6 @@
 # Deep Research: survive long runs and print the interaction id
 
+- status: **implemented & verified** (`7a3de11`, `f6a4b24` on `main`, 2026-11-27)
 - origin: deep research (Fathom campaign, 26 Nov 2026; decided by panel 27 Nov 2026) · 2026-11-27
 - audience: anyone running `gty research`
 - platforms: n/a

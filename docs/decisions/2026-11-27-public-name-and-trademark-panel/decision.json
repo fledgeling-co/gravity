@@ -1,0 +1,101 @@
+{
+  "lang": "en-AU",
+  "title": "Should Gravity keep its name, rename now, or gate a trademark search on public release?",
+  "kicker": "gravity · decision · 27 November 2026",
+  "status": "decided",
+  "decision": {
+    "option": "C",
+    "summary": "Keep \"Gravity\" (gty) for local and internal use, and hard-gate any public push or Homebrew release on a dated trademark clearance search (Nice classes 9 and 42 plus unregistered use) and a shortlisted fallback name, defaulting to a rename at M6 unless cleared.",
+    "confidence": "medium",
+    "tally": "3 of 3 valid lanes (Argon, Astra, Fable); Grok unavailable (402 balance exhausted)"
+  },
+  "why": "All three responding model families independently chose C. The repository is local-only today, so private use creates no trademark exposure, and docs/prd.md:649, README.md:47-48, and docs/wiring-status.md:69 already gate the name review on M6 before publication. Shipping publicly as \"Gravity\" with only a README disclaimer (A) ignores likelihood-of-confusion risk against Google's \"Antigravity\" (agy) in the same CLI category, amplified because TUI-2 adopted Gemini blue #8AB4F8 (docs/prd.md:528) in tension with §22's brand-colour guardrail (docs/prd.md:649). Renaming now (B) would churn cmd/gty, ~/.config/gravity, the gravity error domain, the TUI-19 splash animation, and the system prompt before a fallback name is chosen or cleared and while PROMPT-6 paired evals wait on API billing.",
+  "next": [
+    {
+      "action": "Reconcile the §22 brand-colour wording against TUI-2 in docs/prd.md and record the hard pre-publication clearance gate (classes 9 and 42 plus unregistered use, default rename unless cleared) in docs/prd.md §22/§24 Q8 and docs/wiring-status.md.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Run a dated clearance search for \"Gravity\", \"gty\", and a shortlisted fallback name before making the repository public or publishing a Homebrew tap, then rename if not cleared.",
+      "needs_confirmation": true
+    }
+  ],
+  "options": [
+    {
+      "id": "C",
+      "label": "Keep locally; gate clearance and fallback rename on public release",
+      "outcome": "chosen",
+      "votes": ["Argon", "Astra", "Fable"],
+      "reason": "Avoids premature codebase and TUI-19 churn while private, and enforces clearance before any public exposure."
+    },
+    {
+      "id": "B",
+      "label": "Rename project and CLI now",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Forces a full rename before a fallback name is chosen or cleared and while PROMPT-6 evals are blocked on billing."
+    },
+    {
+      "id": "D",
+      "label": "Dual-brand (keep gty, rename outward repo only)",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Leaves gty echoing agy and keeps Gravity in paths, error domain, and the launch splash."
+    },
+    {
+      "id": "A",
+      "label": "Keep \"Gravity\" publicly with non-affiliation notice",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "A README disclaimer does not resolve likelihood-of-confusion risk against Google's \"Antigravity\" in the same software category."
+    }
+  ],
+  "models": [
+    {
+      "name": "Argon",
+      "model": "gemini-4-neon-high",
+      "verdict": "chose",
+      "option": "C",
+      "position": "Private use carries no trademark liability; hard-gate public push and Homebrew on a class 9/42 search and reconcile TUI-2 with §22."
+    },
+    {
+      "name": "Astra",
+      "model": "gpt-6-astra",
+      "verdict": "chose",
+      "option": "C",
+      "position": "Preserve the verified local build and require a dated clearance assessment covering registered and unregistered use before any public launch."
+    },
+    {
+      "name": "Fable",
+      "model": "fable",
+      "verdict": "chose",
+      "option": "C",
+      "position": "Matches the gate already in prd.md and README.md; default to a rename at M6 unless owner signs off with search or counsel results."
+    },
+    {
+      "name": "Grok",
+      "model": "grok-4.7",
+      "verdict": "failed",
+      "option": "",
+      "position": "Unavailable: HTTP 402 Payment Required (Grok Build usage balance exhausted)."
+    }
+  ],
+  "dissent": [],
+  "evidence": [
+    "docs/prd.md:129",
+    "docs/prd.md:482-486",
+    "docs/prd.md:528",
+    "docs/prd.md:548",
+    "docs/prd.md:640",
+    "docs/prd.md:649",
+    "docs/prd.md:670",
+    "docs/prd.md:681",
+    "README.md:41-48",
+    "docs/wiring-status.md:62-69"
+  ],
+  "made": [
+    "Four model families were briefed with swapped option order (Argon/Fable A-to-D, Astra/Grok D-to-A); the facilitator shares the Gemini family with Argon, kept Argon in the panel, and recorded this here.",
+    "Grok failed with HTTP 402 (usage balance exhausted) and cast no vote. The three valid lanes agreed unanimously on C in round one, so round two did not run."
+  ],
+  "source": "docs/decisions/2026-11-27-public-name-and-trademark-panel/"
+}
