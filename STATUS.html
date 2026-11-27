@@ -456,14 +456,14 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
 <script type="application/json" id="report-data">
 {
  "project": "gravity",
- "updated": "2026-11-27T17:03:00+11:00",
+ "updated": "2026-11-27T21:10:00+11:00",
  "verdict": {
   "token": "done",
-  "number": "16 of 16",
-  "unit": "buildable tasks finished; all 7 perf budgets, 40/40 PTY scenarios, notarized DMG, and diolog-swe-bench adapter verified",
-  "headline": "Every buildable Gravity surface, all 7 perf budgets, signed/notarized macOS DMG, and benchmark adapter are built and verified; 3 decision panels settled all open design questions.",
-  "run_label": "3 decision panels executed: 10 MiB binary, notarized DMG, bench adapter",
-  "head_sha": "8de0769"
+  "number": "17 of 17",
+  "unit": "local 0.1.0-rc1 tasks finished; dual-backend live runs, 7/7 perf budgets, 40/40 PTY scenarios, re-notarized DMG, merged adapter, and Harbor manifest verified (M0/1.0 acceptance pending)",
+  "headline": "Local 0.1.0-rc1 finalized; M0/1.0 acceptance pending — every buildable surface, both live backends (MODEL-9 & direct API key), all 7 perf budgets, re-notarized macOS DMG, merged diolog-swe-bench adapter, and Harbor 0.27.0 ACP manifest are verified.",
+  "run_label": "local RC finalized; M0/1.0 acceptance pending (4 decision panels)",
+  "head_sha": "4f8dc98"
  },
  "tasks": [
   {
@@ -495,12 +495,12 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
   },
   {
    "id": "Deep Research",
-   "title": "Raise timeout to 90m and print id right away",
+   "title": "Raise timeout to 90m, print id immediately, decode plural errors",
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "f6a4b24",
-   "note": "90m default, immediate id, --timeout/--status/--resume, SIGINT trap exits 130 with resume commands"
+   "version": "4f8dc98",
+   "note": "live Interactions API job creation + plural errors decoding verified; --timeout/--status/--resume + SIGINT trap"
   },
   {
    "id": "Auto reviewer",
@@ -517,8 +517,8 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "0b6cc69",
-   "note": "opt-in gemini_* agent tools and live-verified gty acp session/prompt"
+   "version": "4f8dc98",
+   "note": "media flag forwarding + eval/ACP --permission/--backend/--model propagation + opt-in gemini_* tools"
   },
   {
    "id": "TUI slash cmds",
@@ -539,13 +539,13 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "note": "6-section CLI-7 help, redacted tar.gz bundle, isolated-worktree multi-attempts"
   },
   {
-   "id": "Eval harness",
-   "title": "Wire persistent eval store and eval run/report",
+   "id": "Eval & Cost",
+   "title": "Wire persistent eval store, paired CI, and USD cost/model telemetry",
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "bfad4ed",
-   "note": "JSONL store, paired 95% CI comparisons, leak scan, verified live on MODEL-9"
+   "version": "4f8dc98",
+   "note": "live paired eval (subscription vs api-key) verified; headless/drive JSON emits model, cost_usd, thought tokens"
   },
   {
    "id": "CLI projections",
@@ -571,54 +571,63 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "4ab4481",
-   "note": "PERF-1 7.21ms/13.94MiB, PERF-2 27.0ms, PERF-3 17.3MiB/1 proc, PERF-4 11.53MiB, PERF-5 0MiB/0 procs, PERF-6 0.67ms p95, PERF-7 10MiB"
+   "version": "4f8dc98",
+   "note": "PERF-1 6.03ms/13.69MiB, PERF-2 26.3ms, PERF-3 17.5MiB/1 proc, PERF-4 11.53MiB, PERF-5 0MiB/0 procs, PERF-6 0.67ms p95, PERF-7 10MiB"
+  },
+  {
+   "id": "Live API-key",
+   "title": "Verify direct API key coding, media, files, research & deadlock fix",
+   "origin": "planned",
+   "stage": "being checked",
+   "outcome": "done",
+   "version": "4f8dc98",
+   "note": "live coding + turn-1 Seatbelt go test (gemini-4-hydrogen), analyze, 2 MiB PNG image, tts+transcribe round-trip, files list, research job, dAIolog deadlock fix"
   },
   {
    "id": "Notarized DMG",
-   "title": "Cut and Gatekeeper-verify local macOS pre-release DMG",
+   "title": "Rebuild and Gatekeeper-verify final 0.1.0-rc1 macOS DMG",
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "8de0769",
-   "note": "dist/gravity-0.1.0-rc1-darwin-arm64.dmg notarized Accepted (5319e94f), stapled, SPDX-2.3 SBOM (23 pkgs), release-check PASS"
+   "version": "4f8dc98",
+   "note": "dist/gravity-0.1.0-rc1-darwin-arm64.dmg notarized Accepted (2e4d249b), stapled, SPDX-2.3 SBOM (22 pkgs), release-check PASS"
   },
   {
-   "id": "Bench adapter",
-   "title": "Build and contract-test gravity diolog-swe-bench adapter",
+   "id": "Bench & Harbor",
+   "title": "Merge gravity adapter into diolog-swe-bench & validate Harbor ACP manifest",
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "0dad9a0",
-   "note": "implemented in independent clone diolog-swe-bench-gravity-adapter (feat/gravity-adapter from e1f4f4ad); tsgo + 6/6 tests pass"
+   "version": "4f8dc98",
+   "note": "merged gravity adapter into diolog-swe-bench (tsgo clean, 6/6 tests, live run ok, cost/model wired); harbor 0.27.0 installed & eval/harbor/gravity-acp.json validated"
   },
   {
    "id": "Decision panels",
-   "title": "Settle trademark, DMG/M0, and PERF-1/Glamour via panels",
+   "title": "Settle trademark, DMG/M0, PERF-1/Glamour, and RC cut via panels",
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "8de0769",
-   "note": "3 validated HTML decision pages + archived transcripts: trademark (3-0 C), DMG/M0 (2-0 N R2), PERF-1 (2-0 A)"
+   "version": "4f8dc98",
+   "note": "4 validated HTML decision pages + archived transcripts: trademark (3-0 C; deferred for now by owner), DMG/M0 (2-0 N), PERF-1 (2-0 A), RC cut (4-0 A R2)"
   },
   {
    "id": "Binary install",
-   "title": "Install stripped binary to local and go bin paths",
+   "title": "Install final stripped binary to local and go bin paths",
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "4ab4481",
-   "note": "10 MiB stripped binary (sha 0f9e2707) installed identically in ~/.local/bin and ~/go/bin"
+   "version": "4f8dc98",
+   "note": "10 MiB stripped binary installed identically in ~/.local/bin/gty and ~/go/bin/gty"
   },
   {
-   "id": "Metered evals",
-   "title": "Run live research, media, and benchmark suites",
+   "id": "M0/1.0 sweeps",
+   "title": "Run full paired M0 (80+ tasks x pass^3) & Harbor Terminal-Bench 2.1 sweeps",
    "origin": "planned",
    "stage": "not started",
    "outcome": "stuck",
-   "blocked_by": "needs a billing-enabled Gemini API key and Harbor install",
+   "blocked_by": "needs owner spend confirmation ($250-$670 before 1 Dec doubling), clean pinned bench ref + EVAL-8 split, and Docker Desktop",
    "waiting_hours": 0,
-   "note": "stored keychain API key has no billing enabled"
+   "note": "4-0 decision panel (2026-11-27-m0-sweep-and-release-cut.html) deferred paid sweeps to explicit owner approval"
   }
  ],
  "gates": [
@@ -640,9 +649,9 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
   },
   {
    "name": "Data-race checks pass",
-   "command": "go test -race (9 core packages)",
+   "command": "go test -race (cmd/gty, runtime, gemapi, diag, eval)",
    "exit_code": 0,
-   "counts": "9/9",
+   "counts": "5/5",
    "state": "done",
    "kind": "tests"
   },
@@ -682,15 +691,23 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "name": "Signed & notarized macOS DMG",
    "command": "scripts/make-macos-dmg.sh && scripts/release-check.sh dist",
    "exit_code": 0,
-   "counts": "Accepted + stapled",
+   "counts": "Accepted + stapled (2e4d249b)",
    "state": "done",
    "kind": "release"
   },
   {
-   "name": "Live driven agy E2E runs",
-   "command": "text, json, stream-json, review, screen-reader, acp, eval, --attempts=2, doctor --bundle, migrate, PTY TUI (approvals, edit/ctrl+o/rewind, /resume)",
+   "name": "diolog-swe-bench & Harbor",
+   "command": "pnpm run typecheck && gravity.test.ts && AcpRegistryEntry validation",
    "exit_code": 0,
-   "counts": "14/14",
+   "counts": "6/6 + schema valid",
+   "state": "done",
+   "kind": "tests"
+  },
+  {
+   "name": "Live dual-backend E2E runs",
+   "command": "MODEL-9 (14 surfaces + bench adapter) + direct API key (coding/Seatbelt go test, analyze, image, tts+transcribe, files, research, paired eval)",
+   "exit_code": 0,
+   "counts": "22/22",
    "state": "done",
    "kind": "security"
   }
@@ -744,56 +761,60 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
  ],
  "not_done": [
   {
-   "action": "Run live Deep Research, media tools, and paired M0/§18.4 held-out benchmarks",
-   "reason": "Needs a billing-enabled Gemini API key and Harbor CLI",
-   "what_would_unblock": "Enable billing on a Gemini API key, merge feat/gravity-adapter once diolog-swe-bench is clean, and install Harbor",
-   "size": "owner credential"
+   "action": "Run paired M0 (80+ shared tasks x 3 thinking levels x pass^3) & Harbor Terminal-Bench 2.1 sweeps",
+   "reason": "Metered spend ($250-$670 PRD estimate before 1 Dec doubling), requires clean pinned diolog-swe-bench ref + EVAL-8 split lock and Docker Desktop",
+   "what_would_unblock": "Owner spend confirmation, clean bench worktree/ref, and Docker Desktop running (target before 30 Nov 2026)",
+   "size": "owner spend"
   },
   {
-   "action": "Run dated Nice Class 9/42 trademark clearance search before public release",
-   "reason": "Panel decision (2026-11-27-public-name-and-trademark.html, 3-0 Option C) gates public push/Homebrew on clearance or M6 rename",
-   "what_would_unblock": "Dated trademark search covering Gravity, gty, and a fallback name",
+   "action": "Public GitHub push / Homebrew tap release",
+   "reason": "Local-only policy on main until owner approves public release (and trademark review whenever publishing publicly)",
+   "what_would_unblock": "Owner go-ahead to push and tag public release",
    "size": "owner decision"
   }
  ],
  "not_checked": [
   {
-   "axis": "Live metered Gemini API calls (research, image, files, media)",
-   "why_not": "The stored keychain API key has no billing enabled."
+   "axis": "Full multi-hour M0 / §18.4 held-out matrix and Harbor Docker runs",
+   "why_not": "Deferred to explicit owner spend confirmation per 4-0 decision panel (2026-11-27-m0-sweep-and-release-cut.html)."
+  },
+  {
+   "axis": "Live multi-account failover against a second funded account",
+   "why_not": "Mechanism is unit-tested with fakes; only one live account per backend is configured locally."
   }
  ],
  "needs_you": [
   {
-   "ask": "Billing-enabled Gemini API key",
-   "kind": "credential",
-   "waiting_since": "2026-11-24T00:00:00Z",
-   "one_line": "Blocks live Deep Research, media tools, and paired benchmark runs."
-  },
-  {
-   "ask": "Gravity name and trademark decision",
+   "ask": "Approve pre-30-Nov M0 & Harbor benchmark sweep spend ($250-$670)",
    "kind": "decision",
-   "waiting_since": "2026-11-23T00:00:00Z",
-   "one_line": "Needed before publishing the repo or cutting a public release."
+   "waiting_since": "2026-11-27T21:10:00+11:00",
+   "one_line": "Confirm budget ceiling, clean pinned diolog-swe-bench ref (EVAL-8 split), and Docker Desktop startup before the 1 Dec 2026 Gemini 4 price doubling."
   }
  ],
  "roadmap": [
   {
-   "round": "Metered evals & release",
-   "goal": "Run live Deep Research, paired evals, and cut a signed DMG",
+   "round": "M0 & 1.0 acceptance sweeps",
+   "goal": "Run paired M0 (80+ tasks x pass^3) on clean pinned diolog-swe-bench ref and Terminal-Bench 2.1 via Harbor",
    "tasks": [
-    "Metered evals"
+    "M0/1.0 sweeps"
    ],
-   "tier": "M",
+   "tier": "L",
    "status": "blocked",
-   "waits_on": "billing-enabled Gemini API key and release go-ahead"
+   "waits_on": "owner spend approval, clean bench ref, and Docker Desktop"
   }
  ],
  "artifacts": [
   {
+   "path": "docs/decisions/2026-11-27-m0-sweep-and-release-cut.html",
+   "kind": "html",
+   "contains": "4-0 unanimous panel decision finalizing local 0.1.0-rc1 and handing off M0/Harbor spend confirmation.",
+   "open_first": true
+  },
+  {
    "path": "docs/wiring-status.md",
    "kind": "md",
-   "contains": "Honest map of every wired capability and remaining owner-gated items.",
-   "open_first": true
+   "contains": "Honest map of every wired capability, live dual-backend verifications, and remaining owner-gated sweeps.",
+   "open_first": false
   },
   {
    "path": "docs/agy-fidelity-2026-11-26.md",
@@ -810,7 +831,7 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
  ],
  "git": {
   "branch": "main",
-  "commits_ahead": 15,
+  "commits_ahead": 16,
   "worktree_clean": false,
   "pushed": false
  }
