@@ -21,6 +21,12 @@ type Doer interface {
 	Do(*http.Request) (*http.Response, error)
 }
 
+// DefaultResearchTimeout is the default wall-clock timeout for a Deep Research
+// run (GAPI-3). Measured Max runs took 36–70 minutes (above Google's 60-minute
+// documented ceiling), so the default sits above 70 minutes to avoid abandoning
+// an active billed run.
+const DefaultResearchTimeout = 90 * time.Minute
+
 // ResearchRunner runs a Deep Research interaction (GAPI-3).
 type ResearchRunner struct {
 	APIKey string
@@ -28,9 +34,46 @@ type ResearchRunner struct {
 	// Interval is how long to wait between status polls; 0 uses 10s. Deep Research
 	// "can take several minutes", so this is a background job (§11), never blocking.
 	Interval time.Duration
+	// Timeout bounds the overall wait when > 0; 0 uses DefaultResearchTimeout.
+	Timeout time.Duration
+	// OnCreated is called with the interaction id as soon as the interaction is
+	// created, before any polling, so the user can resume or inspect a run that
+	// times out or loses its connection.
+	OnCreated func(id string)
 	// OnStatus is called with each polled status, for a background job's progress;
 	// nil ignores it.
 	OnStatus func(InteractionStatus)
+
+	// now and sleep default to time.Now and context-aware time.After; tests may
+	// inject a virtual clock to exercise multi-hour timeouts without real waits.
+	now   func() time.Time
+	sleep func(ctx context.Context, d time.Duration) error
+}
+
+func (r *ResearchRunner) clockNow() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+func (r *ResearchRunner) wait(ctx context.Context, d time.Duration) error {
+	if r.sleep != nil {
+		return r.sleep(ctx, d)
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+func (r *ResearchRunner) effectiveTimeout() time.Duration {
+	if r.Timeout > 0 {
+		return r.Timeout
+	}
+	return DefaultResearchTimeout
 }
 
 // interactionResponse is the Interactions API's create/get shape (GAPI-3). The
@@ -59,10 +102,12 @@ type interactionResponse struct {
 }
 
 // Run creates the research interaction and polls it to a terminal status,
-// returning the cited report (GAPI-3). It stops early when ctx is cancelled —
-// the job can be left and resumed — and returns a structured error on an HTTP or
-// decode failure. A failed interaction returns a report with Status failed and
-// its error, not a Go error, so the caller can show the cause.
+// returning the cited report (GAPI-3). It announces the interaction id via
+// OnCreated before any polling, stops early when ctx is cancelled or the
+// runner's timeout elapses (returning the partial report carrying ID so the
+// caller can tell the user how to resume), and returns a structured error on an
+// HTTP or decode failure. A failed interaction returns a report with Status
+// failed and its error, not a Go error, so the caller can show the cause.
 func (r *ResearchRunner) Run(ctx context.Context, question string, max bool) (ResearchReport, error) {
 	body, err := json.Marshal(CreateResearchBody(question, max))
 	if err != nil {
@@ -83,31 +128,80 @@ func (r *ResearchRunner) Run(ctx context.Context, question string, max bool) (Re
 	if id == "" {
 		return ResearchReport{}, fmt.Errorf("the research interaction returned no id to poll")
 	}
+	safeID := SafeID(id)
+	if r.OnCreated != nil {
+		r.OnCreated(safeID)
+	}
+	return r.pollLoop(ctx, id, safeID, created)
+}
 
+// Status fetches the current state of an existing research interaction once,
+// returning its report if completed or its current status otherwise.
+func (r *ResearchRunner) Status(ctx context.Context, id string) (ResearchReport, error) {
+	req, err := PollRequest(r.APIKey, id)
+	if err != nil {
+		return ResearchReport{}, err
+	}
+	ir, err := r.do(ctx, req)
+	if err != nil {
+		return ResearchReport{ID: SafeID(id)}, fmt.Errorf("check the research interaction: %w", err)
+	}
+	rep := report(ir)
+	if rep.ID == "" {
+		rep.ID = SafeID(id)
+	}
+	return rep, nil
+}
+
+// Resume polls an existing research interaction until it reaches a terminal
+// status or the timeout/context expires.
+func (r *ResearchRunner) Resume(ctx context.Context, id string) (ResearchReport, error) {
+	req, err := PollRequest(r.APIKey, id)
+	if err != nil {
+		return ResearchReport{}, err
+	}
+	cur, err := r.do(ctx, req)
+	if err != nil {
+		return ResearchReport{ID: SafeID(id)}, fmt.Errorf("poll the research interaction: %w", err)
+	}
+	return r.pollLoop(ctx, id, SafeID(id), cur)
+}
+
+func (r *ResearchRunner) pollLoop(ctx context.Context, rawID, safeID string, current interactionResponse) (ResearchReport, error) {
 	interval := r.Interval
 	if interval <= 0 {
 		interval = 10 * time.Second
 	}
+	timeout := r.effectiveTimeout()
+	started := r.clockNow()
 	for {
-		cur := InteractionStatus(created.Status)
+		cur := InteractionStatus(current.Status)
 		if r.OnStatus != nil {
 			r.OnStatus(cur)
 		}
 		if cur.Terminal() {
-			return report(created), nil
+			rep := report(current)
+			if rep.ID == "" {
+				rep.ID = safeID
+			}
+			return rep, nil
 		}
-		select {
-		case <-ctx.Done():
-			return ResearchReport{Status: cur}, ctx.Err()
-		case <-time.After(interval):
+		if r.clockNow().Sub(started) >= timeout {
+			return ResearchReport{ID: safeID, Status: cur}, context.DeadlineExceeded
 		}
-		poll, err := PollRequest(r.APIKey, id)
+		if err := r.wait(ctx, interval); err != nil {
+			return ResearchReport{ID: safeID, Status: cur}, err
+		}
+		if r.clockNow().Sub(started) >= timeout {
+			return ResearchReport{ID: safeID, Status: cur}, context.DeadlineExceeded
+		}
+		poll, err := PollRequest(r.APIKey, rawID)
 		if err != nil {
-			return ResearchReport{}, err
+			return ResearchReport{ID: safeID, Status: cur}, err
 		}
-		created, err = r.do(ctx, poll)
+		current, err = r.do(ctx, poll)
 		if err != nil {
-			return ResearchReport{}, fmt.Errorf("poll the research interaction: %w", err)
+			return ResearchReport{ID: safeID, Status: cur}, fmt.Errorf("poll the research interaction: %w", err)
 		}
 	}
 }
@@ -140,7 +234,11 @@ func (r *ResearchRunner) do(ctx context.Context, req *http.Request) (interaction
 // control and escape characters are stripped here (SEC-3), protecting every
 // consumer; newlines in the body are kept.
 func report(ir interactionResponse) ResearchReport {
-	rep := ResearchReport{Status: InteractionStatus(ir.Status), Error: scrub(ir.Error.Message, false)}
+	id := ir.ID
+	if id == "" {
+		id = ir.Name
+	}
+	rep := ResearchReport{ID: SafeID(id), Status: InteractionStatus(ir.Status), Error: scrub(ir.Error.Message, false)}
 	for _, s := range ir.Steps {
 		if s.Type != "model_output" {
 			continue
@@ -157,6 +255,10 @@ func report(ir interactionResponse) ResearchReport {
 	rep.Text = scrub(rep.Text, true)
 	return rep
 }
+
+// SafeID renders a backend interaction id with control characters stripped, for
+// printing (SEC-3).
+func SafeID(id string) string { return scrub(id, false) }
 
 // SafeStatus renders a backend status with control characters stripped, for
 // printing (SEC-3): the status is one of the known words, but it is backend text.

@@ -66,7 +66,10 @@ func classify(tool string) toolClass {
 	switch tool {
 	case "edit", "write_to_file":
 		return classEdit
-	case "run_command", "command_status":
+	case "run_command", "command_status",
+		"gemini_research", "gemini_generate", "gemini_analyze", "gemini_image", "gemini_files",
+		"gemini_tts", "gemini_music", "gemini_video", "gemini_transcribe":
+		// Shell commands and credit-spending Gemini API tools (GAPI-2) are policy-gated.
 		return classCommand
 	default:
 		// Reads (view_file, grep_search, …), the agent's own update_plan/update_topic,

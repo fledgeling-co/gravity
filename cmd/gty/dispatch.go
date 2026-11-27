@@ -63,9 +63,17 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 	case "models":
 		return true, cmdModels(inv, w)
 	case "research":
-		return true, cmdResearch(inv.Positionals, inv.Flags, inv.Bools["max"], w)
+		return true, cmdResearch(leafArgs(inv), inv.Flags, inv.Bools["max"], w)
+	case "analyze":
+		return true, cmdAnalyze(leafArgs(inv), inv.Flags, w)
+	case "image":
+		return true, cmdImage(leafArgs(inv), inv.Flags, w)
+	case "files":
+		return true, cmdFiles(inv.Command, inv.Positionals, w)
+	case "agent":
+		return true, cmdAgent(inv.Command, inv.Positionals, inv.Flags, w)
 	case "tts", "music", "video", "transcribe":
-		return true, cmdMedia(inv.Group, inv.Positionals, w)
+		return true, cmdMedia(inv.Group, leafArgs(inv), w)
 	case "mcp":
 		return true, cmdMCPManage(inv, w)
 	case "migrate":
@@ -94,25 +102,31 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 	}
 }
 
+// leafArgs returns all positional arguments for a leaf command group (where
+// cli.Parse puts the first positional into inv.Command).
+func leafArgs(inv cli.Invocation) []string {
+	if inv.Command == "" {
+		return inv.Positionals
+	}
+	out := make([]string, 0, 1+len(inv.Positionals))
+	out = append(out, inv.Command)
+	out = append(out, inv.Positionals...)
+	return out
+}
+
 // implementedGroups is every CLI-4 group wired to a real implementation above.
 var implementedGroups = map[string]bool{
 	"": true, "info": true, "doctor": true, "tools": true, "config": true,
 	"policy": true, "sessions": true, "auth": true, "usage": true, "models": true,
 	"mcp": true, "migrate": true, "acp": true, "eval": true,
 	"plugin": true, "marketplace": true, "skills": true,
-	"research": true, "tts": true, "music": true, "video": true, "transcribe": true,
+	"research": true, "analyze": true, "image": true, "files": true, "agent": true,
+	"tts": true, "music": true, "video": true, "transcribe": true,
 }
 
-// deferredGroups are CLI-4 groups whose only path needs a live credential or
-// endpoint, each with the reason shown to the user. A group here is deliberately
-// not wired yet; a group in neither map fails the reachability gate.
-var deferredGroups = map[string]string{
-	"agent":    "managed agents need the live Interactions API (gty usage --explain)",
-	"image":    "image generation needs an api-key account with billing (gty usage --explain)",
-	"analyze":  "analyze needs an api-key account with billing (gty usage --explain)",
-	"generate": "generate needs an api-key account with billing (gty usage --explain)",
-	"files":    "the files API needs an api-key account with billing (gty usage --explain)",
-}
+// deferredGroups are CLI-4 groups deliberately not wired yet (currently empty;
+// all 26 CLI-4 groups dispatch to real implementations).
+var deferredGroups = map[string]string{}
 
 func cmdInfo(w io.Writer) int {
 	home, _ := os.UserHomeDir()

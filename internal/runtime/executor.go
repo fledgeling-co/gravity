@@ -94,6 +94,11 @@ type Executor struct {
 	// Network is the sandboxed commands' allowlist and its proxy (SBX-4); the
 	// zero value is no network.
 	Network sandbox.NetworkPolicy
+	// GemAPIKey, GemAPIBin and SessionDir back agent-callable Gemini API tools
+	// when tools.gemini_api=true (GAPI-1/2/5).
+	GemAPIKey  string
+	GemAPIBin  string
+	SessionDir string
 }
 
 // SetSandbox records the sandbox decision (SBX-5): the boundary commands run
@@ -244,6 +249,9 @@ func (e *Executor) execute(ctx context.Context, call model.FunctionCall) ToolRes
 		return e.toolSearch(call.Args)
 	case "mcp_invoke":
 		return e.mcpInvoke(ctx, call.Args)
+	case "gemini_research", "gemini_generate", "gemini_analyze", "gemini_image", "gemini_files",
+		"gemini_tts", "gemini_music", "gemini_video", "gemini_transcribe":
+		return e.runGemAPITool(ctx, call.Name, call.Args)
 	default:
 		if route, ok := e.MCP[call.Name]; ok {
 			out, isErr, err := route.Call(ctx, call.Args)

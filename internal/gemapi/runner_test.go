@@ -114,3 +114,125 @@ func TestResearchReportStripsControlChars(t *testing.T) {
 		t.Fatalf("the body lost its text or newline: %q", rep.Text)
 	}
 }
+
+// OnCreated fires with the interaction id before any poll request is issued,
+// and a run lasting past 30 minutes (70m simulated) finishes without timing out
+// under DefaultResearchTimeout (GAPI-3).
+func TestResearchRunnerSurvivesPast30MinutesAndAnnouncesIDBeforePolling(t *testing.T) {
+	var createdID string
+	var sawIDBeforeFirstPoll bool
+	polls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			_, _ = w.Write([]byte(`{"id":"int-long-70m","status":"queued"}`))
+		case http.MethodGet:
+			if polls == 0 {
+				sawIDBeforeFirstPoll = (createdID == "int-long-70m")
+			}
+			polls++
+			// 14 polls × 5m = 70 minutes simulated, well past the old 30m cap.
+			if polls < 14 {
+				_, _ = w.Write([]byte(`{"id":"int-long-70m","status":"running"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"int-long-70m","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Long Max report."}]}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	oldBase := InteractionsBase
+	InteractionsBase = srv.URL
+	defer func() { InteractionsBase = oldBase }()
+
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	runner := &ResearchRunner{
+		APIKey:   "k",
+		Interval: 5 * time.Minute,
+		OnCreated: func(id string) {
+			createdID = id
+		},
+		now: func() time.Time { return now },
+		sleep: func(_ context.Context, d time.Duration) error {
+			now = now.Add(d)
+			return nil
+		},
+	}
+	rep, err := runner.Run(context.Background(), "deep question", true)
+	if err != nil {
+		t.Fatalf("70-minute simulated run must not time out under DefaultResearchTimeout (%v): %v", DefaultResearchTimeout, err)
+	}
+	if !sawIDBeforeFirstPoll {
+		t.Fatalf("OnCreated did not fire before first poll (createdID=%q)", createdID)
+	}
+	if rep.ID != "int-long-70m" || rep.Status != StatusCompleted || rep.Text != "Long Max report." {
+		t.Fatalf("report = %+v", rep)
+	}
+	if DefaultResearchTimeout <= 70*time.Minute {
+		t.Fatalf("DefaultResearchTimeout = %v, want > 70m", DefaultResearchTimeout)
+	}
+}
+
+// When the timeout elapses, Run returns DeadlineExceeded along with the
+// interaction ID so the caller can tell the user how to resume or check it.
+func TestResearchRunnerTimeoutReturnsID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"int-timeout-1","status":"running"}`))
+	}))
+	defer srv.Close()
+
+	oldBase := InteractionsBase
+	InteractionsBase = srv.URL
+	defer func() { InteractionsBase = oldBase }()
+
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	runner := &ResearchRunner{
+		APIKey:   "k",
+		Interval: 10 * time.Minute,
+		Timeout:  45 * time.Minute,
+		now:      func() time.Time { return now },
+		sleep: func(_ context.Context, d time.Duration) error {
+			now = now.Add(d)
+			return nil
+		},
+	}
+	rep, err := runner.Run(context.Background(), "q", true)
+	if err != context.DeadlineExceeded {
+		t.Fatalf("err = %v, want DeadlineExceeded", err)
+	}
+	if rep.ID != "int-timeout-1" {
+		t.Fatalf("rep.ID = %q, want int-timeout-1", rep.ID)
+	}
+}
+
+// Status and Resume check or continue an existing interaction by id.
+func TestResearchRunnerStatusAndResume(t *testing.T) {
+	polls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/interactions/int-resume-9" {
+			http.NotFound(w, r)
+			return
+		}
+		polls++
+		if polls == 1 {
+			_, _ = w.Write([]byte(`{"id":"int-resume-9","status":"running"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"int-resume-9","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Resumed ok."}]}]}`))
+	}))
+	defer srv.Close()
+
+	oldBase := InteractionsBase
+	InteractionsBase = srv.URL
+	defer func() { InteractionsBase = oldBase }()
+
+	runner := &ResearchRunner{APIKey: "k", Interval: time.Millisecond}
+	st, err := runner.Status(context.Background(), "int-resume-9")
+	if err != nil || st.Status != StatusRunning || st.ID != "int-resume-9" {
+		t.Fatalf("Status = %+v, err=%v", st, err)
+	}
+	rep, err := runner.Resume(context.Background(), "int-resume-9")
+	if err != nil || rep.Status != StatusCompleted || rep.Text != "Resumed ok." {
+		t.Fatalf("Resume = %+v, err=%v", rep, err)
+	}
+}

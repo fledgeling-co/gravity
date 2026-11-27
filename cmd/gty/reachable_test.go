@@ -31,15 +31,33 @@ func TestEveryCommandReachable(t *testing.T) {
 	}
 }
 
-// A deferred group reports its reason and exits non-zero, never a bare
-// "not available".
-func TestDeferredGroupExplains(t *testing.T) {
-	var buf bytes.Buffer
-	// research is deferred; dispatch writes the reason to stderr, so just assert
-	// it is handled and non-zero (stderr not captured here).
-	handled, code := dispatchSubcommand([]string{"research", "what is Go"}, &buf)
-	if !handled || code == 0 {
-		t.Errorf("a deferred group should be handled and non-zero: handled=%v code=%d", handled, code)
+// All CLI-4 groups are now wired; any group missing an API key or required args
+// fails cleanly with a non-zero exit code rather than falling through.
+func TestAllGemapiGroupsHandled(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if len(deferredGroups) != 0 {
+		t.Fatalf("expected all CLI-4 groups implemented, remaining deferred: %v", deferredGroups)
+	}
+	for _, args := range [][]string{
+		{"research", "what is Go"},
+		{"analyze"},
+		{"image", "blueprint"},
+		{"files", "list"},
+		{"agent", "list", "environments"},
+		{"agent", "run", "what is Go"},
+	} {
+		var buf bytes.Buffer
+		handled, code := dispatchSubcommand(args, &buf)
+		if !handled || code == 0 {
+			t.Errorf("%v without key/args should be handled and non-zero: handled=%v code=%d", args, handled, code)
+		}
+	}
+	// Leaf command positional forwarding: `research "what is Go"` must reach the
+	// missing-key check (ExitError), not ExitUsage for an empty prompt.
+	var leafBuf bytes.Buffer
+	if handled, code := dispatchSubcommand([]string{"research", "what is Go"}, &leafBuf); !handled || code != 1 {
+		t.Errorf("leaf research positional forwarding: handled=%v code=%d, want handled=true code=1 (ExitError)", handled, code)
 	}
 }
 

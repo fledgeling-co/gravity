@@ -2,9 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/lprhodes/gravity/internal/gemapi"
 	"github.com/lprhodes/gravity/internal/outcome"
 )
 
@@ -40,7 +45,7 @@ func TestMediaCommandWithoutCLI(t *testing.T) {
 func TestGemapiGroupsDispatch(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	for _, g := range []string{"research", "tts", "music", "video", "transcribe"} {
+	for _, g := range []string{"research", "analyze", "image", "files", "agent", "tts", "music", "video", "transcribe"} {
 		var buf bytes.Buffer
 		handled, _ := dispatchSubcommand([]string{g}, &buf)
 		if !handled {
@@ -49,5 +54,65 @@ func TestGemapiGroupsDispatch(t *testing.T) {
 		if strings.Contains(buf.String(), "not wired") {
 			t.Errorf("group %q is still deferred", g)
 		}
+	}
+}
+
+// cmdResearch prints the interaction id immediately before polling, respects
+// --timeout, and prints resume/status instructions carrying the id on timeout.
+func TestResearchCommandPrintsIDAndResumeHintOnTimeout(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "test-key")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"int-cli-42","status":"running"}`))
+	}))
+	defer srv.Close()
+
+	oldBase := gemapi.InteractionsBase
+	gemapi.InteractionsBase = srv.URL
+	defer func() { gemapi.InteractionsBase = oldBase }()
+
+	var out, errOut bytes.Buffer
+	code := runResearchCmd(context.Background(), []string{"long", "query"}, map[string]string{"timeout": "25ms"}, true, &out, &errOut, 15*time.Millisecond)
+	if code != outcome.ExitError {
+		t.Fatalf("code = %d, want ExitError on timeout", code)
+	}
+	if !strings.Contains(out.String(), "interaction id: int-cli-42") {
+		t.Errorf("stdout missing immediate interaction id: %q", out.String())
+	}
+	if !strings.Contains(errOut.String(), "gty research --status=int-cli-42") || !strings.Contains(errOut.String(), "gemini-api agent status int-cli-42") {
+		t.Errorf("stderr missing resume/status instructions: %q", errOut.String())
+	}
+
+	// Bad --timeout is a usage error.
+	var badOut, badErr bytes.Buffer
+	if code := runResearchCmd(context.Background(), []string{"q"}, map[string]string{"timeout": "not-a-dur"}, false, &badOut, &badErr, time.Millisecond); code != outcome.ExitUsage {
+		t.Fatalf("invalid --timeout code = %d, want ExitUsage", code)
+	}
+}
+
+// --status=<id> fetches and prints a completed interaction report.
+func TestResearchCommandStatusFlag(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "test-key")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/interactions/int-done-7" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"int-done-7","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Final findings."}]}]}`))
+	}))
+	defer srv.Close()
+
+	oldBase := gemapi.InteractionsBase
+	gemapi.InteractionsBase = srv.URL
+	defer func() { gemapi.InteractionsBase = oldBase }()
+
+	var out, errOut bytes.Buffer
+	code := runResearchCmd(context.Background(), nil, map[string]string{"status": "int-done-7"}, false, &out, &errOut, time.Millisecond)
+	if code != outcome.ExitDone {
+		t.Fatalf("code = %d (stderr=%q), want ExitDone", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "Final findings.") {
+		t.Errorf("stdout = %q, want report body", out.String())
 	}
 }

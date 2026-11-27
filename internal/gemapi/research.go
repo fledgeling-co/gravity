@@ -107,8 +107,10 @@ type Citation struct {
 	URI   string
 }
 
-// ResearchReport is a completed Deep Research result (GAPI-3): the cited report.
+// ResearchReport is a completed (or in-flight) Deep Research result (GAPI-3):
+// the interaction id, status, and cited report.
 type ResearchReport struct {
+	ID        string
 	Status    InteractionStatus
 	Text      string
 	Citations []Citation
