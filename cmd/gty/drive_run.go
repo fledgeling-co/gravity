@@ -284,16 +284,56 @@ func runDriveReview(parent context.Context, agyPath, gtyPath, cwd, task string) 
 // single-process at idle (PERF-3). Interactive approvals (TUI-10, POL-4/6) bridge
 // from `gty __acp-tools` back to the TUI over an owner-only Unix socket; changing
 // /mode starts a fresh ACP session with the new mode so the gate stays in sync.
-func tuiDriveRunner(cwd string, set tuiSettings, convo *tuiConvo) tui.Runner {
+// The returned cleanup closes any spawned agy child, Unix approval socket, and
+// session log when the TUI exits so no orphan processes or sockets remain.
+func tuiDriveRunner(cwd string, set tuiSettings, convo *tuiConvo) (tui.Runner, func()) {
+	return tuiDriveRunnerWithSpawner(cwd, set, convo, nil)
+}
+
+func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spawner func(ctx context.Context, mode, approvalSock string) (*agydrive.Client, string, func(), error)) (tui.Runner, func()) {
 	tuiSession, _ := startSession(cwd)
 	convo.sess = tuiSession
 
+	if spawner == nil {
+		spawner = func(rctx context.Context, mode, approvalSock string) (*agydrive.Client, string, func(), error) {
+			agyPath := agyBinaryPath()
+			if agyPath == "" {
+				return nil, "", nil, fmt.Errorf("cannot drive agy: the agy binary was not found (set subscription.drive_agy=false to use the reconstruct path)")
+			}
+			gtyPath, err := os.Executable()
+			if err != nil {
+				return nil, "", nil, err
+			}
+			s, err := agydrive.Spawn(context.Background(), agyPath, "", false)
+			if err != nil {
+				return nil, "", nil, err
+			}
+			s.Client.OnPermission = agydrive.AllowOnly("gravity", coreToolNames()...)
+			if _, err := s.Client.Initialize(rctx); err != nil {
+				_ = s.Close()
+				return nil, "", nil, fmt.Errorf("agy initialize failed: %w", err)
+			}
+			servers := []agydrive.MCPServer{{
+				Name:    "gravity",
+				Command: gtyPath,
+				Args:    []string{"__acp-tools", "--cwd", cwd, "--mode", mode, "--approval-sock", approvalSock},
+			}}
+			id, err := s.Client.NewSession(rctx, cwd, servers, agydrive.ToolGuidance)
+			if err != nil {
+				_ = s.Close()
+				return nil, "", nil, fmt.Errorf("agy session failed: %w", err)
+			}
+			return s.Client, id, func() { _ = s.Close() }, nil
+		}
+	}
+
 	var (
-		mu      sync.Mutex
-		sess    *agydrive.Session
-		sid     string
-		curMode string
-		apprSrv *agydrive.ApprovalServer
+		mu        sync.Mutex
+		client    *agydrive.Client
+		closeSess func()
+		sid       string
+		curMode   string
+		apprSrv   *agydrive.ApprovalServer
 		// activeCh and activeTracker point to the currently running turn so the
 		// persistent ApprovalServer routes each prompt to the live TUI channel.
 		activeMu      sync.Mutex
@@ -333,58 +373,48 @@ func tuiDriveRunner(cwd string, set tuiSettings, convo *tuiConvo) tui.Runner {
 		return d != tui.Decline
 	}
 
-	ensureSession := func(rctx context.Context, mode string) (*agydrive.Session, string, error) {
+	ensureSession := func(rctx context.Context, mode string) (*agydrive.Client, string, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if sess != nil && curMode == mode {
-			return sess, sid, nil
+		if client != nil && curMode == mode {
+			return client, sid, nil
 		}
-		if sess != nil {
-			_ = sess.Close()
-			sess, sid = nil, ""
+		if closeSess != nil {
+			closeSess()
+			client, closeSess, sid = nil, nil, ""
 		}
 		if apprSrv != nil {
 			_ = apprSrv.Close()
 			apprSrv = nil
 		}
-		agyPath := agyBinaryPath()
-		if agyPath == "" {
-			return nil, "", fmt.Errorf("cannot drive agy: the agy binary was not found (set subscription.drive_agy=false to use the reconstruct path)")
-		}
-		gtyPath, err := os.Executable()
-		if err != nil {
-			return nil, "", err
-		}
 		srv, err := agydrive.StartApprovalServer(handleApproval)
 		if err != nil {
 			return nil, "", fmt.Errorf("%s", agydrive.FormatApprovalError(err))
 		}
-		// Background context for the persistent child; per-turn cancellation sends
-		// session/cancel rather than killing the whole conversation.
-		s, err := agydrive.Spawn(context.Background(), agyPath, "", false)
+		c, closeFn, id := (*agydrive.Client)(nil), (func())(nil), ""
+		c, id, closeFn, err = spawner(rctx, mode, srv.SocketPath())
 		if err != nil {
 			_ = srv.Close()
 			return nil, "", err
 		}
-		s.Client.OnPermission = agydrive.AllowOnly("gravity", coreToolNames()...)
-		if _, err := s.Client.Initialize(rctx); err != nil {
-			_ = s.Close()
-			_ = srv.Close()
-			return nil, "", fmt.Errorf("agy initialize failed: %w", err)
+		client, closeSess, sid, curMode, apprSrv = c, closeFn, id, mode, srv
+		return client, sid, nil
+	}
+
+	cleanup := func() {
+		mu.Lock()
+		if closeSess != nil {
+			closeSess()
+			client, closeSess, sid = nil, nil, ""
 		}
-		servers := []agydrive.MCPServer{{
-			Name:    "gravity",
-			Command: gtyPath,
-			Args:    []string{"__acp-tools", "--cwd", cwd, "--mode", mode, "--approval-sock", srv.SocketPath()},
-		}}
-		id, err := s.Client.NewSession(rctx, cwd, servers, agydrive.ToolGuidance)
-		if err != nil {
-			_ = s.Close()
-			_ = srv.Close()
-			return nil, "", fmt.Errorf("agy session failed: %w", err)
+		if apprSrv != nil {
+			_ = apprSrv.Close()
+			apprSrv = nil
 		}
-		sess, sid, curMode, apprSrv = s, id, mode, srv
-		return sess, sid, nil
+		mu.Unlock()
+		if tuiSession != nil {
+			_ = tuiSession.Close()
+		}
 	}
 
 	return func(rctx context.Context, promptText string) <-chan tui.SessionEvent {
@@ -395,7 +425,7 @@ func tuiDriveRunner(cwd string, set tuiSettings, convo *tuiConvo) tui.Runner {
 		}
 		go func() {
 			defer close(ch)
-			s, sessionID, err := ensureSession(rctx, mode)
+			c, sessionID, err := ensureSession(rctx, mode)
 			if err != nil {
 				ch <- tui.EvErr{Err: err}
 				return
@@ -417,7 +447,7 @@ func tuiDriveRunner(cwd string, set tuiSettings, convo *tuiConvo) tui.Runner {
 			var updMu sync.Mutex
 			startedAt := map[string]time.Time{}
 			finished := map[string]bool{}
-			s.Client.OnUpdate = func(u agydrive.Update) {
+			c.OnUpdate = func(u agydrive.Update) {
 				switch u.Kind {
 				case "agent_message_chunk":
 					if u.Text != "" {
@@ -469,11 +499,11 @@ func tuiDriveRunner(cwd string, set tuiSettings, convo *tuiConvo) tui.Runner {
 
 			// Forward Ctrl+C / Esc cancellation as ACP session/cancel.
 			stopCancel := context.AfterFunc(rctx, func() {
-				_ = s.Client.Cancel(sessionID)
+				_ = c.Cancel(sessionID)
 			})
 			defer stopCancel()
 
-			res, perr := s.Client.PromptFull(rctx, sessionID, promptText)
+			res, perr := c.PromptFull(rctx, sessionID, promptText)
 			if perr != nil {
 				ch <- tui.EvErr{Err: perr}
 				return
@@ -496,5 +526,5 @@ func tuiDriveRunner(cwd string, set tuiSettings, convo *tuiConvo) tui.Runner {
 			}
 		}()
 		return ch
-	}
+	}, cleanup
 }

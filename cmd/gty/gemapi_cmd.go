@@ -133,19 +133,23 @@ func printResearchReport(rep gemapi.ResearchReport, w, errW io.Writer) int {
 // stored auth scrubbed. Without the CLI or a key it fails with a structured
 // error, never an install prompt.
 func cmdMedia(tool string, args []string, w io.Writer) int {
+	return runMediaCmd(tool, args, w, os.Stderr)
+}
+
+func runMediaCmd(tool string, args []string, w, errW io.Writer) int {
 	apiKey := resolveAPIKey()
 	bin, _ := gemapi.CLIAvailable(os.Getenv("GEMINI_API_BIN"))
 	cmd, err := gemapi.SpawnMedia(bin, tool, apiKey, args)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "gty:", err)
+		fmt.Fprintln(errW, "gty:", err)
 		return outcome.ExitError
 	}
 	// Generated media is written under the session directory (GAPI-5); the CLI
 	// writes the file and prints its path, which Gravity passes through.
 	cmd.Stdout = w
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = errW
 	if err := cmd.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "gty: the media tool failed:", err)
+		fmt.Fprintln(errW, "gty: the media tool failed:", err)
 		return outcome.ExitError
 	}
 	return outcome.ExitDone
@@ -154,22 +158,26 @@ func cmdMedia(tool string, args []string, w io.Writer) int {
 // cmdAnalyze analyzes a local file (PDF, image, audio, video, CSV, text) via
 // the Gemini API (GAPI-1).
 func cmdAnalyze(positionals []string, flags map[string]string, w io.Writer) int {
+	return runAnalyzeCmd(positionals, flags, w, os.Stderr)
+}
+
+func runAnalyzeCmd(positionals []string, flags map[string]string, w, errW io.Writer) int {
 	if len(positionals) == 0 {
-		fmt.Fprintln(os.Stderr, `gty analyze: needs a file path, e.g. gty analyze diagram.png "describe the architecture"`)
+		fmt.Fprintln(errW, `gty analyze: needs a file path, e.g. gty analyze diagram.png "describe the architecture"`)
 		return outcome.ExitUsage
 	}
 	path := positionals[0]
 	prompt := strings.TrimSpace(strings.Join(positionals[1:], " "))
 	data, err := os.ReadFile(path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "gty analyze:", err)
+		fmt.Fprintln(errW, "gty analyze:", err)
 		return outcome.ExitError
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	out, err := gemapi.Analyze(ctx, nil, resolveAPIKey(), flags["model"], prompt, path, data)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "gty:", err)
+		fmt.Fprintln(errW, "gty:", err)
 		return outcome.ExitError
 	}
 	fmt.Fprintln(w, out)
@@ -179,16 +187,20 @@ func cmdAnalyze(positionals []string, flags map[string]string, w io.Writer) int 
 // cmdImage generates an image via Gemini and writes it to --out or the session
 // media directory (GAPI-1, GAPI-5).
 func cmdImage(positionals []string, flags map[string]string, w io.Writer) int {
+	return runImageCmd(positionals, flags, w, os.Stderr)
+}
+
+func runImageCmd(positionals []string, flags map[string]string, w, errW io.Writer) int {
 	prompt := strings.TrimSpace(strings.Join(positionals, " "))
 	if prompt == "" {
-		fmt.Fprintln(os.Stderr, `gty image: needs a prompt, e.g. gty image "minimalist dark blueprint"`)
+		fmt.Fprintln(errW, `gty image: needs a prompt, e.g. gty image "minimalist dark blueprint"`)
 		return outcome.ExitUsage
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	raw, mimeType, caption, err := gemapi.GenerateImage(ctx, nil, resolveAPIKey(), flags["model"], prompt)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "gty:", err)
+		fmt.Fprintln(errW, "gty:", err)
 		return outcome.ExitError
 	}
 	dst := strings.TrimSpace(flags["out"])
@@ -202,11 +214,11 @@ func cmdImage(positionals []string, flags map[string]string, w io.Writer) int {
 		dst = gemapi.MediaOutputPath(os.TempDir(), "image", fmt.Sprintf("image-%d%s", time.Now().Unix(), ext))
 	}
 	if err := os.MkdirAll(dstDir(dst), 0o700); err != nil {
-		fmt.Fprintln(os.Stderr, "gty image:", err)
+		fmt.Fprintln(errW, "gty image:", err)
 		return outcome.ExitError
 	}
 	if err := os.WriteFile(dst, raw, 0o600); err != nil {
-		fmt.Fprintln(os.Stderr, "gty image:", err)
+		fmt.Fprintln(errW, "gty image:", err)
 		return outcome.ExitError
 	}
 	fmt.Fprintf(w, "%s (%s, %d bytes)\n", dst, mimeType, len(raw))
@@ -226,13 +238,17 @@ func dstDir(path string) string {
 
 // cmdFiles lists or deletes files uploaded to the Gemini Files API (GAPI-1).
 func cmdFiles(command string, positionals []string, w io.Writer) int {
+	return runFilesCmd(command, positionals, w, os.Stderr)
+}
+
+func runFilesCmd(command string, positionals []string, w, errW io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	switch command {
 	case "list", "":
 		files, err := gemapi.ListFiles(ctx, nil, resolveAPIKey())
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "gty:", err)
+			fmt.Fprintln(errW, "gty:", err)
 			return outcome.ExitError
 		}
 		if len(files) == 0 {
@@ -245,17 +261,17 @@ func cmdFiles(command string, positionals []string, w io.Writer) int {
 		return outcome.ExitDone
 	case "delete":
 		if len(positionals) == 0 {
-			fmt.Fprintln(os.Stderr, "gty files delete: needs a file name (e.g. files/abc123)")
+			fmt.Fprintln(errW, "gty files delete: needs a file name (e.g. files/abc123)")
 			return outcome.ExitUsage
 		}
 		if err := gemapi.DeleteFile(ctx, nil, resolveAPIKey(), positionals[0]); err != nil {
-			fmt.Fprintln(os.Stderr, "gty:", err)
+			fmt.Fprintln(errW, "gty:", err)
 			return outcome.ExitError
 		}
 		fmt.Fprintf(w, "deleted %s\n", positionals[0])
 		return outcome.ExitDone
 	default:
-		fmt.Fprintf(os.Stderr, "gty files: unknown subcommand %q (use list or delete)\n", command)
+		fmt.Fprintf(errW, "gty files: unknown subcommand %q (use list or delete)\n", command)
 		return outcome.ExitUsage
 	}
 }

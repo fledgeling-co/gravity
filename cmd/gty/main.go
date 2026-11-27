@@ -18,6 +18,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/lprhodes/gravity/internal/account"
+	"github.com/lprhodes/gravity/internal/agents"
 	"github.com/lprhodes/gravity/internal/cli"
 	"github.com/lprhodes/gravity/internal/edit"
 	"github.com/lprhodes/gravity/internal/keyring"
@@ -32,6 +33,7 @@ import (
 	"github.com/lprhodes/gravity/internal/theme"
 	"github.com/lprhodes/gravity/internal/tui"
 	"github.com/lprhodes/gravity/internal/tui/splash"
+	"github.com/lprhodes/gravity/internal/verify"
 	"github.com/lprhodes/gravity/internal/workspace"
 )
 
@@ -54,9 +56,12 @@ func run(args []string) int {
 	backend := ""         // --backend override: "", "subscription" or "api-key"
 	screenReader := false // --screen-reader: linear accessible session (TUI-13)
 	review := false       // --review: post-run diff review subagent (VER-2)
-	verbosity := "info"   // --verbosity: diagnostic log level (CLI-2, LOG-1)
-	logFile := ""         // --log-file: diagnostic log destination (LOG-1)
-	noSplash := false     // --no-splash: skip the launch animation (TUI-19)
+	attempts := 1         // --attempts: independent attempts (VER-3, 1..5)
+	var attemptModels []string
+	verbosity := "info" // --verbosity: diagnostic log level (CLI-2, LOG-1)
+	logFile := ""       // --log-file: diagnostic log destination (LOG-1)
+	noSplash := false   // --no-splash: skip the launch animation (TUI-19)
+	helpWanted := false
 	var rest []string
 
 	for i := 0; i < len(args); i++ {
@@ -67,9 +72,14 @@ func run(args []string) int {
 		case a == "--version" || a == "version":
 			fmt.Println("gty", version)
 			return 0
-		case a == "-h" || a == "--help" || a == "help":
-			usage()
-			return 0
+		case a == "-h" || a == "--help":
+			helpWanted = true
+		case a == "help" && len(rest) == 0:
+			group := ""
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				group = args[i+1]
+			}
+			return printHelp(group, os.Stdout)
 		case a == "-p" || a == "--prompt":
 			if i+1 < len(args) {
 				promptText = args[i+1]
@@ -102,9 +112,31 @@ func run(args []string) int {
 			screenReader = true
 		case a == "--review":
 			review = true
+		case strings.HasPrefix(a, "--attempts="):
+			n, err := strconv.Atoi(strings.TrimSpace(a[len("--attempts="):]))
+			if err != nil || !(verify.Attempts{N: n}).Valid() {
+				fmt.Fprintf(os.Stderr, "gty: --attempts must be an integer between 1 and %d\n", verify.MaxAttempts)
+				return outcome.ExitUsage
+			}
+			attempts = n
+		case strings.HasPrefix(a, "--attempts-models="):
+			raw := a[len("--attempts-models="):]
+			for _, m := range strings.Split(raw, ",") {
+				if m = strings.TrimSpace(m); m != "" {
+					attemptModels = append(attemptModels, m)
+				}
+			}
 		default:
 			rest = append(rest, a)
 		}
+	}
+
+	if helpWanted {
+		group := ""
+		if len(rest) > 0 {
+			group = rest[0]
+		}
+		return printHelp(group, os.Stdout)
 	}
 
 	if len(rest) > 0 && rest[0] == "splash" {
@@ -135,6 +167,25 @@ func run(args []string) int {
 
 	// Headless run (CLI-4): -p drives a task with no TUI.
 	if promptText != "" {
+		if attempts > 1 {
+			mode := runtime.PermissionMode(permission)
+			if !runtime.ValidMode(mode) {
+				fmt.Fprintf(os.Stderr, "gty: unknown --permission %q (use auto, accept-edits, ask or plan)\n", permission)
+				return outcome.ExitUsage
+			}
+			f := runtime.OutputFormat(format)
+			if !runtime.ValidFormat(f) {
+				fmt.Fprintf(os.Stderr, "gty: unknown --output-format %q (use text, json or stream-json)\n", format)
+				return outcome.ExitUsage
+			}
+			cwd, err := os.Getwd()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "gty:", err)
+				return outcome.ExitError
+			}
+			return runMultiAttempts(context.Background(), cwd, promptText, f, mode, backend, review,
+				verify.Attempts{N: attempts, Models: attemptModels}, os.Stdout)
+		}
 		return runHeadless(promptText, format, permission, backend, review)
 	}
 	if screenReader {
@@ -149,7 +200,9 @@ func run(args []string) int {
 	// Inline renderer (no alt-screen) so the conversation stays in the normal
 	// terminal buffer and can be selected and copied natively. The animated splash
 	// is alt-screen-only, so the inline TUI starts on the first-run screen.
-	p := tea.NewProgram(tui.New(noSplash, tuiOptions()...))
+	opts, cleanupTUI := tuiOptions()
+	defer cleanupTUI()
+	p := tea.NewProgram(tui.New(noSplash, opts...))
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return 1
@@ -161,7 +214,8 @@ func run(args []string) int {
 // the runner directly; with none it wires first-run api-key capture, so the first
 // prompt on the first-run screen stores a key and brings the runner to life
 // without leaving the TUI. The /plugins panel works regardless.
-func tuiOptions() []tui.Option {
+func tuiOptions() ([]tui.Option, func()) {
+	noop := func() {}
 	cwd, _ := os.Getwd()
 	modelID := defaultModelID() // model.default (MODEL-11)
 	mcpEnv := buildEnvironment(cwd)
@@ -220,11 +274,11 @@ func tuiOptions() []tui.Option {
 		return []string{"low", "medium", "high"} // the levels every current Gemini model accepts
 	}
 	opts := []tui.Option{
-		tui.WithContext(modelID, "ask", cwd),
+		tui.WithContext(modelID, modeOf(), cwd),
 		tui.WithExtensions(newExtManager(cwd)),                                  // /plugins panel
 		tui.WithKeyEntry(keySink),                                               // /login and first-run key capture
-		tui.WithCommandInfo(commandInfo(cwd, modelOf, convo)),                   // /usage, /account, /mcp, /policy, /jobs, /plan
-		tui.WithModeControl("ask", func(s string) { curMode.Store(s) }),         // /mode and shift+tab (TUI-11)
+		tui.WithCommandInfo(commandInfo(cwd, modelOf, convo)),                   // /usage, /account, /mcp, /policy, /jobs, /plan, /fork, /agents, Gemini API cmds
+		tui.WithModeControl(modeOf(), func(s string) { curMode.Store(s) }),      // /mode and shift+tab (TUI-11)
 		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),     // /model picker
 		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }), // /think picker (MODEL-5)
 		tui.WithRewind(convo.rewind),                                            // /rewind (EDIT-10, SESS-3)
@@ -242,21 +296,22 @@ func tuiOptions() []tui.Option {
 	}
 	choice := resolveBackend(active, hasActive, "")
 	if choice.Blocked != "" {
-		return opts
+		return opts, noop
 	}
 
 	var newTransport func(id string, allowExternal bool) (model.Transport, error)
 	var failover func(error) (model.Transport, string)
 	if choice.Mode == account.Subscription {
 		if driveAgyEnabled() {
-			return append(opts, tui.WithRunner(tuiDriveRunner(cwd, settings, convo)))
+			r, cleanup := tuiDriveRunner(cwd, settings, convo)
+			return append(opts, tui.WithRunner(r)), cleanup
 		}
 		res := buildSubscriptionTransport(modelID, runSurface(mcpEnv, modelID))
 		if res.TOSViolation && hasActive && store.MarkTOSDisabled(active.ID) {
 			_ = store.Save(accountsPath())
 		}
 		if res.Blocked != "" {
-			return opts
+			return opts, noop
 		}
 		// Building a subscription transport runs the bootstrap call, so one is kept
 		// per model and reused across turns.
@@ -286,13 +341,13 @@ func tuiOptions() []tui.Option {
 	} else {
 		apiKey := resolveAPIKey()
 		if apiKey == "" {
-			return opts // no credential yet; first-run key capture (keySink) is wired
+			return opts, noop // no credential yet; first-run key capture (keySink) is wired
 		}
 		newTransport = func(id string, allowExternal bool) (model.Transport, error) {
 			return apiKeyTransport(mcpEnv, id, apiKey, allowExternal && webSearchEnabled())
 		}
 	}
-	return append(opts, tui.WithRunner(tuiRunner(cwd, newTransport, mcpEnv, failover, settings, convo)))
+	return append(opts, tui.WithRunner(tuiRunner(cwd, newTransport, mcpEnv, failover, settings, convo))), func() { mcpEnv.Close() }
 }
 
 // markdownCommands maps the environment's discovered Markdown slash commands by
@@ -375,6 +430,47 @@ func commandInfo(cwd string, modelOf func() string, convo *tuiConvo) func(name, 
 			fmt.Fprint(&b, convo.compact())
 		case "/resume": // TUI-15: continue the previous session in this directory
 			fmt.Fprint(&b, convo.resume())
+		case "/fork": // SESS-2: fork the current session
+			fmt.Fprint(&b, convo.fork(arg))
+		case "/agents": // AGENT-1..3: subagent kinds, tool subsets, and caps
+			state := "off (enable with gty config set agents.enabled true)"
+			if delegationEnabled() {
+				state = "on"
+			}
+			fmt.Fprintf(&b, "subagents: %s · max depth %d · max concurrency %d\n", state, agents.MaxDepth, agents.MaxConcurrency)
+			for _, k := range []agents.Kind{agents.Explore, agents.Review, agents.Worker} {
+				fmt.Fprintf(&b, "  %-8s tools: %s\n", k, strings.Join(agents.ToolSubset(k), ", "))
+			}
+		case "/research": // GAPI-3: Deep Research (supports --max, --timeout, --status, --resume)
+			inv, err := cli.Parse(append([]string{"research"}, strings.Fields(arg)...))
+			if err != nil {
+				fmt.Fprint(&b, err.Error())
+			} else {
+				runResearchCmd(context.Background(), leafArgs(inv), inv.Flags, inv.Bools["max"], &b, &b, 0)
+			}
+		case "/image": // GAPI-1: generate an image
+			inv, err := cli.Parse(append([]string{"image"}, strings.Fields(arg)...))
+			if err != nil {
+				fmt.Fprint(&b, err.Error())
+			} else {
+				runImageCmd(leafArgs(inv), inv.Flags, &b, &b)
+			}
+		case "/analyze": // GAPI-1: analyze a local file
+			inv, err := cli.Parse(append([]string{"analyze"}, strings.Fields(arg)...))
+			if err != nil {
+				fmt.Fprint(&b, err.Error())
+			} else {
+				runAnalyzeCmd(leafArgs(inv), inv.Flags, &b, &b)
+			}
+		case "/files": // GAPI-1: manage uploaded files
+			inv, err := cli.Parse(append([]string{"files"}, strings.Fields(arg)...))
+			if err != nil {
+				fmt.Fprint(&b, err.Error())
+			} else {
+				runFilesCmd(inv.Command, inv.Positionals, &b, &b)
+			}
+		case "/tts", "/music", "/video", "/transcribe": // GAPI-1: media tools via gemini-api CLI
+			runMediaCmd(strings.TrimPrefix(name, "/"), strings.Fields(arg), &b, &b)
 		default:
 			return "", false
 		}
@@ -548,6 +644,27 @@ func (c *tuiConvo) resume() string {
 	c.resumeID = "" // resume once
 	c.mu.Unlock()
 	return fmt.Sprintf("resumed the previous session — %d turns of context restored; your next message continues it", len(hist))
+}
+
+// fork creates a forked copy of the active session (SESS-2, TUI-14 /fork).
+func (c *tuiConvo) fork(name string) string {
+	c.mu.Lock()
+	sess := c.sess
+	turn := c.turn
+	c.mu.Unlock()
+	if sess == nil {
+		return "no active session to fork yet — send a prompt first"
+	}
+	dst := strings.TrimSpace(name)
+	if dst == "" {
+		dst = fmt.Sprintf("%s-fork-%d", sess.ID, time.Now().Unix())
+	}
+	forked, err := session.Fork(session.DefaultRoot(), sess.ID, dst, turn)
+	if err != nil {
+		return "fork failed: " + err.Error()
+	}
+	_ = forked.Close()
+	return fmt.Sprintf("forked session %s → %s (at turn %d)", sess.ID, dst, turn)
 }
 
 // rewind undoes the last prompt: it restores every file that prompt changed and
@@ -732,21 +849,6 @@ func runSplashDemo(args []string) {
 	}
 }
 
-func usage() {
-	fmt.Print(`gty — a coding agent for Gemini models
-
-usage:
-  gty                         start the terminal UI
-  gty -p "<prompt>"           run one task headless
-      --output-format=text|json|stream-json
-      --permission=ask|accept-edits|auto|plan   (default ask: edits and
-                                  commands stop the run for approval)
-  gty --no-splash             start without the launch animation
-  gty splash [--frame N]      play or print the launch animation (demo)
-  gty version                 print the version
-`)
-}
-
 // runScreenReader is the --screen-reader session (TUI-13): a linear, append-only
 // transcript with no cursor movement, for a screen reader. Each prompt is read
 // from stdin and run through a wired loop; the reply and each tool receipt are
@@ -762,10 +864,7 @@ func runScreenReader(permission, backend string) int {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitError
 	}
-	modelID := defaultModel
-	if m := os.Getenv("GRAVITY_MODEL_DEFAULT"); m != "" {
-		modelID = m
-	}
+	modelID := defaultModelID()
 	sr := tui.NewScreenReader(os.Stdout)
 	sr.Line("gravity", "screen-reader mode. Type a request; an empty line quits.")
 	sess, sid := startSession(cwd)

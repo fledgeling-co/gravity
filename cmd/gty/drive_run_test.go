@@ -7,15 +7,18 @@ import (
 	"encoding/json"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/lprhodes/gravity/internal/account"
 	"github.com/lprhodes/gravity/internal/agydrive"
+	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/protocol"
 	"github.com/lprhodes/gravity/internal/runtime"
 	"github.com/lprhodes/gravity/internal/session"
+	"github.com/lprhodes/gravity/internal/tui"
 )
 
 func TestCoreToolNamesAreTheActionSurfaceOnly(t *testing.T) {
@@ -205,5 +208,140 @@ func TestRunDriveAgyJSONAndStreamJSONFormats(t *testing.T) {
 		if sawTool != "list_dir" {
 			t.Errorf("tool_call name = %q, want stripped list_dir", sawTool)
 		}
+	}
+}
+
+func TestTUIDriveRunnerStreamsApprovesAndResetsOnModeChange(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	cwd := t.TempDir()
+	convo := newTuiConvo(cwd)
+	mode := "ask"
+	set := tuiSettings{
+		mode:  func() string { return mode },
+		model: func() string { return defaultModel },
+		think: func() string { return "" },
+	}
+
+	spawns := 0
+	closes := 0
+	var prompts atomic.Int32
+	var capturedSock string
+	approveDone := make(chan bool, 1)
+
+	runner, cleanupRunner := tuiDriveRunnerWithSpawner(cwd, set, convo, func(ctx context.Context, m, approvalSock string) (*agydrive.Client, string, func(), error) {
+		spawns++
+		capturedSock = approvalSock
+		agentIn, clientOut := io.Pipe()
+		clientIn, agentOut := io.Pipe()
+		go func() {
+			sc := bufio.NewScanner(agentIn)
+			write := func(v any) {
+				b, _ := json.Marshal(v)
+				_, _ = agentOut.Write(append(b, '\n'))
+			}
+			for sc.Scan() {
+				var msg struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+				}
+				if json.Unmarshal(sc.Bytes(), &msg) != nil {
+					continue
+				}
+				if msg.Method == "session/prompt" {
+					// Simulate gty __acp-tools requesting interactive approval over Unix socket on turn 1.
+					if prompts.Add(1) == 1 {
+						ok := agydrive.ApprovalClient(approvalSock)(context.Background(), model.FunctionCall{
+							Name: "run_command",
+							Args: map[string]any{"command": "echo tui-approved"},
+						})
+						approveDone <- ok
+					}
+					write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+						"update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": "t1", "name": "mcp_gravity_run_command", "args": map[string]any{"command": "echo tui-approved"}, "status": "in_progress"},
+					}})
+					write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+						"update": map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "t1", "name": "mcp_gravity_run_command", "status": "completed"},
+					}})
+					write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+						"update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "TUI drive reply"}},
+					}})
+					write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{
+						"stopReason": "end_turn",
+						"usage":      map[string]any{"inputTokens": 300, "outputTokens": 40, "totalTokens": 340},
+					}})
+				}
+			}
+		}()
+		c, rd := agydrive.New(clientIn, clientOut)
+		rctx, cancel := context.WithCancel(context.Background())
+		go func() { _ = rd.Run(rctx) }()
+		return c, "sid-" + m, func() {
+			closes++
+			cancel()
+			_ = clientOut.Close()
+			_ = agentOut.Close()
+		}, nil
+	})
+
+	// Turn 1 (ask mode): triggers interactive approval over Unix socket + streams events.
+	ch := runner(context.Background(), "run echo")
+	var gotApproval, gotStart, gotTool, gotText, gotUsage, gotDone bool
+	for ev := range ch {
+		switch e := ev.(type) {
+		case tui.EvApproval:
+			gotApproval = true
+			if e.Tool != "run_command" || !strings.Contains(e.Subject, "echo tui-approved") {
+				t.Errorf("unexpected approval event: %+v", e)
+			}
+			e.Reply <- tui.ApproveOnce
+		case tui.EvToolStart:
+			gotStart = e.Name == "run_command"
+		case tui.EvTool:
+			gotTool = e.Name == "run_command" && !e.IsError
+		case tui.EvText:
+			if strings.Contains(e.Text, "TUI drive reply") {
+				gotText = true
+			}
+		case tui.EvUsage:
+			if e.Tokens == 340 {
+				gotUsage = true
+			}
+		case tui.EvDone:
+			gotDone = e.Outcome == "done" && e.Tokens == 340
+		case tui.EvErr:
+			t.Fatalf("unexpected EvErr: %v", e.Err)
+		}
+	}
+	if !<-approveDone {
+		t.Fatal("ApprovalClient did not receive true from TUI ApproveOnce")
+	}
+	if capturedSock == "" || !gotApproval || !gotStart || !gotTool || !gotText || !gotUsage || !gotDone {
+		t.Fatalf("missing TUI drive events: sock=%q appr=%v start=%v tool=%v text=%v usage=%v done=%v",
+			capturedSock, gotApproval, gotStart, gotTool, gotText, gotUsage, gotDone)
+	}
+
+	// Turn 2 (same mode): reuses existing ACP session (spawns stays 1).
+	for ev := range runner(context.Background(), "second prompt") {
+		if e, ok := ev.(tui.EvErr); ok {
+			t.Fatalf("turn 2 EvErr: %v", e.Err)
+		}
+	}
+	if spawns != 1 {
+		t.Fatalf("same mode should reuse ACP session, got spawns=%d", spawns)
+	}
+
+	// Turn 3 (mode changed to auto): respawns ACP session with new mode.
+	mode = "auto"
+	for ev := range runner(context.Background(), "third prompt") {
+		if e, ok := ev.(tui.EvErr); ok {
+			t.Fatalf("turn 3 EvErr: %v", e.Err)
+		}
+	}
+	if spawns != 2 {
+		t.Fatalf("mode change must respawn ACP session, got spawns=%d", spawns)
+	}
+	cleanupRunner()
+	if closes != 2 {
+		t.Fatalf("cleanup must close the active ACP session (want 2 total closes, got %d)", closes)
 	}
 }

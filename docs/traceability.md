@@ -40,7 +40,7 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | CLI-4 | done | WIRED: all 26 CLI-4 command groups in internal/cli/commands.go are wired to real implementations in cmd/gty/dispatch.go (deferredGroups empty, leaf positional forwarding tested); TestEveryCommandReachable, TestAllGemapiGroupsHandled, TestWiredGroupsRun |
 | CLI-5 | done | internal/outcome ExitCode mapping surfaced by cmd/gty + internal/runtime RunHeadless (0 done, 1 error, 2 usage, 3 done_unverified, 6 budget, 7 stalled); TestHeadlessJSON exit codes |
 | CLI-6 | done | WIRED: stream-json emits turn_start per model call (1-based), model_delta, tool_call for every call, tool_result with artifact, plan_update, topic_update, usage per call with dollars, and outcome with reason (TestCLI6_StreamJSONEmitsEveryEvent, armed); schema in docs/protocol.md |
-| CLI-7 | done | internal/cli HelpSections: NAME/SYNOPSIS/DESCRIPTION/FLAGS/GLOBAL FLAGS/EXAMPLES; TestHelpSections |
+| CLI-7 | done | WIRED: cmd/gty/help.go printHelp renders all 6 cli.HelpSections (NAME/SYNOPSIS/DESCRIPTION/FLAGS/GLOBAL FLAGS/EXAMPLES) and all 26 cli.Registry groups for gty help [group] and --help; TestHelpCoversAllCLISectionsAndGroups, TestBinary_Help + live smoke |
 | CLI-8 | done | internal/config ConfigDir honours XDG_CONFIG_HOME → ~/.config/gravity, configurations/<name>.yaml + RepoOverrideDir .gravity; TestConfigDirXDG |
 | COPY-1 | done | internal/tui/strings Lint: no trailing full stop + sentence-case (not Title Case) on heading/label/button/list; TestLintCatchesViolations COPY-1 |
 | COPY-2 | done | internal/tui/strings Lint: no exclamation marks, no "please" in errors; TestLintCatchesViolations COPY-2 |
@@ -77,8 +77,8 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | ERR-3 | done | internal/errs/catalogue.go reason→code map; TestReasonCodeStable |
 | ERR-4 | done | internal/errs Error.Render/RenderLine; TestRender |
 | ERR-5 | done | docs/errors.md + TestErrorsDocMatchesCatalogue audit |
-| EVAL-1 | done | internal/eval Run record (config+prompt hash, model, thinking, backend, outcome, verified, tokens-by-kind, dollars, wall, RSS, procs, trace) + Store; TestConfigHash, TestMemStore |
-| EVAL-2 | done | internal/eval Paired: mean + 95% interval on the paired difference; TestPaired |
+| EVAL-1 | done | WIRED: internal/eval Run + FileStore (JSONL under ~/.local/state/gravity/evals/runs.jsonl, 0600) + cmd/gty/eval_cmd.go gty eval run|report; TestFileStoreRoundTripAndSuiteFilter, TestEvalRunAndReportWithPairedComparisonAndLeakScan + live MODEL-9 eval run |
+| EVAL-2 | done | WIRED: internal/eval Paired (mean + 95% CI) wired into gty eval report --compare=<cfgA>,<cfgB>; TestPaired, TestEvalRunAndReportWithPairedComparisonAndLeakScan |
 | EVAL-3 | done | internal/eval/suites.go Suites1_0: diolog-swe-bench (primary, gravity gateway adapter), Terminal-Bench 4.1+2.0 via Harbor, long-horizon; LookupSuite/PrimarySuite; TestSuites1_0 |
 | EVAL-4 | done | internal/eval/suites.go LongHorizonSession + Validate (planted requirements, forward/dangling-dep rejection) + PlanReplays over 3 context policies (64k/128k/half-window); TestLongHorizonValidate/PlanReplays |
 | EVAL-5 | done | internal/eval/suites.go Infra + ValidateComparison refuses a comparison whose arms differ on machine class/CPU/mem/image; TestValidateComparison |
@@ -107,7 +107,7 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | LOG-1 | done | internal/diag Logger JSON-line diagnostics with verbosity levels; TestLevelFiltering, TestNoneDisables, TestParseLevel |
 | LOG-2 | done | internal/diag redacts msg+fields via internal/redact; TestRedactionInLog |
 | LOG-3 | done | internal/diag Doctor.Run + Summary + StandardChecks: pass/fail line + fix each, no model tokens; TestDoctor |
-| LOG-4 | done | internal/diag BundleContents states what gty doctor --bundle collects incl. redacted config; TestBundleContents |
+| LOG-4 | done | WIRED: cmd/gty/cliviews.go gty doctor --bundle[=<path>] writes a 0600 redacted tar.gz containing every item in diag.BundleContents (manifest, versions, doctor output, redacted config, redacted diagnostic log); TestDoctorBundleCreatesRedactedTarGzLOG4 + live smoke |
 | LOOP-1 | done | internal/agents CanWrite (only worker, in its own worktree) + session single-writer lock (SESS-5) + edit engine own all workspace writes; TestCanWrite, TestSingleWriterLock |
 | LOOP-10 | done | internal/verify Checklist (completion check behind a flag, off by default); TestChecklist |
 | LOOP-2 | done | WIRED: consecutive read-only calls run concurrently, writes and commands alone in order, results return together in call order (TestLOOP2_ReadsRunTogetherWritesInOrder, armed by serialising the group); TestLoopEndToEnd |
@@ -130,7 +130,7 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | MODEL-6 | done | WIRED: a reply ending MAX_TOKENS is continued up to 3 hops and the pieces joined (TestMODEL6_ContinuesAReplyCutOffAtTheLimit); maxOutputTokens 32768 default; the default model HTTP client times out at HTTPTimeout (15 min). Background long decode is not used: generateContent offers no such mode, so continuation hops carry long output |
 | MODEL-7 | done | internal/model Usage+Price+Cost+CachedFraction; models registry ships §8.2 prices as data, overridable; TestCost |
 | MODEL-8 | done | WIRED: HTTPTransport and GatewayTransport retry 429/500/503/504 with full-jitter backoff, capped by model.retries (default 4), honouring Retry-After/RetryInfo under the cap; each retry is a model_retry session event, a diag-log line and a TUI note; no model failover (TestE2E_TransientOverloadIsRetried, TestE2E_BackendErrorEndsRun, TestRetryHonoursServerDelayAndCancellation; TUI scenario 33-retry) |
-| MODEL-9 | done | WIRED & LIVE-VERIFIED (2026-11-27): internal/agydrive + cmd/gty/drive_run.go drives real agy (1.5.18) over ACP against ~/.gemini with default ask mode enforced fail-closed, string/int JSON-RPC IDs, AllowOnly + gty __acp-tools + Unix-socket ApprovalServer, wired across text/json/stream-json/--review/--screen-reader/TUI; subscription.present_as_agy defaults false; TestPermissionStringIDAndDynamicOptionID, TestNewSessionEnforcesDefaultAskMode, TestApprovalIPCRoundTrip, TestRunDriveAgyFormatsAndSession + live gty -p text/json/stream-json runs |
+| MODEL-9 | done | WIRED & LIVE-VERIFIED (2026-11-27): internal/agydrive + cmd/gty/drive_run.go drives real agy (1.5.18) over ACP against ~/.gemini with default ask mode enforced fail-closed, string/int JSON-RPC IDs, AllowOnly + gty __acp-tools + Unix-socket ApprovalServer, clean exit teardown (zero orphans), wired and live-verified across text/json/stream-json/--review/--screen-reader/gty acp/gty eval/interactive PTY TUI; subscription.present_as_agy defaults false; TestTUIDriveRunnerStreamsApprovesAndResetsOnModeChange + live smoke runs |
 | PERF-1 | done | internal/perf Budgets[1] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
 | PERF-2 | done | internal/perf Budgets[2] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
 | PERF-3 | done | internal/perf Budgets[3] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
@@ -193,7 +193,7 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | TUI-11 | done | internal/tui DefaultKeys (esc interrupt, esc-esc clear, ? help) + KeyFor + EscClearTimeout; keybindings.yaml overridable; TestKeys |
 | TUI-12 | done | internal/tui Glyphs small fixed set (✓✗●○◐▸⋯) with ASCII fallbacks + labels; TestGlyphs |
 | TUI-13 | done | cmd runScreenReader WIRED to the --screen-reader flag: a linear append-only stdin REPL rendering labelled plain-text lines via tui.ScreenReader (no cursor movement); smoke-verified, ScreenReader.Line unit-tested |
-| TUI-14 | done | internal/tui SlashCommands 22 built-ins + MatchSlash filter; TestSlashCommands |
+| TUI-14 | done | WIRED: internal/tui SlashCommands + cmd/gty/main.go commandInfo wire all 22 built-in slash commands (/plan, /mode, /model, /think, /jobs, /agents, /rewind, /fork, /compact, /cost, /usage, /account, /research, /image, /tts, /video, /analyze, /transcribe, /files, /mcp, /policy, /help) plus /resume and /plugins; TestSlashCommands, TestSlashCommandsAllTUI14Wired |
 | TUI-15 | done | WIRED: the TUI saves the (already-redacted) conversation to the session dir at 0600 after each turn (SaveHistory); on launch it offers to resume the newest unlocked session for the cwd (FindResumeCandidate + HistoryBytes), and /resume restores that history so the next prompt continues it, thought signatures intact; durable across resize/crash (TestSaveAndLoadHistory, TestConvoResumeRoundTrip, TestTUI_ResumeOfferShown, all armed; screenshot scenario 34-resume-offer) |
 | TUI-16 | done | docs/design/tui/README.md Fonts (TUI-16): Google Sans Code; terminal font user choice |
 | TUI-17 | done | internal/theme ContrastRatio (WCAG) + palette meets AA (body≥4.5, glyphs≥3) in dark; TestPaletteContrast, TestContrastRatioKnown |
@@ -209,7 +209,7 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | TUI-9 | done | internal/tui/app.go streams model text as it arrives via OnText→EvText into the transcript; internal/perf StreamKeystrokeMaxMS=50 (PERF-6); TestTUITypingAndSend |
 | VER-1 | done | internal/loop Gate (LOOP-6 completion gate) + internal/verify Checklist (LOOP-10); TestCompletionGate, TestChecklist |
 | VER-2 | done | cmd --review WIRED: after a passing headless run a read-only review subagent (agents.Review via makeDelegate) reads the working diff against the task and returns findings — same model, no out-of-family grader needed; TestRunReview, TestToolSubsets |
-| VER-3 | done | internal/verify Attempts (≤5) + Select (tests then reviewer) + Pass1 reported separately from selected; TestAttempts, TestSelect, TestPass1 |
+| VER-3 | done | WIRED: cmd/gty/attempts.go + main.go --attempts=1..5 and --attempts-models run independent attempts (isolated git worktrees), pick winner via verify.Select, report pass@1 separately via verify.Pass1, and apply only the selected patch; TestAttempts, TestSelect, TestPass1, TestExecuteAttemptsSelectsPassingAndReportsPass1SeparatelyVER3 |
 | WS-1 | done | internal/workspace Ignorer parses .gitignore/.gravityignore (anchored, dir-only, negation, globs) + Match; TestIgnorer |
 | WS-2 | done | internal/workspace IsBinary null-byte sniff; View returns type/size note for binaries; TestIsBinary, TestViewBinaryAndSize |
 | WS-3 | done | internal/workspace View bounded head(16K)/tail(16K) reads, never whole for over-ceiling files; StatRegular refuses non-regular; TestViewBinaryAndSize |
