@@ -25,19 +25,23 @@ type TokenCounts struct {
 
 // Run is one recorded evaluation run (EVAL-1).
 type Run struct {
-	ConfigHash    string
-	PromptHash    string
-	Model         string
-	ThinkingLevel string
-	Backend       string
-	Outcome       string
-	Verified      bool
-	Tokens        TokenCounts
-	Dollars       float64
-	WallMS        int64
-	PeakRSSBytes  int64
-	ProcessCount  int
-	TracePath     string
+	Suite         string      `json:"suite,omitempty"`
+	TaskID        string      `json:"task_id,omitempty"`
+	ConfigHash    string      `json:"config_hash"`
+	PromptHash    string      `json:"prompt_hash"`
+	Model         string      `json:"model"`
+	ThinkingLevel string      `json:"thinking_level"`
+	Backend       string      `json:"backend"`
+	Outcome       string      `json:"outcome"`
+	Verified      bool        `json:"verified"`
+	Tokens        TokenCounts `json:"tokens"`
+	Dollars       float64     `json:"dollars"`
+	WallMS        int64       `json:"wall_ms"`
+	PeakRSSBytes  int64       `json:"peak_rss_bytes"`
+	ProcessCount  int         `json:"process_count"`
+	TracePath     string      `json:"trace_path,omitempty"`
+	LeakFlags     []string    `json:"leak_flags,omitempty"`
+	Timestamp     string      `json:"timestamp,omitempty"`
 }
 
 // ConfigHash is the stable hash of a run's configuration (EVAL-1), including the

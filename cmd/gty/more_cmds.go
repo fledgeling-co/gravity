@@ -14,7 +14,6 @@ import (
 	"github.com/lprhodes/gravity/internal/agydrive"
 	"github.com/lprhodes/gravity/internal/cli"
 	"github.com/lprhodes/gravity/internal/config"
-	"github.com/lprhodes/gravity/internal/eval"
 	"github.com/lprhodes/gravity/internal/mcp"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
@@ -273,30 +272,4 @@ func runACPTurn(ctx context.Context, _, cwd, promptText string, emit func(kind, 
 		return "", fmt.Errorf("%s", res.Reason)
 	}
 	return "end_turn", nil
-}
-
-// cmdEval runs or reports the eval harness (§18, CLI-4 `gty eval`). Running a
-// suite against a live model is owner-gated (metered access); `list` and
-// `report` work now.
-func cmdEval(inv cli.Invocation, w io.Writer) int {
-	switch inv.Command {
-	case "list", "":
-		for _, s := range eval.Suites1_0 {
-			primary := ""
-			if s.Primary {
-				primary = " [primary]"
-			}
-			fmt.Fprintf(w, "%-22s %-13s %s%s\n", s.ID, s.Kind, s.Adapter, primary)
-		}
-		return outcome.ExitDone
-	case "report":
-		fmt.Fprintln(w, "no eval runs recorded yet; `gty eval run <suite>` needs live metered access (gty usage --explain)")
-		return outcome.ExitDone
-	case "run":
-		fmt.Fprintln(os.Stderr, "gty eval run: needs live metered Gemini access to run a suite (gty usage --explain)")
-		return outcome.ExitError
-	default:
-		fmt.Fprintf(os.Stderr, "gty eval: unknown subcommand %q\n", inv.Command)
-		return outcome.ExitUsage
-	}
 }
