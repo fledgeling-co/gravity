@@ -56,11 +56,50 @@ func TestDetectDepth(t *testing.T) {
 }
 
 func TestResolveMode(t *testing.T) {
+	t.Setenv("COLORFGBG", "")
 	if ResolveMode(ModeLight) != ModeLight {
 		t.Error("explicit light should win")
 	}
 	if ResolveMode(ModeAuto) != ModeDark {
-		t.Error("auto defaults to dark")
+		t.Error("auto defaults to dark when COLORFGBG is unset")
+	}
+	t.Setenv("COLORFGBG", "0;15")
+	if ResolveMode(ModeAuto) != ModeLight {
+		t.Error("COLORFGBG=0;15 should detect light mode")
+	}
+	if ResolveMode(ModeDark) != ModeDark {
+		t.Error("explicit dark should override COLORFGBG")
+	}
+	t.Setenv("COLORFGBG", "15;0")
+	if ResolveMode(ModeAuto) != ModeDark {
+		t.Error("COLORFGBG=15;0 should detect dark mode")
+	}
+}
+
+func TestLightPaletteContrast(t *testing.T) {
+	for name, c := range map[string]Color{
+		"light-text": LightText, "light-text-strong": LightTextStrong,
+		"light-dim": LightTextDim, "light-accent": LightAccent,
+		"light-ok": LightOK, "light-warn": LightWarn, "light-danger": LightDanger,
+	} {
+		if r := ContrastRatio(c, LightSurface); r < ContrastBodyText {
+			t.Errorf("%s contrast %.2f < %.1f", name, r, ContrastBodyText)
+		}
+	}
+	if r := ContrastRatio(LightOutline, LightSurface); r < ContrastLarge {
+		t.Errorf("light-outline contrast %.2f < %.1f", r, ContrastLarge)
+	}
+	if r := ContrastRatio(LightDiffAdd, LightDiffAddBG); r < ContrastLarge {
+		t.Errorf("light diff-add contrast %.2f < %.1f", r, ContrastLarge)
+	}
+	if r := ContrastRatio(LightDiffRemove, LightDiffRemoveBG); r < ContrastLarge {
+		t.Errorf("light diff-remove contrast %.2f < %.1f", r, ContrastLarge)
+	}
+	// Light styles must differ from dark styles when NO_COLOR is off.
+	stLight := NewStylesForMode(Caps{TrueColor: true}, ModeLight)
+	stDark := NewStylesForMode(Caps{TrueColor: true}, ModeDark)
+	if stLight.Accent.GetForeground() == stDark.Accent.GetForeground() {
+		t.Error("light and dark accent styles should differ")
 	}
 }
 

@@ -39,9 +39,10 @@ func TestToneMonotone(t *testing.T) {
 func TestRoleContrastBothModes(t *testing.T) {
 	for _, m := range []ModeKind{ModeLightK, ModeDarkK} {
 		surf := Resolve(RoleSurface, m)
-		body := Resolve(RoleOnSurface, m)
-		if r := ContrastRatio(body, surf); r < ContrastBodyText {
-			t.Errorf("mode %d: on_surface vs surface = %.2f < %.1f", m, r, ContrastBodyText)
+		for _, r := range []Role{RoleOnSurface, RolePrimary, RoleError} {
+			if ratio := ContrastRatio(Resolve(r, m), surf); ratio < ContrastBodyText {
+				t.Errorf("mode %d role %d vs surface = %.2f < %.1f", m, r, ratio, ContrastBodyText)
+			}
 		}
 	}
 }
@@ -49,7 +50,10 @@ func TestRoleContrastBothModes(t *testing.T) {
 // Chromatic roles resolve to the owner-seeded brand values (TUI-2).
 func TestChromaticRoles(t *testing.T) {
 	if Resolve(RolePrimary, ModeDarkK) != Accent {
-		t.Error("primary should be the Gemini accent")
+		t.Error("primary (dark) should be the Gemini accent")
+	}
+	if Resolve(RolePrimary, ModeLightK) != LightAccent {
+		t.Error("primary (light) should be the accessible light accent")
 	}
 	if Resolve(RoleError, ModeDarkK) != Danger {
 		t.Error("error (dark) should be the coral danger colour")

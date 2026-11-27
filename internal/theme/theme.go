@@ -39,6 +39,18 @@ var (
 	White = Color{0xE8, 0xEE, 0xF7} // sheen peak
 	Spark = Color{0x60, 0x78, 0xA0} // particle glyphs
 	DimB  = Color{0x46, 0x5C, 0x82} // a letter before it is pulled fully in
+
+	// The working light palette (PRD TUI-1/TUI-3/TUI-17): WCAG AA verified on
+	// tone-98 surface (#FAFAFA), preserving the Google/Gemini hue family.
+	LightSurface    = Color{0xFA, 0xFA, 0xFA}
+	LightText       = Color{0x3C, 0x40, 0x43} // >= 9:1 on LightSurface
+	LightTextStrong = Color{0x1F, 0x1F, 0x1F} // >= 15:1 on LightSurface
+	LightTextDim    = Color{0x5F, 0x63, 0x68} // >= 5.7:1 on LightSurface
+	LightOutline    = Color{0x74, 0x77, 0x75} // >= 4.2:1 on LightSurface
+	LightAccent     = Color{0x19, 0x67, 0xD2} // >= 5.1:1 on LightSurface
+	LightOK         = Color{0x13, 0x73, 0x33} // >= 5.6:1 on LightSurface
+	LightWarn       = Color{0xA3, 0x58, 0x00} // >= 5.0:1 on LightSurface
+	LightDanger     = Color{0xB3, 0x26, 0x1A} // >= 6.4:1 on LightSurface
 )
 
 // Lerp linearly interpolates between two colours. t is clamped to [0,1].
@@ -79,12 +91,30 @@ type Styles struct {
 	Focus  lipgloss.Style // bordered input (accent border)
 }
 
-// NewStyles builds the static styles. Under NO_COLOR every style is plain.
+// NewStyles builds the static styles for the resolved terminal mode (TUI-3).
+// Under NO_COLOR every style is plain.
 func NewStyles(caps Caps) Styles {
+	return NewStylesForMode(caps, ResolveMode(ModeAuto))
+}
+
+// NewStylesForMode builds the static styles for an explicit light or dark mode
+// (TUI-3). Under NO_COLOR every style is plain regardless of mode.
+func NewStylesForMode(caps Caps, mode Mode) Styles {
 	if caps.NoColor {
 		plain := lipgloss.NewStyle()
 		return Styles{Accent: plain, Text: plain, Dim: plain, Strong: plain,
 			Focus: lipgloss.NewStyle().Border(lipgloss.RoundedBorder())}
+	}
+	if ResolveMode(mode) == ModeLight {
+		return Styles{
+			Accent: lipgloss.NewStyle().Foreground(LightAccent.Lip()),
+			Text:   lipgloss.NewStyle().Foreground(LightText.Lip()),
+			Dim:    lipgloss.NewStyle().Foreground(LightTextDim.Lip()),
+			Strong: lipgloss.NewStyle().Foreground(LightTextStrong.Lip()).Bold(true),
+			Focus: lipgloss.NewStyle().
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(LightAccent.Lip()),
+		}
 	}
 	return Styles{
 		Accent: lipgloss.NewStyle().Foreground(Accent.Lip()),
@@ -100,8 +130,12 @@ func NewStyles(caps Caps) Styles {
 // Diff colours derive from the same palette (TUI-4): added text on a
 // success-container tint, removed on an error-container tint.
 var (
-	DiffAdd      = OK
-	DiffAddBG    = Color{0x18, 0x33, 0x1F}
-	DiffRemove   = Danger
-	DiffRemoveBG = Color{0x3F, 0x24, 0x20}
+	DiffAdd           = OK
+	DiffAddBG         = Color{0x18, 0x33, 0x1F}
+	DiffRemove        = Danger
+	DiffRemoveBG      = Color{0x3F, 0x24, 0x20}
+	LightDiffAdd      = LightOK
+	LightDiffAddBG    = Color{0xE6, 0xF4, 0xEA}
+	LightDiffRemove   = LightDanger
+	LightDiffRemoveBG = Color{0xFC, 0xE8, 0xE6}
 )

@@ -43,7 +43,7 @@ type cliStyles struct {
 
 func newCLIStyles() cliStyles {
 	caps := theme.Detect()
-	c := cliStyles{st: theme.NewStyles(caps)}
+	c := cliStyles{st: theme.NewStylesForMode(caps, theme.Mode(setting("theme")))}
 	if caps.NoColor {
 		c.ok, c.warn, c.bad = lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle()
 	} else {

@@ -93,10 +93,7 @@ func WriteDenied(path string) bool {
 			return true
 		}
 	}
-	if strings.HasSuffix(p, "policy.yaml") {
-		return true
-	}
-	return false
+	return strings.HasSuffix(p, "policy.yaml")
 }
 
 // ReadDenyPaths returns the absolute paths always denied for read under home

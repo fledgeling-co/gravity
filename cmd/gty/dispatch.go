@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -14,7 +13,6 @@ import (
 	"github.com/lprhodes/gravity/internal/config"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/policy"
-	"github.com/lprhodes/gravity/internal/sandbox"
 	"github.com/lprhodes/gravity/internal/session"
 	"github.com/lprhodes/gravity/internal/theme"
 	"github.com/lprhodes/gravity/internal/tools"
@@ -38,6 +36,9 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return true, outcome.ExitUsage
+	}
+	if inv.Group == "" {
+		return false, 0
 	}
 	if _, ok := cli.LookupCommand(inv.Group); !ok {
 		return false, 0
@@ -204,16 +205,6 @@ func cmdInfo(w io.Writer) int {
 	fmt.Fprintf(w, "colour:        truecolor=%v no-color=%v\n", caps.TrueColor, caps.NoColor)
 	fmt.Fprintf(w, "default model: %s\n", defaultModelID())
 	return outcome.ExitDone
-}
-
-func detectSandbox() sandbox.Availability {
-	if _, err := exec.LookPath("bwrap"); err == nil {
-		return sandbox.Availability{Full: true}
-	}
-	if _, err := exec.LookPath("sandbox-exec"); err == nil {
-		return sandbox.Availability{Full: true}
-	}
-	return sandbox.Availability{}
 }
 
 func cmdToolsList(w io.Writer) int {

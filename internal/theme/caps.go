@@ -3,6 +3,7 @@ package theme
 import (
 	"math"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -70,9 +71,28 @@ const (
 	ModeDark  Mode = "dark"
 )
 
-// ResolveMode resolves the theme mode: an explicit override wins, otherwise dark
-// (the terminal background would be queried with OSC 11 at runtime; the default
-// is dark, matching the working palette).
+// DetectTerminalMode infers light vs dark terminal background without stalling
+// launch on a blocking OSC 11 round-trip (preserving PERF-2 <=100ms): it reads
+// the standard COLORFGBG "<fg>;<bg>" variable exported by terminals such as
+// iTerm2/rxvt/Konsole (bg >= 7 denotes a light background), defaulting to dark.
+func DetectTerminalMode() Mode {
+	raw := strings.TrimSpace(os.Getenv("COLORFGBG"))
+	if raw == "" {
+		return ModeDark
+	}
+	parts := strings.Split(raw, ";")
+	bg, err := strconv.Atoi(strings.TrimSpace(parts[len(parts)-1]))
+	if err != nil {
+		return ModeDark
+	}
+	if bg == 7 || bg == 15 || (bg >= 7 && bg != 8) {
+		return ModeLight
+	}
+	return ModeDark
+}
+
+// ResolveMode resolves the theme mode (TUI-3): an explicit light/dark override
+// wins; auto consults DetectTerminalMode (defaulting to dark when unset).
 func ResolveMode(override Mode) Mode {
 	switch override {
 	case ModeLight:
@@ -80,6 +100,6 @@ func ResolveMode(override Mode) Mode {
 	case ModeDark:
 		return ModeDark
 	default:
-		return ModeDark
+		return DetectTerminalMode()
 	}
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/lprhodes/gravity/internal/account"
 	"github.com/lprhodes/gravity/internal/agydrive"
+	"github.com/lprhodes/gravity/internal/config"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/protocol"
@@ -57,15 +58,12 @@ func TestStripGravityToolName(t *testing.T) {
 	}
 }
 
-func TestPresentAsAgyDefaultIsFalse(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("GRAVITY_SUBSCRIPTION_PRESENT_AS_AGY", "")
-	if presentAsAgy() {
-		t.Fatal("subscription.present_as_agy must default to false once MODEL-9 is the default")
+func TestPresentAsAgyRemovedAndRefusedByCFG4(t *testing.T) {
+	if config.Known("subscription.present_as_agy") {
+		t.Fatal("subscription.present_as_agy was removed by decision 2026-11-27-agyident-embedded-prompt-and-pii")
 	}
-	t.Setenv("GRAVITY_SUBSCRIPTION_PRESENT_AS_AGY", "true")
-	if !presentAsAgy() {
-		t.Fatal("subscription.present_as_agy=true must explicitly enable presentAsAgy")
+	if !config.Known("subscription.drive_agy") {
+		t.Fatal("subscription.drive_agy must remain the default MODEL-9 toggle")
 	}
 }
 

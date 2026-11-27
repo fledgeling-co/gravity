@@ -86,9 +86,6 @@ type Executor struct {
 	// file (an edit, a write, a command, a background command's output), before
 	// that call's output is redacted; nil skips it.
 	Rescan func()
-	// AgyTools maps agy's declared tool names/args onto this executor (AUTH-2),
-	// for the present-as-agy subscription path; false runs gravity's own tools.
-	AgyTools bool
 	// ArtifactDir receives a tool output past the 32 KB cap in full (TOOL-4); ""
 	// uses a gravity-artifacts directory under the OS temp dir.
 	ArtifactDir string

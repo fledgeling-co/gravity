@@ -92,8 +92,6 @@ func (m Model) mdCommandNames() []string {
 	return out
 }
 
-func matchCommands(prefix string) []string { return matchCommandsIn(prefix, nil) }
-
 // matchCommandsIn returns the built-in and extra command names that start with
 // prefix (TUI-14, EXT-8). A prefix that is not a "/..." token matches nothing.
 func matchCommandsIn(prefix string, extra []string) []string {

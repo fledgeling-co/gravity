@@ -20,9 +20,6 @@ import (
 // api-key account with billing (AUTH-16); without one, the command fails with a
 // structured, actionable error (ERR-5), never an opaque failure.
 
-// mediaTools are the commands that shell out to the gemini-api CLI (GAPI-1).
-var mediaCommands = map[string]bool{"tts": true, "music": true, "video": true, "transcribe": true}
-
 // cmdResearch runs Gemini Deep Research (GAPI-3):
 //
 //	gty research "<question>" [--max] [--timeout=90m]

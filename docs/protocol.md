@@ -2,6 +2,21 @@
 
 The machine-readable surfaces are versioned together (SESS-6, CLI-6).
 
+## json (`--output-format=json`)
+One JSON object printed to stdout at exit by `gty -p … --output-format=json`
+(identical shape on both direct Gemini API and `MODEL-9` driven-`agy` runs):
+
+| field | type | meaning |
+|---|---|---|
+| `outcome` | string | one of §CLI-5's outcomes (`done`, `done_unverified`, `needs_approval`, `budget_exhausted`, `stalled`, `error`) |
+| `exit_code` | int | CLI-5 exit code (`0`, `1`, `2`, `3`, `5`, `6`, `7`) |
+| `model` | string | model id used for the run (omitted if unset) |
+| `text` | string | final assistant reply text (omitted if empty) |
+| `reason` | string | non-done explanation or error text (omitted if empty) |
+| `turns` | int | number of model turns executed |
+| `cost_usd` | number | USD cost computed from Gravity's price registry (omitted if unpriced or zero usage) |
+| `usage` | object | `{input, output, cached, thought?}` token counts |
+
 ## stream-json (CLI-6)
 One JSON object per line (newline-delimited), produced by
 `gty -p … --output-format=stream-json`. Every object carries `schema` (currently

@@ -26,8 +26,8 @@ func TestCompactionSplit(t *testing.T) {
 	}
 	// at least one kept
 	replace, keep = CompactionSplit(2, KeepRecentFraction)
-	if keep < 1 {
-		t.Errorf("should keep at least one: %d", keep)
+	if keep < 1 || replace+keep != 2 {
+		t.Errorf("should keep at least one and partition 2: replace=%d keep=%d", replace, keep)
 	}
 	if r, k := CompactionSplit(0, KeepRecentFraction); r != 0 || k != 0 {
 		t.Error("empty view splits to zero")

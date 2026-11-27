@@ -53,6 +53,14 @@ func TestDispatchUnknownGroupFallsThrough(t *testing.T) {
 	}
 }
 
+func TestDispatchFlagOnlyFallsThroughToTUI(t *testing.T) {
+	var buf bytes.Buffer
+	handled, code := dispatchSubcommand([]string{"--model=gemini-4-hydrogen"}, &buf)
+	if handled || code != 0 {
+		t.Fatalf("flag-only args must fall through to TUI: handled=%v code=%d out=%q", handled, code, buf.String())
+	}
+}
+
 func TestDispatchDoctorRuns(t *testing.T) {
 	var buf bytes.Buffer
 	handled, _ := dispatchSubcommand([]string{"doctor"}, &buf)

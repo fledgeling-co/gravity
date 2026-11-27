@@ -23,16 +23,18 @@ func TestSectionsOrder(t *testing.T) {
 
 // PROMPT-3: the assembly is byte-identical across calls; autonomous differs.
 func TestStableAndMode(t *testing.T) {
-	if Assemble(false) != Assemble(false) {
+	first, second := Assemble(false), Assemble(false)
+	if first != second {
 		t.Error("Assemble is not deterministic")
 	}
-	if Assemble(false) == Assemble(true) {
+	if first == Assemble(true) {
 		t.Error("autonomous and interactive prompts should differ")
 	}
-	if Hash(false) == Hash(true) {
+	h1, h2 := Hash(false), Hash(false)
+	if h1 == Hash(true) {
 		t.Error("hashes should differ by mode")
 	}
-	if Hash(false) != Hash(false) {
+	if h1 != h2 {
 		t.Error("hash not deterministic")
 	}
 }

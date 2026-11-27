@@ -284,6 +284,7 @@ func tuiOptions() ([]tui.Option, func()) {
 		return []string{"low", "medium", "high"} // the levels every current Gemini model accepts
 	}
 	opts := []tui.Option{
+		tui.WithThemeMode(theme.Mode(setting("theme"))), // TUI-3: auto|light|dark
 		tui.WithContext(modelID, modeOf(), cwd),
 		tui.WithExtensions(newExtManager(cwd)),                                  // /plugins panel
 		tui.WithKeyEntry(keySink),                                               // /login and first-run key capture
@@ -304,7 +305,7 @@ func tuiOptions() ([]tui.Option, func()) {
 	if store != nil {
 		active, hasActive = store.Active()
 	}
-	choice := resolveBackend(active, hasActive, "")
+	choice := resolveBackend(active, hasActive, selectedBackend)
 	if choice.Blocked != "" {
 		return opts, noop
 	}

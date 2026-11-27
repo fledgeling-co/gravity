@@ -75,7 +75,7 @@ func CreateResearchBody(question string, max bool) map[string]any {
 // result is polled as a background job (§11).
 func CreateResearchRequest(apiKey, body string) (*http.Request, error) {
 	if strings.TrimSpace(apiKey) == "" {
-		return nil, fmt.Errorf("Deep Research needs an api-key account with billing (AUTH-16): run gty auth login and select an api-key account")
+		return nil, fmt.Errorf("deep research needs an api-key account with billing (AUTH-16): run gty auth login and select an api-key account")
 	}
 	req, err := http.NewRequest(http.MethodPost, InteractionsBase+"/interactions", strings.NewReader(body))
 	if err != nil {

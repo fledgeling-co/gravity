@@ -185,6 +185,17 @@ func WithResume(note string) Option {
 	return func(m *Model) { m.resumeNote = note }
 }
 
+// WithThemeMode selects the light or dark palette (TUI-3: auto|light|dark).
+// Uses zero-latency COLORFGBG detection for auto so PERF-2 launch stays fast.
+func WithThemeMode(mode theme.Mode) Option {
+	return func(m *Model) {
+		resolved := theme.ResolveMode(mode)
+		lipgloss.SetHasDarkBackground(resolved != theme.ModeLight)
+		m.st = theme.NewStylesForMode(m.caps, resolved)
+		m.ta = newInput(m.st)
+	}
+}
+
 // modeCycle is the order shift+tab and /mode step through (TUI-11).
 var modeCycle = []string{"ask", "accept-edits", "auto", "plan"}
 

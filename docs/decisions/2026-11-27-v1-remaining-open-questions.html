@@ -1,0 +1,86 @@
+<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Which remaining non-benchmark open questions should Gravity build for 1.0 vs close/defer?</title><style>:root{--navy:#0A1733;--royal:#1F3FA6;--ink:#141B2D;--ink-2:#3D4A66;--muted:#6B7590;--rule:#DDE2EC;--wash:#F1F3F7;--surface:#FFFFFF;--ok:#127A4B;--ok-soft:#E5F4EC;--warn:#8A5A00;--warn-soft:#FBF1DC;--bad:#B3261E;--bad-soft:#FBE7E5;--accent-soft:#E9EDF8}
+*{box-sizing:border-box}
+body{margin:0;background:var(--wash);color:var(--ink);font:16px/1.6 "Schibsted Grotesk",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+::selection{background:var(--accent-soft)}
+header.top{background:var(--navy);color:#fff;padding:56px 16px 48px}
+.wrap{max-width:1040px;margin:0 auto;padding:0 16px}
+header.top .kick{font:500 13px/1 ui-monospace,"IBM Plex Mono",monospace;letter-spacing:.08em;text-transform:uppercase;color:#9DB7FF;margin:0 0 16px}
+header.top h1{font-size:clamp(32px,5vw,52px);line-height:1.08;letter-spacing:-.025em;margin:0 0 16px;max-width:22ch;font-weight:600}
+header.top p{color:#DCE4FA;max-width:64ch;margin:0}
+main{padding:40px 0 80px}
+section{margin:0 0 48px}
+h2{font-size:28px;line-height:1.2;letter-spacing:-.015em;margin:0 0 8px;font-weight:600}
+h2 + p.lead{color:var(--ink-2);margin:0 0 20px;max-width:70ch}
+h3{font-size:18px;line-height:1.35;margin:0 0 6px;font-weight:600}
+.card{background:var(--surface);border:1px solid var(--rule);border-radius:10px;padding:20px 24px;margin:0 0 12px;box-shadow:0 1px 2px rgba(10,23,51,.06)}
+.card p{margin:6px 0;color:var(--ink-2)}
+.meta{font:500 12.5px/1.4 ui-monospace,"IBM Plex Mono",monospace;color:var(--muted)}
+.chip{display:inline-block;font:600 12px/1 ui-sans-serif,system-ui,sans-serif;padding:5px 8px;border-radius:999px;margin:0 6px 6px 0;letter-spacing:.01em;line-height:1.3;max-width:100%}
+.c-ok{background:var(--ok-soft);color:var(--ok)}.c-warn{background:var(--warn-soft);color:var(--warn)}.c-bad{background:var(--bad-soft);color:var(--bad)}.c-info{background:var(--accent-soft);color:var(--royal)}.c-mute{background:var(--wash);color:var(--ink-2);border:1px solid var(--rule)}
+.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:0 0 40px}
+.stat{background:var(--surface);border:1px solid var(--rule);border-radius:10px;padding:16px 20px}
+.stat b{display:block;font-size:30px;letter-spacing:-.02em;color:var(--navy);font-variant-numeric:tabular-nums}
+.stat span{color:var(--ink-2);font-size:14px}
+table{width:100%;border-collapse:collapse;background:var(--surface);border:1px solid var(--rule);border-radius:10px;overflow:hidden;font-size:14.5px}
+th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{background:var(--wash);font-weight:600;color:var(--ink-2);font-size:13px}
+tr:last-child td{border-bottom:0}
+.tw{overflow-x:auto;-webkit-overflow-scrolling:touch}
+code{font:13px ui-monospace,"IBM Plex Mono",monospace;background:var(--wash);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+details{margin:8px 0 0}
+summary{cursor:pointer;color:var(--royal);font-weight:600;font-size:14px}
+summary:focus-visible,a:focus-visible{outline:2px solid var(--royal);outline-offset:2px;border-radius:2px}
+a{color:var(--royal);text-underline-offset:2px}
+.decision{border:1px solid var(--royal);background:linear-gradient(0deg,var(--surface),var(--surface));}
+.decision .label{font:600 12px/1 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:var(--royal)}
+ul.tight{margin:6px 0;padding-left:20px;color:var(--ink-2)}ul.tight li{margin:3px 0}
+.lane{display:grid;grid-template-columns:120px 1fr;gap:4px 12px;font-size:14.5px;margin:10px 0 0}
+.lane dt{font-weight:600;color:var(--navy)}.lane dd{margin:0;color:var(--ink-2)}
+footer{color:var(--muted);font-size:13px;padding:0 0 40px}
+@media (max-width:600px){header.top{padding:40px 16px 32px}.card{padding:16px}.lane{grid-template-columns:1fr}.lane dt{margin-top:6px}}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+
+fieldset.qf{border:1px solid var(--rule);min-width:0}fieldset.qf legend{padding:0;float:left;width:100%;margin-bottom:4px}fieldset.qf h3{clear:both}
+.opt{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--rule);border-radius:8px;margin:8px 0;cursor:pointer;background:var(--surface)}
+.opt:hover{border-color:var(--royal)}.opt:has(input:checked){border-color:var(--royal);background:var(--accent-soft)}
+.opt input{margin:3px 0 0;width:18px;height:18px;accent-color:var(--royal);flex:none}
+.opt span{display:flex;flex-direction:column;gap:2px}.opt b{font-weight:500;color:var(--ink)}.opt em{font-style:normal;font-size:13.5px;color:var(--muted)}
+.def.rec{color:var(--ok)}.def{font-style:normal;font:600 11px/1 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:var(--royal);margin-top:4px}
+.note{display:flex;flex-direction:column;gap:6px;font-size:14px;color:var(--ink-2);margin:10px 0 0}
+textarea{font:14px/1.5 ui-sans-serif,system-ui,sans-serif;border:1px solid var(--rule);border-radius:8px;padding:8px 10px;width:100%;resize:vertical;color:var(--ink);background:var(--surface)}
+textarea:focus-visible,.opt input:focus-visible,.btn:focus-visible{outline:2px solid var(--royal);outline-offset:2px}
+#out{font:12.5px/1.45 ui-monospace,monospace;background:var(--wash)}
+.btns{display:flex;flex-wrap:wrap;gap:10px}
+.btn{font:600 15px/1 ui-sans-serif,system-ui,sans-serif;min-height:44px;padding:0 18px;border-radius:8px;border:1px solid var(--rule);background:var(--surface);color:var(--navy);cursor:pointer;transition:background .2s ease,border-color .2s ease}
+.btn:hover{border-color:var(--royal)}.btn.primary{background:var(--royal);border-color:var(--royal);color:#fff}.btn.primary:hover{background:#16307F}
+.btn:active{transform:translateY(1px)}
+.exp{box-shadow:0 1px 2px rgba(10,23,51,.06)}
+@media (max-width:600px){.exp{position:static}}
+
+.toc{margin:0 0 40px}.toc ol{columns:2;column-gap:32px}@media (max-width:600px){.toc ol{columns:1}}
+h3.sub{font-size:20px;margin:28px 0 10px}
+table.pts td:nth-child(1){font-variant-numeric:tabular-nums;color:var(--muted)}
+#jsonbox{margin-top:10px}#jsonbox textarea{margin-top:8px}
+.exp{padding:14px 20px}.exp p.meta{margin:8px 0 0}
+.part{border-top:2px solid var(--navy);padding-top:24px;margin-top:56px}
+.why{background:var(--wash);border-radius:8px;padding:10px 14px;color:var(--ink-2);margin:8px 0 10px}.how{margin:10px 0 4px;border-top:1px solid var(--rule);padding-top:10px}.how .lane{margin-top:8px}
+.how summary{padding:4px 0}
+.hw{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.hw-top{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.hw-top .chip{margin:0}
+.hw-who{font-size:14px;color:var(--ink-2);font-weight:600}
+.hw-l{font:600 12px/1.2 ui-monospace,"IBM Plex Mono",monospace;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:14px 0 6px!important}
+.hw-dec{background:var(--accent-soft);border:1px solid #C9D3F0;border-radius:8px;padding:12px 16px}
+.hw-dec .hw-l{margin:0 0 4px!important;color:var(--royal)}.hw-dec p{margin:0;color:var(--ink)}.hw-dec.pb{margin:4px 0 8px}
+.hw-rest p{margin:6px 0;color:var(--ink-2)}
+.hw-models{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.hw-m{border:1px solid var(--rule);border-radius:8px;padding:10px 12px;background:var(--surface)}
+.hw-m.c-ok{border-color:#BFE0CE}.hw-m.c-warn{border-color:#EBD3A1;background:#FFFCF5}
+.hw-mh{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}.hw-mh b{color:var(--navy)}.hw-mh .chip{margin:0}
+.hw-m p{margin:0;font-size:14px;color:var(--ink-2)}
+.hw-dis{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
+.hw-dis li{position:relative;padding:8px 12px 8px 30px;background:var(--wash);border-radius:8px;font-size:14px;color:var(--ink-2)}
+.hw-dis li::before{content:"\2715";position:absolute;left:11px;top:8px;color:var(--muted);font-size:12px}
+.hw-design{border:1px solid var(--royal);border-radius:8px;padding:10px 14px}.hw-design .hw-l{margin:0 0 4px!important;color:var(--royal)}.hw-design p{margin:0;color:var(--ink-2)}
+.hw-ev{margin:0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:6px}.hw-ev code{display:inline-block;padding:3px 7px}
+@media (max-width:760px){.hw-models{grid-template-columns:1fr}}
+.intro{margin:0 0 40px}.kick-d{font:500 13px/1 ui-monospace,"IBM Plex Mono",monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--royal);margin:0 0 12px}.intro h1{font-size:clamp(28px,4vw,40px);line-height:1.12;letter-spacing:-.02em;margin:0 0 20px;color:var(--navy);font-weight:600;max-width:24ch}h2.sm{font-size:18px;margin:0 0 6px}.intro .card p{margin:10px 0 0}main{padding-top:48px}</style></head><body><header class="top"><div class="wrap"><p class="kick">gravity · decision · 27 November 2026</p><h1>Which remaining non-benchmark open questions should Gravity build for 1.0 vs close/defer?</h1><span class="chip c-warn">Decided, with dissent</span></div></header><main><div class="wrap"><section><div class="card decision"><p class="label">The decision</p><h2>Ship PRIV-1 (docs/privacy.md), complete TUI-3 theme=auto|light|dark with WCAG-AA light palette and zero-latency COLORFGBG detection, fix internal/account/persist.go to persist global per-account ceilings while closing CFG-Q1 as global ceilings + seed-only failover config key, fix internal/mcp/client.go with ID-correlated stdio RPC reading that safely skips unsolicited notifications (keeping EXT-4 build-once), and explicitly defer OWN-7 (Vertex AI) and MM-1 (inline multimodal loop attachments, covered by gty analyze).</h2><p class="meta">3 of 4 valid lanes in round two chose E (Argon, Fable, Grok — all high confidence); 1 dissented for F (Astra — high confidence); note: the coordinating model shares the Gemini family with Argon · confidence high</p></div></section><section><h2 class="sm">Why</h2><p>Round one surfaced four concrete code defects across the repo: internal/account/persist.go:15-25 omitted Store.ceilings from Save/Load, internal/mcp/client.go:44-50,113-147 read stdout lines without JSON-RPC id correlation (so unsolicited notifications desynced RPCs), internal/theme/material.go:68-69 returned dark Accent #8AB4F8 (~2:1 contrast) on light surfaces while NewStyles hardcoded dark colors, and cmd/gty/failover.go:115-127 only seeded an empty failover chain rather than overriding per profile. In round two, Argon, Fable, and Grok converged 3–1 at high confidence on Option E: fixing all real zero-dependency defects while keeping EXT-4 build-once, because stdio MCP servers are forked lazily and idle-stopped after 10 minutes (internal/runtime/mcp.go:18-23,76-87), HTTP routers are stateless POST-only (internal/mcp/client.go:201-226), and &lt;=20-tool setups have no deferred index anyway. Global ceilings plus existing per-profile budget.dollars tightening avoid adding untested multi-account complexity (docs/wiring-status.md:71), while deferring OWN-7 (Vertex AI) and MM-1 (inline loop attachments) protects the 15 MiB PERF-1 RSS ceiling (docs/prd.md:609).</p></section><section><h2 class="sm">What happens next</h2><ul class="tight"><li>Ship docs/privacy.md (PRIV-1), complete TUI-3 theme=auto|light|dark with WCAG-AA light primary/status/diff colors and zero-latency COLORFGBG detection, and update README.md and docs/open-questions.md.</li><li>Persist global per-account Ceilings in internal/account/persist.go (verified in TestPersistRoundTrip) and document CFG-Q1 as global account ceilings with seed-only failover config key.</li><li>Implement ID-correlated JSON-RPC reading in internal/mcp/client.go skipping unsolicited notifications cleanly (verified with TestStdioClientSkipsUnsolicitedNotifications), keeping EXT-4 build-once declarations with re-list on next session/re-dial noted for future work.</li><li>Record OWN-7 (Vertex AI) and MM-1 (inline multimodal loop attachments) as explicitly deferred post-1.0 in docs/open-questions.md with clear reopening conditions (live GCP project for Vertex; user demand beyond gty analyze for inline attachments).</li></ul></section><section><h2 class="sm">The options</h2><div class="tw"><table><thead><tr><th>Option</th><th>Outcome</th><th>Chosen by</th><th>Reason</th></tr></thead><tbody><tr><td><b>Ship PRIV-1, WCAG-AA light/auto theme, persisted global ceilings (CFG-Q1 closed global), and ID-correlated MCP stdio reader (EXT-4 build-once); defer OWN-7 and MM-1</b></td><td><span class="chip c-ok">chosen</span></td><td>Argon, Fable, Grok</td><td>Fixes every genuine defect discovered in code (ceilings persistence, stdio notification desync, light-mode contrast/wiring, privacy doc) without mutating mid-session MCP state that misses HTTP/idle-stopped/&lt;=20-tool setups or threatening PERF-1 RSS.</td></tr><tr><td><b>Same as E plus live mid-session deferred tool_search index refresh on stdio notifications/tools/list_changed</b></td><td><span class="chip c-mute">dismissed</span></td><td>Astra</td><td>Astra&#x27;s high-confidence dissent for EXT-4&#x27;s retrieval clause; outvoted 3–1 because stdio servers are lazy/idle-stopped, HTTP servers are POST-only, and &lt;=20-tool sessions have no deferred index.</td></tr><tr><td><b>Same as F plus per-profile failover chains and spend ceilings overriding accounts.json</b></td><td><span class="chip c-mute">dismissed</span></td><td>none</td><td>Adds per-profile ceiling/failover semantics not required by PRD CFG-2/AUTH-14 on a multi-account failover path untested live, while per-profile budget.dollars already tightens runs.</td></tr><tr><td><b>Defer all five post-1.0 with notes only</b></td><td><span class="chip c-mute">dismissed</span></td><td>none</td><td>Leaves advertised theme=light inert, drops saved ceilings on disk, and leaves stdio MCP vulnerable to notification desync.</td></tr></tbody></table></div></section><section><h2 class="sm">How each model landed</h2><div class="hw-models"><div class="hw-m c-ok"><div class="hw-mh"><b>Argon</b><span class="chip c-ok">chose</span></div><p class="meta">gemini-4-neon-high</p><p>Moved B -&gt; E (high) on verified evidence: budget.dollars already tightens per-profile spend once persist.go saves global ceilings, and F&#x27;s list_changed refresh misses HTTP/idle-stopped/&lt;=20-tool MCP setups.</p></div><div class="hw-m c-ok"><div class="hw-mh"><b>Fable</b><span class="chip c-ok">chose</span></div><p class="meta">fable</p><p>Held E (high): cited internal/runtime/mcp.go lazy-dial and 10-minute idle-stop lifecycle proving F&#x27;s list_changed trigger almost never fires; fix ID-correlated stdio reader, light contrast, and privacy doc.</p></div><div class="hw-m c-ok"><div class="hw-mh"><b>Grok</b><span class="chip c-ok">chose</span></div><p class="meta">grok-4.7</p><p>Held E (high): fix light theme/contrast, ID-correlated stdio reader, global ceiling persistence, and docs/privacy.md; defer OWN-7 and MM-1 to protect 15 MiB PERF-1 RSS.</p></div><div class="hw-m c-ok"><div class="hw-mh"><b>Astra</b><span class="chip c-ok">chose</span></div><p class="meta">gpt-6-astra</p><p>Dissented for F (high): EXT-4 (docs/prd.md:438) specifies mid-session added tools become retrievable, so stdio notifications/tools/list_changed should refresh both deferred index and dispatch alongside ID correlation.</p></div></div></section><section><h2 class="sm">Dissent</h2><ul class="hw-dis"><li>{&#x27;name&#x27;: &#x27;Astra&#x27;, &#x27;option&#x27;: &#x27;F&#x27;, &#x27;reason&#x27;: &#x27;Argued docs/prd.md:438 requires newly added MCP tools to become retrievable mid-session rather than only keeping declarations fixed, favoring synchronized deferred-index + dispatch refresh on stdio list_changed (with HTTP and &lt;=20-tool limits documented).&#x27;}</li></ul></section><section><h2 class="sm">Evidence</h2><ul class="hw-ev"><li><code>internal/account/persist.go:15-25</code></li><li><code>cmd/gty/failover.go:115-147</code></li><li><code>internal/mcp/client.go:44-50,101-147,201-226</code></li><li><code>internal/runtime/mcp.go:18-23,50-87,215-223</code></li><li><code>internal/theme/material.go:63-76</code></li><li><code>internal/theme/theme.go:83-107</code></li><li><code>internal/theme/caps.go:73-85</code></li><li><code>docs/open-questions.md:23,40,231-243</code></li><li><code>docs/prd.md:242,309,436-438,496,529,546,609,643</code></li></ul></section><section><h2 class="sm">How this was decided</h2><ul class="tight"><li>Round one ran all four model families with swapped option order (Fable/Argon A-to-D, Astra/Grok D-to-A) and split A=1 (Fable), B=1 (Argon), N=2 (Astra, Grok) while exposing four real code bugs.</li><li>All four verified bugs were quoted into anonymized round two with refined options (E, F, B, D).</li><li>Argon, Fable, and Grok converged 3–1 at high confidence on Option E with Astra&#x27;s high-confidence dissent for F recorded; note that the coordinating model shares the Gemini family with Argon.</li></ul></section></div></main><footer><div class="wrap">docs/decisions/2026-11-27-v1-remaining-open-questions-panel/</div></footer></body></html>

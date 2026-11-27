@@ -40,7 +40,7 @@ func TestHiddenByteCount(t *testing.T) {
 	if HiddenByteCount("normal text\nwith spaces\t") != 0 {
 		t.Error("ordinary whitespace must not count as hidden")
 	}
-	if HiddenByteCount("a​b‮c") < 2 {
+	if HiddenByteCount("a\u200bb\u202ec") < 2 {
 		t.Error("zero-width and bidi bytes should be counted")
 	}
 }

@@ -42,6 +42,8 @@ type rpcRequest struct {
 }
 
 type rpcResponse struct {
+	ID     *int            `json:"id,omitempty"`
+	Method string          `json:"method,omitempty"`
 	Result json.RawMessage `json:"result"`
 	Error  *struct {
 		Code    int    `json:"code"`
@@ -114,7 +116,8 @@ func (c *stdioClient) rpc(ctx context.Context, method string, params any) (json.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.next++
-	req := rpcRequest{JSONRPC: "2.0", ID: c.next, Method: method, Params: params}
+	reqID := c.next
+	req := rpcRequest{JSONRPC: "2.0", ID: reqID, Method: method, Params: params}
 	line, _ := json.Marshal(req)
 	if _, err := c.in.Write(append(line, '\n')); err != nil {
 		return nil, err
@@ -123,26 +126,33 @@ func (c *stdioClient) rpc(ctx context.Context, method string, params any) (json.
 		raw []byte
 		err error
 	}
-	done := make(chan result, 1)
-	go func() {
-		b, err := c.out.ReadBytes('\n')
-		done <- result{b, err}
-	}()
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case r := <-done:
-		if r.err != nil {
-			return nil, r.err
+	for {
+		done := make(chan result, 1)
+		go func() {
+			b, err := c.out.ReadBytes('\n')
+			done <- result{b, err}
+		}()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case r := <-done:
+			if r.err != nil {
+				return nil, r.err
+			}
+			var resp rpcResponse
+			if err := json.Unmarshal(r.raw, &resp); err != nil {
+				return nil, err
+			}
+			// Skip unsolicited JSON-RPC notifications (e.g. notifications/tools/list_changed)
+			// or responses to a different request ID so they never corrupt or desync calls (EXT-4).
+			if resp.ID == nil || *resp.ID != reqID {
+				continue
+			}
+			if resp.Error != nil {
+				return nil, fmt.Errorf("mcp %s: %s", method, resp.Error.Message)
+			}
+			return resp.Result, nil
 		}
-		var resp rpcResponse
-		if err := json.Unmarshal(r.raw, &resp); err != nil {
-			return nil, err
-		}
-		if resp.Error != nil {
-			return nil, fmt.Errorf("mcp %s: %s", method, resp.Error.Message)
-		}
-		return resp.Result, nil
 	}
 }
 

@@ -508,7 +508,7 @@ func TestTUI_CtrlCStopsRunningTurn(t *testing.T) {
 	m := New(true, WithRunner(runner))
 	m = typeStr(m, "go")
 	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
-	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	_, cmd := updC(m, tea.KeyMsg{Type: tea.KeyCtrlC})
 	if ctxSeen == nil || ctxSeen.Err() == nil {
 		t.Fatal("ctrl+c did not stop the running turn")
 	}

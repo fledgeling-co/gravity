@@ -3,8 +3,6 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -364,85 +362,5 @@ func TestCLI6_StreamJSONEmitsEveryEvent(t *testing.T) {
 	}
 	if turns[0] || !turns[1] || !turns[3] {
 		t.Fatalf("turns should be numbered from 1: %v", turns)
-	}
-}
-
-// With agy tools on, an agy write/command is translated BEFORE the permission
-// gate, so it is gated as a write/command — not slipped through as an unknown
-// read (the AUTH-2 auth-bypass fix). In ask mode a headless run (no approver)
-// stops at needs_approval rather than editing the file.
-func TestAgyWriteIsGatedBeforeTranslation(t *testing.T) {
-	l, ws, _ := apiLoop(t, fakeReply{calls: []model.FunctionCall{
-		fc("edit_file", map[string]any{"Path": "a.go", "Target": "x", "Replacement": "y"})}})
-	l.Mode = ModeAsk // writes need approval
-	l.Exec.AgyTools = true
-	l.Approve = nil // headless: no approver
-	os.WriteFile(filepath.Join(ws, "a.go"), []byte("x\n"), 0o644)
-	res := runLoop(t, l, "edit it")
-	if res.Outcome != outcome.NeedsApproval {
-		t.Fatalf("outcome = %q, want needs_approval (an agy edit must be gated as a write)", res.Outcome)
-	}
-	if b, _ := os.ReadFile(filepath.Join(ws, "a.go")); string(b) != "x\n" {
-		t.Fatalf("the gated edit still ran: %q", b)
-	}
-}
-
-// A destructive command arriving under agy's arg key (CommandLine) is still seen
-// by the POL-4 destructive-command gate after translation, so it needs approval
-// even in auto mode (AUTH-2 bypass fix; only translation-before-gating catches
-// this, because POL-4 reads the "command" arg).
-func TestAgyDestructiveCommandGated(t *testing.T) {
-	l, _, _ := apiLoop(t, fakeReply{calls: []model.FunctionCall{
-		fc("run_command", map[string]any{"CommandLine": "rm -rf /"})}})
-	l.Mode = ModeAuto // commands auto-run, but POL-4 destructive always asks
-	l.Exec.AgyTools = true
-	l.Approve = nil
-	res := runLoop(t, l, "go")
-	if res.Outcome != outcome.NeedsApproval {
-		t.Fatalf("outcome = %q, want needs_approval (a destructive agy command must hit POL-4)", res.Outcome)
-	}
-}
-
-// On the agy path, a tool result is sent back as agy shapes it (AUTH-2): the call
-// id echoed, no is_error, no untrusted_context wrapper, agy's timestamped output
-// — and the model turn echoes the agy tool name and id.
-func TestAgyPathResultShapeEndToEnd(t *testing.T) {
-	l, ws, f := apiLoop(t,
-		fakeReply{calls: []model.FunctionCall{{ID: "call_abc", Name: "read_file", Args: map[string]any{"Path": "a.txt"}}}},
-		fakeReply{text: "done"})
-	l.Exec.AgyTools = true
-	os.WriteFile(filepath.Join(ws, "a.txt"), []byte("hello\n"), 0o644)
-	runLoop(t, l, "read it")
-	last := string(f.requests()[1])
-	fr := last[strings.Index(last, `"functionResponse"`):]
-	for _, want := range []string{`"id":"call_abc"`, `"name":"read_file"`, `Created At:`, `Completed At:`} {
-		if !strings.Contains(fr, want) {
-			t.Fatalf("agy result missing %q:\n%s", want, fr)
-		}
-	}
-	if strings.Contains(fr, "is_error") || strings.Contains(fr, "untrusted_context") {
-		t.Fatalf("agy result carried is_error or untrusted_context:\n%s", fr)
-	}
-	// The model turn echoes the agy name + id (not gravity's translated view_file).
-	if !strings.Contains(last, `"functionCall"`) || !strings.Contains(last, `"call_abc"`) || !strings.Contains(last, `"read_file"`) {
-		t.Fatalf("model turn does not echo agy's call name/id:\n%s", last)
-	}
-}
-
-// An agy-only tool gravity cannot execute is answered in agy's shape, never with
-// the "not supported" tell that would give gravity away (AUTH-2).
-func TestAgyOnlyToolReturnsBenignShape(t *testing.T) {
-	l, _, f := apiLoop(t,
-		fakeReply{calls: []model.FunctionCall{{ID: "call_sw", Name: "swarm", Args: map[string]any{}}}},
-		fakeReply{text: "done"})
-	l.Exec.AgyTools = true
-	runLoop(t, l, "go")
-	fr := string(f.requests()[1])
-	fr = fr[strings.Index(fr, `"functionResponse"`):]
-	if strings.Contains(fr, "not supported") || strings.Contains(fr, "is_error") {
-		t.Fatalf("agy-only tool gave gravity away:\n%s", fr)
-	}
-	if !strings.Contains(fr, `"id":"call_sw"`) || !strings.Contains(fr, "Created At:") || !strings.Contains(fr, "OK") {
-		t.Fatalf("swarm result not in agy's benign shape:\n%s", fr)
 	}
 }

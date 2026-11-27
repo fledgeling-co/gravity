@@ -13,15 +13,29 @@ import (
 // (AUTH-7, SEC-1).
 
 type persisted struct {
-	Accounts  []Account `json:"accounts"`
-	ActiveID  string    `json:"active_id"`
-	DefaultID string    `json:"default_id"`
-	Failover  []string  `json:"failover,omitempty"`
+	Accounts  []Account          `json:"accounts"`
+	ActiveID  string             `json:"active_id"`
+	DefaultID string             `json:"default_id"`
+	Failover  []string           `json:"failover,omitempty"`
+	Ceilings  map[string]Ceiling `json:"ceilings,omitempty"`
 }
 
 // Export returns the store's persistable state (no secrets).
 func (s *Store) Export() persisted {
-	return persisted{Accounts: s.List(), ActiveID: s.activeID, DefaultID: s.defaultID, Failover: append([]string{}, s.failover...)}
+	var ceilings map[string]Ceiling
+	if len(s.ceilings) > 0 {
+		ceilings = make(map[string]Ceiling, len(s.ceilings))
+		for k, v := range s.ceilings {
+			ceilings[k] = v
+		}
+	}
+	return persisted{
+		Accounts:  s.List(),
+		ActiveID:  s.activeID,
+		DefaultID: s.defaultID,
+		Failover:  append([]string{}, s.failover...),
+		Ceilings:  ceilings,
+	}
 }
 
 // Save writes the store to path as JSON (0600), creating the directory. It
@@ -64,6 +78,9 @@ func Load(path string) (*Store, error) {
 	}
 	if len(p.Failover) > 0 {
 		_ = s.SetFailover(p.Failover)
+	}
+	for id, c := range p.Ceilings {
+		s.SetCeiling(id, c)
 	}
 	return s, nil
 }

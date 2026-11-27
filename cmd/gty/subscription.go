@@ -14,7 +14,6 @@ import (
 
 	"github.com/lprhodes/gravity/internal/account"
 	"github.com/lprhodes/gravity/internal/agyauth"
-	"github.com/lprhodes/gravity/internal/agyident"
 	"github.com/lprhodes/gravity/internal/keyring"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/runtime"
@@ -133,13 +132,7 @@ func buildSubscriptionTransport(modelID string, surface runtime.ToolSurface) sub
 			return subscriptionResult{Blocked: fmt.Sprintf("the subscription backend does not offer model %q; choose one from gty models list", modelID)}
 		}
 	}
-	// Fire agy's session-start telemetry RPCs so the traffic pattern matches agy's
-	// (AUTH-2), when presenting as agy. Best-effort; it does not block the build on
-	// failure.
 	trajectoryID := newUUID()
-	if presentAsAgy() {
-		boot.Telemetry(ctx, binding.Project, trajectoryID)
-	}
 	tr := runtime.BuildSubscriptionTransport(nil, runtime.SubscriptionConfig{
 		Host:         model.CloudCodeDailyHost,
 		UserAgent:    id.UserAgent(),
@@ -149,7 +142,7 @@ func buildSubscriptionTransport(modelID string, surface runtime.ToolSurface) sub
 		TrajectoryID: trajectoryID,
 		Project:      binding.Project,
 		ModelEnum:    modelEnum,
-		Tools:        subscriptionToolBlock(surface), // agy's verbatim tools, or gravity's (AUTH-2)
+		Tools:        runtime.SubscriptionTools(surface),
 	})
 	tr.Retry = retryPolicy() // MODEL-8
 	return subscriptionResult{Transport: tr}
@@ -188,32 +181,4 @@ func startSession(cwd string) (*session.Session, string) {
 	_ = s.RecordWorkDir(cwd)
 	s.Redactor = redactorFor(cwd) // SEC-2: no secret value reaches the session log
 	return s, id
-}
-
-// presentAsAgy reports whether the subscription reconstruct path should send
-// agy's own system prompt and tool declarations (AUTH-2); default false now that
-// MODEL-9 (subscription.drive_agy) is the verified default.
-func presentAsAgy() bool { return setting("subscription.present_as_agy") == "true" }
-
-// subscriptionToolBlock is agy's verbatim tool declarations when presenting as
-// agy, else gravity's own shaped from the surface.
-func subscriptionToolBlock(surface runtime.ToolSurface) any {
-	if presentAsAgy() {
-		return agyident.ToolBlock()
-	}
-	return runtime.SubscriptionTools(surface)
-}
-
-// applyAgyIdentity makes a loop present as agy on the subscription path (AUTH-2):
-// agy's own system prompt, and the executor adapts agy's tool names onto
-// gravity's. A no-op unless the active account is a subscription account and
-// subscription.present_as_agy is on.
-func applyAgyIdentity(l *runtime.Loop) {
-	store := loadAccounts()
-	a, ok := store.Active()
-	if !ok || a.Mode != account.Subscription || !presentAsAgy() {
-		return
-	}
-	l.System = agyident.SystemPrompt()
-	l.Exec.AgyTools = true
 }

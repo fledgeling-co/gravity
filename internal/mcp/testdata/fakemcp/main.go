@@ -34,10 +34,24 @@ func main() {
 		case "initialize":
 			result = map[string]interface{}{"protocolVersion": "2025-06-18", "serverInfo": map[string]string{"name": "fakemcp"}}
 		case "tools/list":
+			if os.Getenv("FAKEMCP_NOTIFY") == "1" {
+				w.WriteString("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n")
+				w.Flush()
+			}
 			result = map[string]interface{}{"tools": []map[string]interface{}{
-				{"name": "echo", "description": "echo back the text", "inputSchema": map[string]interface{}{"type": "object", "properties": map[string]interface{}{"text": map[string]string{"type": "string"}}}},
+				{"name": "echo", "description": "echo back the text", "inputSchema": map[string]interface{}{
+					"type": "object",
+					"properties": map[string]interface{}{
+						"text": map[string]string{"type": "string", "description": "text to echo back"},
+					},
+					"required": []string{"text"},
+				}},
 			}}
 		case "tools/call":
+			if os.Getenv("FAKEMCP_NOTIFY") == "1" {
+				w.WriteString("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"data\":\"hi\"}}\n")
+				w.Flush()
+			}
 			txt, _ := req.Params.Arguments["text"].(string)
 			result = map[string]interface{}{"content": []map[string]string{{"type": "text", "text": "echo: " + txt}}, "isError": false}
 		}

@@ -1,0 +1,105 @@
+{
+  "lang": "en-AU",
+  "title": "How should Gravity handle internal/agyident's embedded Antigravity prompt and personal paths?",
+  "kicker": "gravity · decision · 27 November 2026",
+  "status": "decided_split",
+  "decision": {
+    "option": "B",
+    "summary": "Remove internal/agyident (system_prompt.txt, tools.json, agyident.go) and the opt-in subscription.present_as_agy wire-reconstruction prompt/tools mimicry layer completely; standardize subscription runs on live-verified MODEL-9 drive-agy (default) with Gravity's own prompt/tools when drive_agy=false, while keeping internal/agyauth OAuth/quota/identity headers.",
+    "confidence": "high",
+    "tally": "3 of 4 valid lanes chose B (Argon, Astra, Fable — all high confidence); 1 dissented for A (Grok — medium confidence); note: the coordinating model shares the Gemini family with Argon"
+  },
+  "why": "Three of four families agreed at high confidence that embedding Google's ~75 KB proprietary Antigravity system prompt and tool schemas alongside 76 personal /Users/lukerhodes paths and private memories (internal/agyident/agyident.go:1-22; system_prompt.txt:958-1062) directly violates README.md:45, PROMPT-5 (docs/prd.md:129), and Apache-2.0 copyright hygiene (docs/prd.md:640). Meanwhile MODEL-9 drive-agy (subscription.drive_agy=true, internal/config/config.go:92) is already the live-verified default across headless, TUI, ACP, review, and eval (docs/wiring-status.md:16), whereas subscription.present_as_agy has never completed live generation (docs/wiring-status.md:41-43,90-94), weakens untrusted_context prompt-injection framing, and stubs 10 of 18 declared tools with benign no-ops (internal/runtime/agyident_parity_test.go:104-113). Removing internal/agyident and subscription.present_as_agy eliminates both the proprietary assets and dead impersonation maintenance burden while keeping internal/agyauth OAuth/quota/header auth and Gravity's clean prompt/tool path when drive_agy=false (cmd/gty/subscription.go:200-205).",
+  "next": [
+    {
+      "action": "Delete internal/agyident/ (system_prompt.txt, tools.json, agyident.go, agyident_test.go), internal/runtime/agyident_parity_test.go, the AgyTools/agyResult mimicry paths, and the subscription.present_as_agy config key (so CFG-4 flags any existing user setting cleanly), while preserving MODEL-9 drive-agy, internal/agyauth OAuth/quota/headers, and tests proving Gravity's own prompt/tools are used on drive_agy=false.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Before any future public git push, confirm whether to rewrite/purge prior local git commits that still carry internal/agyident/system_prompt.txt in git history (destructive history operation).",
+      "needs_confirmation": true
+    }
+  ],
+  "options": [
+    {
+      "id": "B",
+      "label": "Remove internal/agyident and subscription.present_as_agy prompt/tools mimicry entirely",
+      "outcome": "chosen",
+      "votes": ["Argon", "Astra", "Fable"],
+      "reason": "Removes Google's proprietary prompt and all 76 personal paths cleanly, drops an unverified impersonation layer that weakens prompt-injection framing and stubs 10/18 tools, and preserves live-verified MODEL-9 + agyauth."
+    },
+    {
+      "id": "A",
+      "label": "Remove embedded files from git/binary; load wire-reconstruction identity only from user-local files",
+      "outcome": "dismissed",
+      "votes": ["Grok"],
+      "reason": "Clears git and the binary, but preserves an untestable, brittle MITM-capture adapter whose capture drifts across agy versions and weakens security framing without a proven workflow needing it."
+    },
+    {
+      "id": "C",
+      "label": "Keep embedded files in git/binary and scrub only the 76 personal paths",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Still redistributes verbatim third-party proprietary Google text under an Apache-2.0 repo, violating README.md:45 and ENG-4."
+    },
+    {
+      "id": "D",
+      "label": "Leave internal/agyident verbatim as-is",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Leaves both Google's proprietary prompt and 76 personal /Users/lukerhodes paths and private memories tracked in git and compiled into every binary."
+    }
+  ],
+  "models": [
+    {
+      "name": "Argon",
+      "model": "gemini-4-neon-high",
+      "verdict": "chose",
+      "option": "B",
+      "position": "Delete internal/agyident and present_as_agy completely: violates Apache-2.0, README.md:45, and PROMPT-5, weakens untrusted_context framing, stubs 10/18 tools, and is superseded by live-verified MODEL-9."
+    },
+    {
+      "name": "Astra",
+      "model": "gpt-6-astra",
+      "verdict": "chose",
+      "option": "B",
+      "position": "Drop the unproven captured-identity reconstruction and its maintenance burden while preserving MODEL-9 default and agyauth headers; flag git-history cleanup separately."
+    },
+    {
+      "name": "Fable",
+      "model": "fable",
+      "verdict": "chose",
+      "option": "B",
+      "position": "Removes proprietary text and 76 personal paths while dropping body mimicry that has never completed a live generation and cannot be tested in CI; note git-history purge needs confirmation before public push."
+    },
+    {
+      "name": "Grok",
+      "model": "grok-4.7",
+      "verdict": "chose",
+      "option": "A",
+      "position": "Dissented (medium): remove embedded files from git/binary, but preserve the opt-in subscription.present_as_agy mode loaded from a user-supplied local capture failing closed when absent."
+    }
+  ],
+  "dissent": [
+    {
+      "name": "Grok",
+      "option": "A",
+      "reason": "Preferred keeping opt-in subscription.present_as_agy working via a user-supplied local capture directory (failing closed when absent) because the 2026-11-27 flip only turned it off by default rather than deleting it; conceded that a recorded decision deleting present_as_agy would move it to B."
+    }
+  ],
+  "evidence": [
+    "internal/agyident/agyident.go:1-22",
+    "internal/agyident/system_prompt.txt:1-5,958-1062",
+    "cmd/gty/subscription.go:44-60,113-153,193-219",
+    "internal/runtime/agyident_parity_test.go:53-114",
+    "internal/config/config.go:91-92",
+    "README.md:45-47",
+    "docs/prd.md:129,230,306,639-640",
+    "docs/wiring-status.md:16,41-43,90-94,118-123"
+  ],
+  "made": [
+    "Four model families were briefed with swapped option order (Fable/Argon A-to-D, Astra/Grok D-to-A); all four answered cleanly in round one.",
+    "Argon, Astra, and Fable converged 3–1 at high confidence on Option B with no new unread evidence raised by Grok's medium-confidence dissent for A, settling the decision in round one with Grok's dissent recorded; note that the coordinating model shares the Gemini family with Argon."
+  ],
+  "source": "docs/decisions/2026-11-27-agyident-embedded-prompt-and-pii-panel/"
+}

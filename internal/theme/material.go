@@ -66,12 +66,15 @@ func Resolve(r Role, m ModeKind) Color {
 	}
 	switch {
 	case r == RolePrimary:
-		return Accent // Gemini blue (TUI-2)
+		if m == ModeDarkK {
+			return Accent // Gemini blue, dark (TUI-2)
+		}
+		return LightAccent // Google blue tone 40, light (WCAG AA on tone-98 surface)
 	default: // RoleError
 		if m == ModeDarkK {
 			return Danger
 		}
-		return Color{0xB3, 0x26, 0x1A} // error tone 40, light
+		return LightDanger // error tone 40, light
 	}
 }
 

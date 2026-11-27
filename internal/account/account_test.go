@@ -94,6 +94,8 @@ func TestPersistRoundTrip(t *testing.T) {
 	_ = s.Add(Account{ID: "a2", Mode: Subscription, Email: "me@diolog"})
 	_ = s.Switch("a2")
 	_ = s.SetFailover([]string{"a2", "a1"})
+	s.SetCeiling("a1", Ceiling{MaxDollars: 12.5})
+	s.SetCeiling("a2", Ceiling{StopBeforeFraction: 0.1})
 	if err := s.Save(path); err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +118,12 @@ func TestPersistRoundTrip(t *testing.T) {
 	nx, ok := s2.AdvanceFailover()
 	if !ok || nx.ID != "a1" {
 		t.Errorf("failover chain not restored: %+v ok=%v", nx, ok)
+	}
+	if c, ok := s2.Ceiling("a1"); !ok || c.MaxDollars != 12.5 {
+		t.Errorf("dollar ceiling not restored: %+v ok=%v", c, ok)
+	}
+	if c, ok := s2.Ceiling("a2"); !ok || c.StopBeforeFraction != 0.1 {
+		t.Errorf("fraction ceiling not restored: %+v ok=%v", c, ok)
 	}
 }
 

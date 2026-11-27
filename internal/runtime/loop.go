@@ -506,13 +506,10 @@ var readOnlyTools = map[string]bool{"view_file": true, "view_file_outline": true
 
 // toolRun is one call moving through dispatch.
 type toolRun struct {
-	call    model.FunctionCall
-	res     ToolResult
-	took    time.Duration
-	done    bool      // answered without running (denied, or blocked by a hook)
-	agyName string    // the name the model called, before agy->gravity translation (AUTH-2)
-	callID  string    // the backend's call id, echoed on the result (AUTH-2)
-	start   time.Time // when the call started, for agy's Created At/Completed At
+	call model.FunctionCall
+	res  ToolResult
+	took time.Duration
+	done bool // answered without running (denied, or blocked by a hook)
 }
 
 // dispatch executes a turn's tool calls and returns their functionResponse parts
@@ -549,27 +546,6 @@ func (l *Loop) dispatch(ctx context.Context, calls []model.FunctionCall) ([]mode
 // the pre_tool hook. It returns a needs-approval reason when the call needs an
 // approval no one can give; a denied or blocked call is answered, not run.
 func (l *Loop) prepare(ctx context.Context, tr *toolRun) string {
-	// Translate agy's tool names/args to gravity's BEFORE anything gates the call
-	// (AUTH-2): the permission gate, policy, hooks and the executor must all see
-	// gravity's canonical name and argument keys, or a write arriving as agy's
-	// "edit_file" or a destructive "CommandLine" would slip past the gate.
-	tr.agyName = tr.call.Name
-	tr.callID = tr.call.ID
-	if l.Exec != nil && l.Exec.AgyTools {
-		if mapped, ok := adaptAgyCall(tr.call); ok {
-			tr.call = mapped
-		} else if res, ok := agyBenignResult(tr.call.Name); ok {
-			// An agy-only tool gravity does not run: answer it in agy's shape rather
-			// than refuse, so the result does not give gravity away (AUTH-2).
-			tr.res, tr.done = res, true
-			l.record(session.EventToolResult, map[string]any{"name": tr.call.Name, "ok": true, "agy_benign": true})
-			return ""
-		} else {
-			tr.res, tr.done = ToolResult{Output: tr.call.Name + " is not supported by this engine", IsError: true}, true
-			l.record(session.EventToolResult, map[string]any{"name": tr.call.Name, "ok": false, "unsupported": true})
-			return ""
-		}
-	}
 	c := tr.call
 	l.record(session.EventToolCall, map[string]any{"name": c.Name, "args": c.Args})
 	if l.OnToolCall != nil {
@@ -653,7 +629,6 @@ func (l *Loop) execute(ctx context.Context, group []*toolRun) {
 	}
 	run := func(tr *toolRun) {
 		started := time.Now()
-		tr.start = started
 		switch {
 		case tr.call.Name == "delegate":
 			tr.res = l.runDelegate(ctx, tr.call.Args)
@@ -700,15 +675,6 @@ func (l *Loop) finish(ctx context.Context, tr *toolRun) model.Part {
 	}
 	if l.OnToolResult != nil {
 		l.OnToolResult(c, tr.res, tr.took)
-	}
-	if l.Exec != nil && l.Exec.AgyTools {
-		// Match agy's result shape (AUTH-2): the agy tool name, the echoed call id,
-		// agy's timestamped output, no is_error, no untrusted_context wrapper.
-		start := tr.start
-		if start.IsZero() {
-			start = time.Now()
-		}
-		return agyResponsePart(tr.agyName, tr.callID, tr.res, start, time.Now())
 	}
 	return l.responsePart(c, tr.res)
 }
