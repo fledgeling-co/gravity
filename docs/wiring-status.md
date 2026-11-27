@@ -38,13 +38,16 @@ Last reviewed: 2026-11-27.
   only on re-import; wired into both runHeadless and the TUI. The subscription
   transport is composed from the agy token + identity + loadCodeAssist bootstrap +
   the fetchAvailableModels model_enum. Decision: docs/decisions/2026-11-24-agy-subscription-wiring.html.
-  Live generation stays BLOCKED on a non-banned account (M1 exit).
+  Live subscription generation is now live-verified via the default `MODEL-9`
+  drive-agy path (above); the opt-in wire-reconstruction fallback
+  (`subscription.drive_agy=false`) remains blocked only on a non-banned account.
 - Web search (TOOL-3): the api-key request declares the Gemini built-in
   `google_search` and `url_context` tool blocks alongside the function
   declarations, gated by the `tools.web_search` setting (default on). A model
   that rejects the combination needs tool_config.includeServerSideToolInvocations,
-  which the request now sets; verified live 2026-11-24 — the api-key endpoint
-  stopped rejecting the combination and returned only a transient load error
+  which the request now sets; verified live 2026-11-27 on direct api-key
+  `gemini-4-hydrogen` alongside real function tool calls (`view_file`, `edit`,
+  `run_command` inside Seatbelt) with implicit prompt caching
   (`TestBuildAPIKeyTransport` / `TestBuildAPIKeyTransportNoWebSearch`).
 - Plugins and skills (§15.2, EXT-7): one composition root
   (`runtime.AssembleEnvironment`) merges each installed plugin's `.mcp.json`
@@ -61,12 +64,12 @@ Last reviewed: 2026-11-27.
 
 None of the buildable 1.0 wiring gaps remain open (`EXT-2`, `POL-3`/`POL-5`, `GAPI-1..5` CLI + opt-in in-loop tools, `EXT-6` stdio `gty acp`, `CFG-6` real `~/.gemini` migration scan, `MODEL-9` full-surface wiring are all wired and tested).
 
-## Owner-gated (built, needs a credential/endpoint to exercise — not a wiring gap)
+## Owner-gated (built and smoke-verified; full sweeps/credentials wait on owner confirmation)
 
 - Fresh OAuth browser sign-in (`gty auth login` without `--import-agy`).
-- Live eval runs (`gty eval run` / Terminal-Bench 2.1 via Harbor — `harbor` also not installed locally), live Deep Research (`gty research`), and live media/files/image/analyze calls — need an api-key account with billing enabled (AUTH-16).
+- Full metered M0 & §18.4 release-gate benchmark sweeps (`diolog-swe-bench` ≥ 80 shared tasks × pass^3 on a clean pinned suite ref, plus Terminal-Bench 2.1 via Docker + `harbor 0.27.0` using `eval/harbor/gravity-acp.json`). Both live paths (`MODEL-9` subscription AND direct API key with billing enabled — coding + Seatbelt `go test ./...`, `gty analyze`, `gty image`, `gty tts` + `gty transcribe` round-trip, `gty files list`, `gty research` Interactions API job creation + plural `errors` decoding, paired `gty eval run` + `report --compare`, and live `diolog-swe-bench` `gravityAdapter.run(...)`) are verified as of 2026-11-27; full multi-hour paid sweeps wait on owner spend confirmation.
 - Live multi-account failover end-to-end — the mechanism is wired and tested with fakes; needs a second account to exercise against a real refusal.
-- Fresh signed/notarized `.dmg` build (`scripts/make-macos-dmg.sh`) when ready to cut a release, and `"Gravity"` trademark check before public release.
+- Public GitHub/Homebrew release publication (`git push` / tag push / GoReleaser); local signed/notarized `dist/gravity-0.1.0-rc1-darwin-arm64.dmg` is already Gatekeeper-verified locally.
 
 ## Presenting as agy (§8.4) — live-verified protocol, ToS-banned account
 
@@ -100,10 +103,11 @@ Antigravity CLI. An honest User-Agent gets `UNSUPPORTED_CLIENT` [P1].
   an injected `X-Goog-Api-Client` made it fail. No Gravity, telemetry or
   `x-goog-api-client` header reaches Google on this path.
 - **Backend selection is now wired (decision 2026-11-24).** `gty` and `gty -p`
-  select the backend by the active account's mode (resolveBackend); a subscription
-  account builds the present-as-agy transport, api-key is the default/fallback.
-  So the subscription transport IS constructed when a subscription account is
-  active; live generation on it stays BLOCKED on a non-banned account.
+  select the backend by the active account's mode (resolveBackend); by default a
+  subscription account runs the live-verified `MODEL-9` drive-agy path (`agy`
+  1.5.18 over ACP), while `subscription.drive_agy=false` opts into the
+  wire-reconstruction transport (still blocked only on a non-banned token) and
+  `--backend=api-key` runs the live-verified direct Gemini API transport.
 - **The four live-only unknowns are now settled** (verified 2026-11-24): the
   keyring token format (decoded by `token.go`), the envelope's `project` (set from
   the `loadCodeAssist` binding), the bootstrap itself (`bootstrap.go`), and that
@@ -144,7 +148,6 @@ non-test callers; each is now wired into the running loop and tested:
 - **VER-2/3** — `--review` is wired across both direct loop and `MODEL-9` drive-agy; multi-attempt `--attempts` grading (`VER-3`) needs metered multi-model runs.
 - **PERF-1..7 (all 7 measured & passing, 2026-11-27)** — Panel decision `docs/decisions/2026-11-27-perf1-rss-vs-glamour.html` replaced Glamour with a lazy `goldmark` + `lipgloss` renderer (`internal/tui/markdown.go`), cutting binary size to **10 MiB** and `gty --version` to **7.21 ms / 13.94 MiB peak RSS**. `scripts/perf-check.sh` gates live `PERF-1` (`gty --version` 7.21 ms / 13.94 MiB vs ≤ 15 ms / ≤ 15 MiB), `PERF-2` (launch to first frame 27.0 ms vs ≤ 100 ms), `PERF-3` (idle TUI 17.3 MiB / 1 proc vs ≤ 40 MiB / 1 proc), and `PERF-7` (10 MiB vs ≤ 60 MiB); Go budget tests verify `PERF-4` (100-turn active session 11.53 MiB heap vs ≤ 150 MiB), `PERF-5` (3 concurrent subagents 0.00 MiB delta / 0 extra OS procs vs ≤ 10 MiB / 0 procs), and `PERF-6` (streaming keystroke-to-screen 0.67 ms p95 vs ≤ 50 ms p95).
 - **EXT-4** — the stable-declared-list invariant holds (build-once + resend); mid-session MCP `list-changed` push notifications are not subscribed to because Gravity never re-lists mid-session.
-- **Panel-settled & remaining owner-gated items (2026-11-27):**
-  - **Public name/trademark (`docs/decisions/2026-11-27-public-name-and-trademark.html`, 3–0 Option C):** keep `"Gravity"` (`gty`) locally; hard-gate any public push or Homebrew release on a dated Nice Class 9/42 + unregistered-use clearance search and fallback name, defaulting to a rename at M6 unless cleared.
-  - **Local pre-release DMG + `EVAL-3` adapter (`docs/decisions/2026-11-27-release-dmg-and-m0-path.html`, 2–0 Option N):** local signed, notarized, stapled `dist/gravity-0.1.0-rc1-darwin-arm64.dmg` + SPDX SBOM + checksums verified by `scripts/release-check.sh`, and `gravity` adapter compiled and tested offline in independent clone `/Users/lukerhodes/Dev/diolog-swe-bench-gravity-adapter` (branch `feat/gravity-adapter` from `e1f4f4ad`), leaving the dirty benchmark checkout untouched.
-  - **Owner-gated external items:** billing-enabled Gemini API key (unblocks live metered `gty research`/media/image/analyze/files runs and paired M0/§18.4 held-out baselines + Terminal-Bench via `harbor`), merging `feat/gravity-adapter` into `diolog-swe-bench` once its branch is clean, and pre-publication trademark clearance before pushing publicly.
+- **Panel-settled & owner decisions (2026-11-27):**
+  - **Public name/trademark:** Owner confirmed (2026-11-27) that trademark is not a concern for now; `"Gravity"` (`gty`) stays as-is (the pre-publication clearance note in `docs/decisions/2026-11-27-public-name-and-trademark.html` stays on file for if/when publishing publicly).
+  - **Local pre-release DMG + `EVAL-3` adapter (`docs/decisions/2026-11-27-release-dmg-and-m0-path.html`, 2–0 Option N; finalized in `docs/decisions/2026-11-27-m0-sweep-and-release-cut.html`, 4–0 Option A — local RC finalized; M0/1.0 acceptance pending):** local signed, notarized, stapled `dist/gravity-0.1.0-rc1-darwin-arm64.dmg` + SPDX SBOM + checksums verified by `scripts/release-check.sh` against the final binary (including JSON USD cost & observed-model emission, deadlock fix, plural Deep Research error decoding, transient 503 retry, media flag forwarding, eval/ACP flag propagation, and sandbox `GOCACHE`), and `gravity` adapter merged into `/Volumes/LLMs/Dev/diolog-swe-bench` (`types.ts`, `adapters/index.ts`, `adapters/gravity.ts`, `adapters/gravity.test.ts`, `metrics/leaderboard.ts`) with `tsgo --noEmit` and `6/6` tests passing. Full metered M0 / §18.4 held-out and Harbor sweeps remain pending explicit owner spend confirmation.

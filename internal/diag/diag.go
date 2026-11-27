@@ -80,6 +80,19 @@ func New(w io.Writer, level Level, red *redact.Redactor) *Logger {
 	return &Logger{w: w, level: level, red: red, now: time.Now}
 }
 
+// SetRedactor installs a constructed redactor directly and clears any pending
+// lazy redactor builder, avoiding re-entrant initialization if logging occurs
+// immediately after construction.
+func (l *Logger) SetRedactor(r *redact.Redactor) {
+	if r == nil {
+		return
+	}
+	l.mu.Lock()
+	l.red = r
+	l.redFn = nil
+	l.mu.Unlock()
+}
+
 // SetRedactorFunc installs a lazy redactor builder invoked on the first emitted
 // log line, so CLI commands and TUI first-frame render pay zero secret-scan
 // startup cost while every emitted log line still gets the full workspace

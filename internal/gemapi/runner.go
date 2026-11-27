@@ -97,8 +97,15 @@ type interactionResponse struct {
 		} `json:"content"`
 	} `json:"steps"`
 	Error struct {
+		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
+	// Interactions API revision 2026-05-20 reports failures in a plural
+	// `errors` array: [{"code":"RESOURCE_EXHAUSTED","message":"..."}].
+	Errors []struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"errors"`
 }
 
 // Run creates the research interaction and polls it to a terminal status,
@@ -233,12 +240,41 @@ func (r *ResearchRunner) do(ctx context.Context, req *http.Request) (interaction
 // leak into the report. Every field is backend text printed to the terminal, so
 // control and escape characters are stripped here (SEC-3), protecting every
 // consumer; newlines in the body are kept.
+func interactionErrorMessage(ir interactionResponse) string {
+	var parts []string
+	for _, e := range ir.Errors {
+		msg := strings.TrimSpace(e.Message)
+		code := strings.TrimSpace(e.Code)
+		switch {
+		case code != "" && msg != "":
+			parts = append(parts, code+": "+msg)
+		case msg != "":
+			parts = append(parts, msg)
+		case code != "":
+			parts = append(parts, code)
+		}
+	}
+	if len(parts) == 0 {
+		msg := strings.TrimSpace(ir.Error.Message)
+		code := strings.TrimSpace(ir.Error.Code)
+		switch {
+		case code != "" && msg != "":
+			parts = append(parts, code+": "+msg)
+		case msg != "":
+			parts = append(parts, msg)
+		case code != "":
+			parts = append(parts, code)
+		}
+	}
+	return scrub(strings.Join(parts, "; "), false)
+}
+
 func report(ir interactionResponse) ResearchReport {
 	id := ir.ID
 	if id == "" {
 		id = ir.Name
 	}
-	rep := ResearchReport{ID: SafeID(id), Status: InteractionStatus(ir.Status), Error: scrub(ir.Error.Message, false)}
+	rep := ResearchReport{ID: SafeID(id), Status: InteractionStatus(ir.Status), Error: interactionErrorMessage(ir)}
 	for _, s := range ir.Steps {
 		if s.Type != "model_output" {
 			continue

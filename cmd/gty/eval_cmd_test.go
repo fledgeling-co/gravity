@@ -63,4 +63,58 @@ func TestEvalRunAndReportWithPairedComparisonAndLeakScan(t *testing.T) {
 	if !strings.Contains(got, "publishable: true") || !strings.Contains(got, "paired (armA -> armB): n=2 · mean=1.000") || !strings.Contains(got, "leak flags: 1") {
 		t.Fatalf("unexpected eval report:\n%s", got)
 	}
+
+	// `gty eval report --suite=<id>` must also work when the suite is passed as a flag.
+	var flagRep bytes.Buffer
+	if code := cmdEval(cli.Invocation{
+		Group:   "eval",
+		Command: "report",
+		Flags:   map[string]string{"suite": "diolog-swe-bench", "compare": "armA,armB"},
+	}, &flagRep); code != outcome.ExitDone {
+		t.Fatalf("cmdEval report --suite code = %d", code)
+	}
+	if !strings.Contains(flagRep.String(), "paired (armA -> armB): n=2 · mean=1.000") {
+		t.Fatalf("expected --suite flag to filter report:\n%s", flagRep.String())
+	}
+}
+
+func TestEvalInheritsGlobalFlags(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	origBackend, origFlags := selectedBackend, flagLayer
+	defer func() { selectedBackend, flagLayer = origBackend, origFlags }()
+	selectedBackend = "api-key"
+	flagLayer = map[string]string{
+		"permission.mode": "auto",
+		"model.default":   "gemini-4-hydrogen",
+	}
+
+	tasksPath := filepath.Join(t.TempDir(), "tasks.json")
+	if err := os.WriteFile(tasksPath, []byte(`[{"id":"t1","prompt":"hi"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var gotMode runtime.PermissionMode
+	var gotBackend string
+	fakeRunner := func(_ context.Context, _ evalTask, mode runtime.PermissionMode, backend string) (string, bool, eval.TokenCounts, float64, string) {
+		gotMode, gotBackend = mode, backend
+		return "done", true, eval.TokenCounts{}, 0, "ok"
+	}
+	store := eval.NewFileStore(eval.DefaultStorePath())
+	var out, errOut bytes.Buffer
+	code := runEvalCmd(cli.Invocation{
+		Group:       "eval",
+		Command:     "run",
+		Positionals: []string{"diolog-swe-bench"},
+		Flags:       map[string]string{"tasks": tasksPath},
+	}, store, fakeRunner, &out, &errOut)
+	if code != outcome.ExitDone {
+		t.Fatalf("code=%d err=%q", code, errOut.String())
+	}
+	if gotMode != runtime.ModeAuto || gotBackend != "api-key" {
+		t.Fatalf("mode=%q backend=%q, want auto / api-key", gotMode, gotBackend)
+	}
+	runs := store.BySuite("diolog-swe-bench")
+	if len(runs) != 1 || runs[0].Model != "gemini-4-hydrogen" || runs[0].Backend != "api-key" {
+		t.Fatalf("unexpected persisted run: %+v", runs)
+	}
 }

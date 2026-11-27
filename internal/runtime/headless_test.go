@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/model/modeltest"
 	"github.com/lprhodes/gravity/internal/outcome"
 )
@@ -39,6 +40,32 @@ func TestHeadlessJSON(t *testing.T) {
 	}
 	if r.Outcome != "done_unverified" || r.ExitCode != outcome.ExitDoneUnverified || code != r.ExitCode {
 		t.Errorf("result = %+v (code %d)", r, code)
+	}
+	if r.Model == "" {
+		t.Errorf("expected model in headless json result: %+v", r)
+	}
+}
+
+func TestHeadlessJSONIncludesModelAndCost(t *testing.T) {
+	turn := modeltest.Text("ok")
+	turn.Usage = &model.Usage{InputTokens: 1_000_000, OutputTokens: 100_000}
+	l, _ := newLoop(t, []modeltest.Turn{turn})
+	l.Model = "gemini-4-hydrogen"
+	var buf bytes.Buffer
+	code := RunHeadless(context.Background(), l, "cost check", FormatJSON, &buf)
+	if code != outcome.ExitDone {
+		t.Fatalf("code=%d", code)
+	}
+	var r headlessResult
+	if err := json.Unmarshal(buf.Bytes(), &r); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if r.Model != "gemini-4-hydrogen" {
+		t.Fatalf("model=%q, want gemini-4-hydrogen", r.Model)
+	}
+	// gemini-4-hydrogen: $1.50/M input + $7.50/M output = $2.25
+	if r.CostUSD == nil || *r.CostUSD < 2.24 || *r.CostUSD > 2.26 {
+		t.Fatalf("cost_usd=%v, want ~2.25", r.CostUSD)
 	}
 }
 

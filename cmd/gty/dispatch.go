@@ -105,7 +105,7 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 	case "agent":
 		return finish(cmdAgent(inv.Command, inv.Positionals, inv.Flags, targetW))
 	case "tts", "music", "video", "transcribe":
-		return finish(cmdMedia(inv.Group, leafArgs(inv), targetW))
+		return finish(cmdMedia(inv.Group, mediaArgs(inv), targetW))
 	case "mcp":
 		return finish(cmdMCPManage(inv, targetW))
 	case "migrate":
@@ -143,6 +143,40 @@ func leafArgs(inv cli.Invocation) []string {
 	out := make([]string, 0, 1+len(inv.Positionals))
 	out = append(out, inv.Command)
 	out = append(out, inv.Positionals...)
+	return out
+}
+
+// mediaArgs builds the subprocess argv forwarded to `gemini-api <tool>`,
+// preserving positionals plus non-global flags (--input=..., --out=..., bools)
+// so media flags are not stripped by Gravity's subcommand parser (GAPI-5).
+func mediaArgs(inv cli.Invocation) []string {
+	out := append([]string(nil), leafArgs(inv)...)
+	fkeys := make([]string, 0, len(inv.Flags))
+	for k := range inv.Flags {
+		if cli.IsGlobalFlag(k) {
+			continue
+		}
+		fkeys = append(fkeys, k)
+	}
+	sort.Strings(fkeys)
+	for _, k := range fkeys {
+		out = append(out, "--"+k+"="+inv.Flags[k])
+	}
+	bkeys := make([]string, 0, len(inv.Bools))
+	for k := range inv.Bools {
+		if cli.IsGlobalFlag(k) {
+			continue
+		}
+		bkeys = append(bkeys, k)
+	}
+	sort.Strings(bkeys)
+	for _, k := range bkeys {
+		if inv.Bools[k] {
+			out = append(out, "--"+k)
+		} else {
+			out = append(out, "--no-"+k)
+		}
+	}
 	return out
 }
 

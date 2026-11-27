@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"time"
@@ -649,6 +650,16 @@ func (e *Executor) runCommand(ctx context.Context, args map[string]any) ToolResu
 	if e.Sandbox == sandbox.StateBwrap || e.Sandbox == sandbox.StatePartial {
 		state, root, home, network := e.Sandbox, e.WS.Root, e.Home, e.Network
 		opts.Env = append(opts.Env, network.ProxyEnv()...) // SBX-4: clients go through the allowlist proxy
+		// Keep build/tool caches inside the writable temp boundary so language
+		// toolchains (e.g. `go test`) succeed on turn 1 under read-only $HOME.
+		cacheBase := filepath.Join(os.TempDir(), "gravity-sandbox-cache")
+		if goruntime.GOOS == "linux" {
+			cacheBase = "/tmp/gravity-sandbox-cache"
+		}
+		opts.Env = append(opts.Env,
+			"GOCACHE="+filepath.Join(cacheBase, "go-build"),
+			"XDG_CACHE_HOME="+cacheBase,
+		)
 		opts.Wrap = func(argv []string) ([]string, error) {
 			wrapped, _, err := sandbox.WrapCommand(state, root, home, network, argv)
 			return wrapped, err // never run unwrapped when the sandbox cannot be applied (SBX-5)

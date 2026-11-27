@@ -40,8 +40,9 @@ import (
 const version = "0.0.0-dev"
 
 // defaultModel is the model id used when none is configured (MODEL-11). The
-// backend's own default applies server-side; this names one for the api-key URL.
-const defaultModel = "gemini-flash-latest"
+// backend's own default applies server-side; this names a priced Gemini 4 model
+// for direct api-key runs.
+const defaultModel = "gemini-4-hydrogen"
 
 func main() {
 	// bound GC headroom, the one memory cost inherent to Go (PERF-8)
@@ -63,6 +64,10 @@ func run(args []string) int {
 	noSplash := false   // --no-splash: skip the launch animation (TUI-19)
 	helpWanted := false
 	var rest []string
+
+	selectedConfig = ""
+	selectedBackend = ""
+	flagLayer = map[string]string{}
 
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -93,8 +98,13 @@ func run(args []string) int {
 			format = a[len("--output-format="):]
 		case strings.HasPrefix(a, "--permission="):
 			permission = a[len("--permission="):]
+			flagLayer["permission.mode"] = permission
 		case strings.HasPrefix(a, "--backend="):
 			backend = a[len("--backend="):]
+			selectedBackend = backend
+		case strings.HasPrefix(a, "--model="):
+			flagLayer["model.default"] = a[len("--model="):]
+			rest = append(rest, a) // preserve for subcommands like analyze/image/eval
 		case strings.HasPrefix(a, "--verbosity="):
 			verbosity = a[len("--verbosity="):]
 		case strings.HasPrefix(a, "--log-file="):

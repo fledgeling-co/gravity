@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestNativeClientMethods(t *testing.T) {
@@ -66,5 +68,34 @@ func TestNativeClientMethods(t *testing.T) {
 	cancelOut, err := CancelInteraction(ctx, srv.Client(), "k", "int-9")
 	if err != nil || !strings.Contains(cancelOut, "cancelled") {
 		t.Fatalf("CancelInteraction = %q err=%v", cancelOut, err)
+	}
+}
+
+func TestClientRetriesTransient503(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) < 3 {
+			http.Error(w, `{"error":{"code":503,"message":"high demand"}}`, http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"recovered"}]}}]}`))
+	}))
+	defer srv.Close()
+
+	oldBase := InteractionsBase
+	oldRetry := RetryBase
+	InteractionsBase = srv.URL
+	RetryBase = time.Millisecond
+	defer func() {
+		InteractionsBase = oldBase
+		RetryBase = oldRetry
+	}()
+
+	out, err := Generate(context.Background(), srv.Client(), "k", "", "ping")
+	if err != nil || out != "recovered" {
+		t.Fatalf("Generate = %q, err=%v (attempts=%d)", out, err, attempts.Load())
+	}
+	if attempts.Load() != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts.Load())
 	}
 }

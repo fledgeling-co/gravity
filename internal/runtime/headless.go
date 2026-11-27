@@ -65,25 +65,33 @@ func runText(ctx context.Context, l *Loop, prompt string, w io.Writer) int {
 
 // headlessResult is the json-mode object.
 type headlessResult struct {
-	Outcome  string `json:"outcome"`
-	ExitCode int    `json:"exit_code"`
-	Text     string `json:"text,omitempty"`
-	Reason   string `json:"reason,omitempty"`
-	Turns    int    `json:"turns"`
+	Outcome  string   `json:"outcome"`
+	ExitCode int      `json:"exit_code"`
+	Model    string   `json:"model,omitempty"`
+	Text     string   `json:"text,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
+	Turns    int      `json:"turns"`
+	CostUSD  *float64 `json:"cost_usd,omitempty"`
 	Usage    struct {
-		Input  int `json:"input"`
-		Output int `json:"output"`
-		Cached int `json:"cached"`
+		Input   int `json:"input"`
+		Output  int `json:"output"`
+		Cached  int `json:"cached"`
+		Thought int `json:"thought,omitempty"`
 	} `json:"usage"`
 }
 
 func runJSON(ctx context.Context, l *Loop, prompt string, w io.Writer) int {
 	res, runErr := l.Run(ctx, prompt)
 	out := headlessResult{Outcome: string(res.Outcome), ExitCode: res.Outcome.ExitCode(),
-		Text: res.Text, Reason: res.Reason, Turns: res.Turns}
+		Model: l.Model, Text: res.Text, Reason: res.Reason, Turns: res.Turns}
 	out.Usage.Input = res.Usage.InputTokens
 	out.Usage.Output = res.Usage.OutputTokens
 	out.Usage.Cached = res.Usage.CachedInputTokens
+	out.Usage.Thought = res.Usage.ThoughtTokens
+	if m, ok := model.NewRegistry().Get(l.Model); ok && res.Usage.Total() > 0 {
+		c := res.Usage.Cost(m.Price)
+		out.CostUSD = &c
+	}
 	if runErr != nil {
 		out.Outcome = string(outcome.Error)
 		out.ExitCode = outcome.ExitError

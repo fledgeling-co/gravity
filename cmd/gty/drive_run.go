@@ -50,15 +50,18 @@ func stripGravityToolName(name string) string {
 // driveJSONResult mirrors runtime's headless JSON result shape so callers
 // consuming --output-format=json get identical fields on MODEL-9 and direct runs.
 type driveJSONResult struct {
-	Outcome  string `json:"outcome"`
-	ExitCode int    `json:"exit_code"`
-	Text     string `json:"text,omitempty"`
-	Reason   string `json:"reason,omitempty"`
-	Turns    int    `json:"turns"`
+	Outcome  string   `json:"outcome"`
+	ExitCode int      `json:"exit_code"`
+	Model    string   `json:"model,omitempty"`
+	Text     string   `json:"text,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
+	Turns    int      `json:"turns"`
+	CostUSD  *float64 `json:"cost_usd,omitempty"`
 	Usage    struct {
-		Input  int `json:"input"`
-		Output int `json:"output"`
-		Cached int `json:"cached"`
+		Input   int `json:"input"`
+		Output  int `json:"output"`
+		Cached  int `json:"cached"`
+		Thought int `json:"thought,omitempty"`
 	} `json:"usage"`
 }
 
@@ -188,21 +191,43 @@ func runDriveAgyClient(ctx context.Context, c *agydrive.Client, cwd string, serv
 		_ = recSess.Append(session.Event{Type: session.EventOutcome, Turn: 1, Data: map[string]any{"outcome": string(outcome.Done)}})
 	}
 
+	modelID := defaultModelID()
+	var costUSD *float64
+	if res.Usage.TotalTokens > 0 {
+		if m, ok := model.NewRegistry().Get(modelID); ok {
+			u := model.Usage{
+				InputTokens:       res.Usage.InputTokens,
+				CachedInputTokens: res.Usage.CachedReadTokens,
+				OutputTokens:      res.Usage.OutputTokens,
+				ThoughtTokens:     res.Usage.ThoughtTokens,
+			}
+			c := u.Cost(m.Price)
+			costUSD = &c
+		}
+	}
+
 	switch format {
 	case runtime.FormatStreamJSON:
 		if res.Usage.TotalTokens > 0 {
-			_ = pw.Usage(1, res.Usage.InputTokens, res.Usage.CachedReadTokens, res.Usage.OutputTokens, res.Usage.ThoughtTokens, 0)
+			dollars := 0.0
+			if costUSD != nil {
+				dollars = *costUSD
+			}
+			_ = pw.Usage(1, res.Usage.InputTokens, res.Usage.CachedReadTokens, res.Usage.OutputTokens, res.Usage.ThoughtTokens, dollars)
 		}
 		_ = pw.Outcome(1, string(outcome.Done), outcome.ExitDone, "")
 	case runtime.FormatJSON:
 		var out driveJSONResult
 		out.Outcome = string(outcome.Done)
 		out.ExitCode = outcome.ExitDone
+		out.Model = modelID
 		out.Text = res.Text
 		out.Turns = 1
+		out.CostUSD = costUSD
 		out.Usage.Input = res.Usage.InputTokens
 		out.Usage.Output = res.Usage.OutputTokens
 		out.Usage.Cached = res.Usage.CachedReadTokens
+		out.Usage.Thought = res.Usage.ThoughtTokens
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(out)

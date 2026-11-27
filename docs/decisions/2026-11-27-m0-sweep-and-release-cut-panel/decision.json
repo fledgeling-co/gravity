@@ -1,0 +1,108 @@
+{
+  "lang": "en-AU",
+  "title": "Should Gravity finalize local 0.1.0-rc1 now or launch a benchmark pilot/sweep first?",
+  "kicker": "gravity · decision · 27 November 2026",
+  "status": "decided",
+  "decision": {
+    "option": "A",
+    "summary": "Finalize local 0.1.0-rc1 now (local RC finalized; M0/1.0 acceptance pending): land the USD cost and observed-model telemetry fixes and reconciled wiring-status docs, pass every local gate, rebuild and re-notarize dist/gravity-0.1.0-rc1-darwin-arm64.dmg + SBOM + checksums, verify and remove the session-created temporary adapter clone while preserving unrelated dirty edits in diolog-swe-bench, commit locally on main, and hand off exact pre-30-Nov M0/Harbor launch commands with a concrete spend confirmation to the owner.",
+    "confidence": "high",
+    "tally": "4 of 4 valid lanes in round two (Argon, Astra, Fable, Grok — unanimous A after round one split 2 A / 1 B / 1 N; note: the coordinating model shares the Gemini family with Argon)"
+  },
+  "why": "Round one split across A (Argon, Grok), B (Fable), and N (Astra), and round two converged 4–0 on A with high confidence after direct repo verification closed both open forks. First, checking diolog-swe-bench showed BENCHWARMER_DB redirects only SQLite (packages/harness/src/db.ts:69-72) while pnpm bench still writes results/runs/ (paths.ts:11-14; run.ts:2324), overwrites apps/benchwarmer/site/ (run.ts:2334; gen-site.ts:585-592), and spawns pnpm backup:blob (run.ts:2282-2292), invalidating Option B's isolation premise and triggering Fable's stated flip condition. Second, fixing the JSON USD cost and observed-model gap (internal/runtime/headless.go:67-78; cmd/gty/eval_cmd.go:256-290; packages/harness/src/adapters/gravity.ts:218,272-275) changes the gty binary, making the earlier notarized DMG stale under SEC-5 (docs/prd.md:626), while local re-notarization is zero-spend, non-public, and already pre-authorized (docs/decisions/2026-11-27-release-dmg-and-m0-path-panel/decision.json:14-16). Finally, full M0/1.0 baselines (80+ shared tasks × 3 thinking levels × pass^3, estimated $250–$670 in docs/prd.md:189,596,664) require a clean pinned suite ref (EVAL-7, docs/prd.md:577), Docker for Harbor, and explicit owner spend confirmation before the 1 December 2026 price doubling (docs/prd.md:653).",
+  "next": [
+    {
+      "action": "Verify USD cost and observed-model telemetry fixes across headless.go, drive_run.go, eval_cmd.go, and diolog-swe-bench/packages/harness/src/adapters/gravity.ts, reconcile stale lines in docs/wiring-status.md and docs/goals/requirements.tsv, and pass all Gravity gates (go test ./..., perf-check.sh, 40/40 PTY TUI shots, prd-gate.sh, docs-check.sh).",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Rebuild, sign, Apple-notarize, staple, and Gatekeeper-verify dist/gravity-0.1.0-rc1-darwin-arm64.dmg + SPDX SBOM + checksums.txt via scripts/make-macos-dmg.sh and scripts/release-check.sh so the local 0.1.0-rc1 artifact matches the final binary.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Verify the temporary session-created clone /Users/lukerhodes/Dev/diolog-swe-bench-gravity-adapter has a clean git status and no unmerged work missing from /Volumes/LLMs/Dev/diolog-swe-bench, then remove it while leaving unrelated dirty files in diolog-swe-bench untouched; commit Gravity changes locally on main (never push) and sync STATUS.html / ARMADA.md labeled 'local RC finalized; M0/1.0 acceptance pending'.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Approve spend ceiling (PRD estimate $250–$670 before 1 Dec 2026 price doubling; target run before 30 Nov 2026), clean pinned diolog-swe-bench ref + EVAL-8 dev/held-out split lock, and Docker Desktop startup to run the paired M0 (80+ tasks × pass^3) and Harbor Terminal-Bench 2.1 sweeps.",
+      "needs_confirmation": true
+    }
+  ],
+  "options": [
+    {
+      "id": "A",
+      "label": "Finalize clean local 0.1.0-rc1 now (with cost/model fix, reconciled docs, re-notarized DMG, verified clone cleanup) and hand off concrete M0/Harbor spend & launch commands",
+      "outcome": "chosen",
+      "votes": ["Argon", "Astra", "Fable", "Grok"],
+      "reason": "Delivers an honest SEC-5-verified 0.1.0-rc1 binary + DMG containing the cost/model telemetry fix, avoids mutating the dirty diolog-swe-bench checkout, and keeps metered M0/1.0 spend under explicit owner approval."
+    },
+    {
+      "id": "N",
+      "label": "Complete local reversible gates only; retain clone and defer re-notarization",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Astra's round-one proposal; after reviewing decision.json:14-16 and noticing the cost/model Go edit invalidates the earlier DMG, Astra moved to A in round two so dist/ carries an honest SEC-5 artifact."
+    },
+    {
+      "id": "B",
+      "label": "Run a bounded 3-task live diolog-swe-bench pilot into a scratch DB right now, then finalize 0.1.0-rc1",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Fable's round-one pick; invalidated in round two by db.ts:69-72 and run.ts:2282-2292,2324,2334 proving BENCHWARMER_DB alone does not isolate results/runs/, site regeneration, or backup spawns inside the dirty repo."
+    },
+    {
+      "id": "C",
+      "label": "Start Docker and launch full M0 80-task pass^3 + Harbor sweeps right now",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Spends an estimated $250–$670 without explicit owner confirmation, runs on a dirty benchmark branch violating EVAL-7 reproducibility, requires starting stopped Docker Desktop, and hits live Argon 503 spikes."
+    }
+  ],
+  "models": [
+    {
+      "name": "Argon",
+      "model": "gemini-4-neon-high",
+      "verdict": "chose",
+      "option": "A",
+      "position": "Held A (high): proved BENCHWARMER_DB does not isolate pnpm bench writes/site regen/backup spawns, and local re-notarization is pre-authorized zero-spend SEC-5 closure."
+    },
+    {
+      "name": "Astra",
+      "model": "gpt-6-astra",
+      "verdict": "chose",
+      "option": "A",
+      "position": "Moved N -> A (high) on decision.json:14-16 pre-authorizing local packaging and run.ts proving B is not isolated; conditional on verifying clone has no unique work and labeling 'local RC finalized; M0/1.0 acceptance pending'."
+    },
+    {
+      "name": "Fable",
+      "model": "fable",
+      "verdict": "chose",
+      "option": "A",
+      "position": "Moved B -> A (high) because run.ts/db.ts met its round-one flip condition and the Go cost fix invalidates the earlier DMG; conditional on clean clone verification and raising the pre-30-Nov spend question today."
+    },
+    {
+      "name": "Grok",
+      "model": "grok-4.7",
+      "verdict": "chose",
+      "option": "A",
+      "position": "Held A (high): fix cost/model emission into the rebuilt SEC-5 DMG first, avoid mutating the dirty bench tree, and hand off clean-ref pre-30-Nov M0 spend commands."
+    }
+  ],
+  "dissent": [],
+  "evidence": [
+    "/Volumes/LLMs/Dev/diolog-swe-bench/packages/harness/src/db.ts:69-72",
+    "/Volumes/LLMs/Dev/diolog-swe-bench/packages/harness/src/run.ts:2282-2292,2324,2334",
+    "/Volumes/LLMs/Dev/diolog-swe-bench/packages/harness/src/adapters/gravity.ts:218,258-291",
+    "/Users/lukerhodes/Dev/gravity/internal/runtime/headless.go:67-95",
+    "/Users/lukerhodes/Dev/gravity/cmd/gty/eval_cmd.go:256-305",
+    "/Users/lukerhodes/Dev/gravity/docs/decisions/2026-11-27-release-dmg-and-m0-path-panel/decision.json:14-25",
+    "/Users/lukerhodes/Dev/gravity/docs/prd.md:189,575-601,626,653,664",
+    "/Users/lukerhodes/Dev/gravity/docs/wiring-status.md:16,39-48,64-69,102-108,149"
+  ],
+  "made": [
+    "Round one ran all four model families with swapped option order (Fable/Argon A-B-C, Astra/Grok C-B-A) and split 2 A (Argon, Grok), 1 B (Fable), 1 N (Astra).",
+    "Argon's inspection of diolog-swe-bench (db.ts, paths.ts, run.ts, gen-site.ts, control.ts) and the verified $0.0000 cost propagation bug in headless.go/eval_cmd.go/gravity.ts were quoted into anonymized round two in a new option order (B, N, A, C).",
+    "All four valid lanes converged unanimously on A with high confidence in round two (4–0), each citing specific repo evidence rather than conformity; note that the coordinating model shares the Gemini family with Argon."
+  ],
+  "source": "docs/decisions/2026-11-27-m0-sweep-and-release-cut-panel/"
+}

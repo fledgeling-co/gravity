@@ -27,6 +27,7 @@ var (
 )
 
 func redactorFor(cwd string) *redact.Redactor {
+	var truncated bool
 	redactorOnce.Do(func() {
 		r := redact.New()
 		if k := resolveAPIKey(); k != "" {
@@ -40,8 +41,14 @@ func redactorFor(cwd string) *redact.Redactor {
 			}
 		}
 		runRedactor = r
-		rescanSecrets(cwd, r)
+		if diagLog != nil {
+			diagLog.SetRedactor(r)
+		}
+		truncated = scanSecretsInto(cwd, r)
 	})
+	if truncated {
+		warnSecretScanTruncated(cwd)
+	}
 	return runRedactor
 }
 
@@ -51,19 +58,27 @@ func redactorFor(cwd string) *redact.Redactor {
 // value written by `echo KEY=… >> .env` is scrubbed from the same command's
 // output. Literals are only ever added, so a rescan never weakens redaction.
 func rescanSecrets(cwd string, r *redact.Redactor) {
+	if scanSecretsInto(cwd, r) {
+		warnSecretScanTruncated(cwd)
+	}
+}
+
+func scanSecretsInto(cwd string, r *redact.Redactor) bool {
 	ign := workspace.NewIgnorer(".git/", "node_modules/", ".gravity/")
 	vals, truncated := workspace.SecretValues(cwd, func(rel string, dir bool) bool { return ign.Match(rel, dir) })
 	for _, v := range vals {
 		r.AddLiteral(v)
 	}
-	if truncated {
-		scanWarnOnce.Do(func() {
-			if diagLog != nil {
-				diagLog.Warn("secret scan capped: some secret files were not read, so their values are not redacted from command output",
-					map[string]string{"workspace": cwd})
-			}
-		})
-	}
+	return truncated
+}
+
+func warnSecretScanTruncated(cwd string) {
+	scanWarnOnce.Do(func() {
+		if diagLog != nil {
+			diagLog.Warn("secret scan capped: some secret files were not read, so their values are not redacted from command output",
+				map[string]string{"workspace": cwd})
+		}
+	})
 }
 
 // secretRescan is the executor's Rescan hook for cwd.

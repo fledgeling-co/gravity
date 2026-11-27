@@ -236,3 +236,27 @@ func TestResearchRunnerStatusAndResume(t *testing.T) {
 		t.Fatalf("Resume = %+v, err=%v", rep, err)
 	}
 }
+
+// Interactions API 2026-05-20 reports failures in a plural `errors` array.
+func TestResearchRunnerParsesPluralErrorsArray(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"int-err-1","status":"failed","errors":[{"code":"RESOURCE_EXHAUSTED","message":"capacity exhausted"}]}`))
+	}))
+	defer srv.Close()
+
+	oldBase := InteractionsBase
+	InteractionsBase = srv.URL
+	defer func() { InteractionsBase = oldBase }()
+
+	runner := &ResearchRunner{APIKey: "k", Interval: time.Millisecond}
+	rep, err := runner.Status(context.Background(), "int-err-1")
+	if err != nil {
+		t.Fatalf("Status err = %v", err)
+	}
+	if rep.Status != StatusFailed {
+		t.Fatalf("Status = %q, want failed", rep.Status)
+	}
+	if !strings.Contains(rep.Error, "RESOURCE_EXHAUSTED") || !strings.Contains(rep.Error, "capacity exhausted") {
+		t.Fatalf("rep.Error = %q, want code and message", rep.Error)
+	}
+}

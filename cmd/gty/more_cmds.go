@@ -215,11 +215,11 @@ func runACPTurn(ctx context.Context, _, cwd, promptText string, emit func(kind, 
 	if store != nil {
 		active, hasActive = store.Active()
 	}
-	choice := resolveBackend(active, hasActive, "")
+	choice := resolveBackend(active, hasActive, selectedBackend)
 	if choice.Blocked != "" {
 		return "", fmt.Errorf("%s", choice.Blocked)
 	}
-	if choice.Mode == account.Subscription && driveAgyEnabled() {
+	if selectedBackend != "gateway" && choice.Mode == account.Subscription && driveAgyEnabled() {
 		agyPath := agyBinaryPath()
 		if agyPath == "" {
 			return "", fmt.Errorf("agy binary not found for subscription ACP turn")
@@ -258,7 +258,7 @@ func runACPTurn(ctx context.Context, _, cwd, promptText string, emit func(kind, 
 		return res.StopReason, nil
 	}
 
-	l, env, code := prepareLoop(cwd, defaultModelID(), mode, "")
+	l, env, code := prepareLoop(cwd, defaultModelID(), mode, selectedBackend)
 	if code != 0 {
 		return "", fmt.Errorf("failed to initialize Gravity runtime (exit %d)", code)
 	}

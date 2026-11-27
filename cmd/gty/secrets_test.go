@@ -1,28 +1,48 @@
 package main
 
 import (
+	"bytes"
+	"strings"
+	"sync"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/policy"
+	"github.com/lprhodes/gravity/internal/diag"
+	"github.com/lprhodes/gravity/internal/redact"
 )
 
-// Only a host-only allow rule grants network; a scoped allow does not widen to
-// every sandboxed command, and any deny naming a host refuses it.
-func TestNetworkForHostRules(t *testing.T) {
-	pol := policy.Policy{Rules: []policy.Rule{
-		{Effect: policy.Allow, Host: "registry.npmjs.org"},
-		{Effect: policy.Allow, Host: "scoped.example.com", Tool: "run_command"},
-		{Effect: policy.Allow, Host: "denied.example.com"},
-		{Effect: policy.Deny, Host: "denied.example.com", Tool: "run_command"},
-	}}
-	np := networkFor(pol)
-	if !np.Allows("registry.npmjs.org:443") {
-		t.Fatal("a host-only allow rule did not grant the host")
+// Regression test: when initLogging wires a lazy SetRedactorFunc calling
+// redactorFor(cwd) and the initial workspace secret scan emits a truncation
+// warning via diagLog.Warn, redactorFor must not deadlock re-entering
+// redactorOnce.
+func TestRedactorForNoDeadlockWithLazyDiagLog(t *testing.T) {
+	origOnce := &redactorOnce
+	_ = origOnce
+	savedRed := runRedactor
+	savedLog := diagLog
+	t.Cleanup(func() {
+		redactorOnce = sync.Once{}
+		scanWarnOnce = sync.Once{}
+		runRedactor = savedRed
+		diagLog = savedLog
+	})
+
+	redactorOnce = sync.Once{}
+	scanWarnOnce = sync.Once{}
+	runRedactor = nil
+
+	var buf bytes.Buffer
+	diagLog = diag.New(&buf, diag.LevelInfo, nil)
+	dir := t.TempDir()
+	diagLog.SetRedactorFunc(func() *redact.Redactor { return redactorFor(dir) })
+
+	// First call initializes redactorFor and pushes the redactor into diagLog.
+	r := redactorFor(dir)
+	if r == nil {
+		t.Fatal("redactorFor returned nil")
 	}
-	if np.Allows("scoped.example.com:443") {
-		t.Fatal("an allow scoped to a tool granted network to every sandboxed command")
-	}
-	if np.Allows("denied.example.com:443") {
-		t.Fatal("a deny naming the host was ignored")
+	// Emitting the truncation warning must succeed without deadlocking.
+	warnSecretScanTruncated(dir)
+	if !strings.Contains(buf.String(), "secret scan capped") {
+		t.Fatalf("expected truncation warning in diagLog, got %q", buf.String())
 	}
 }

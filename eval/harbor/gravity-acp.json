@@ -1,0 +1,17 @@
+{
+  "id": "gravity",
+  "name": "Gravity (gty)",
+  "version": "0.1.0-rc1",
+  "description": "Open-source single-binary Go coding agent for Gemini models over stdio ACP (EVAL-3 / EXT-6).",
+  "license": "Apache-2.0",
+  "authors": ["Luke Rhodes"],
+  "distribution": {
+    "local": {
+      "cmd": "gty",
+      "args": ["acp", "--permission=auto", "--host-is-sandboxed"],
+      "env": {
+        "GRAVITY_TELEMETRY": "false"
+      }
+    }
+  }
+}

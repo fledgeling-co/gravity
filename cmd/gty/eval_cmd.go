@@ -15,6 +15,7 @@ import (
 	"github.com/lprhodes/gravity/internal/account"
 	"github.com/lprhodes/gravity/internal/cli"
 	"github.com/lprhodes/gravity/internal/eval"
+	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/prompt"
 	"github.com/lprhodes/gravity/internal/runtime"
@@ -47,6 +48,9 @@ func cmdEval(inv cli.Invocation, w io.Writer) int {
 		suite := ""
 		if len(inv.Positionals) > 0 {
 			suite = inv.Positionals[0]
+		}
+		if suite == "" {
+			suite = strings.TrimSpace(inv.Flags["suite"])
 		}
 		return renderEvalReport(store, suite, inv.Flags["compare"], w)
 	case "run":
@@ -193,7 +197,13 @@ func runEvalCmd(inv cli.Invocation, store *eval.FileStore, runner evalTaskRunner
 		mode = runtime.PermissionMode(p)
 	}
 	backend := strings.TrimSpace(inv.Flags["backend"])
-	modelID := defaultModelID()
+	if backend == "" {
+		backend = selectedBackend
+	}
+	modelID := strings.TrimSpace(inv.Flags["model"])
+	if modelID == "" {
+		modelID = defaultModelID()
+	}
 	think := string(sessionThinking())
 	if think == "" {
 		think = "default"
@@ -273,7 +283,10 @@ func defaultEvalTaskRunner(ctx context.Context, task evalTask, mode runtime.Perm
 		code = runDriveAgy(dir, task.Prompt, string(mode), runtime.FormatJSON, false, &out)
 		var jr driveJSONResult
 		if json.Unmarshal(out.Bytes(), &jr) == nil {
-			toks = eval.TokenCounts{Input: jr.Usage.Input, CachedInput: jr.Usage.Cached, Output: jr.Usage.Output}
+			toks = eval.TokenCounts{Input: jr.Usage.Input, CachedInput: jr.Usage.Cached, Output: jr.Usage.Output, Thought: jr.Usage.Thought}
+			if jr.CostUSD != nil {
+				dollars = *jr.CostUSD
+			}
 		}
 	} else {
 		l, env, prepCode := prepareLoop(dir, defaultModelID(), mode, backend)
@@ -284,7 +297,20 @@ func defaultEvalTaskRunner(ctx context.Context, task evalTask, mode runtime.Perm
 		code = runtime.RunHeadless(ctx, l, task.Prompt, runtime.FormatJSON, &out)
 		var jr driveJSONResult
 		if json.Unmarshal(out.Bytes(), &jr) == nil {
-			toks = eval.TokenCounts{Input: jr.Usage.Input, CachedInput: jr.Usage.Cached, Output: jr.Usage.Output}
+			toks = eval.TokenCounts{Input: jr.Usage.Input, CachedInput: jr.Usage.Cached, Output: jr.Usage.Output, Thought: jr.Usage.Thought}
+			if jr.CostUSD != nil {
+				dollars = *jr.CostUSD
+			}
+		}
+	}
+	if dollars == 0 && (toks.Input+toks.Output+toks.Thought) > 0 {
+		if m, ok := model.NewRegistry().Get(defaultModelID()); ok {
+			dollars = model.Usage{
+				InputTokens:       toks.Input,
+				CachedInputTokens: toks.CachedInput,
+				OutputTokens:      toks.Output,
+				ThoughtTokens:     toks.Thought,
+			}.Cost(m.Price)
 		}
 	}
 

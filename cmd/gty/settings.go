@@ -19,8 +19,11 @@ var (
 	// selectedConfig is --config <name>: the configuration for this command only
 	// (CFG-2); "" uses the active one.
 	selectedConfig string
+	// selectedBackend is --backend=<name>: the backend override for this command
+	// (headless, eval, acp).
+	selectedBackend string
 	// flagLayer holds the settings the command line sets (--no-sandbox,
-	// --host-is-sandboxed, --model …), the highest layer.
+	// --host-is-sandboxed, --permission, --model …), the highest layer.
 	flagLayer = map[string]string{}
 )
 

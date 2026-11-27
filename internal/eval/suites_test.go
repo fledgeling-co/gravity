@@ -1,6 +1,11 @@
 package eval
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 // EVAL-3: the 1.0 suite set includes the private primary, Terminal-Bench and the
 // long-horizon suite, and the private one is primary.
@@ -78,5 +83,37 @@ func TestValidateComparison(t *testing.T) {
 	b.ContainerImage = "img@sha256:def"
 	if ValidateComparison(a, b) == nil {
 		t.Error("different image must be rejected (EVAL-5)")
+	}
+}
+
+// EVAL-3: Harbor ACP manifest (eval/harbor/gravity-acp.json) parses and points
+// to `gty acp`.
+func TestHarborACPManifestValid(t *testing.T) {
+	path := filepath.Join("..", "..", "eval", "harbor", "gravity-acp.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var m struct {
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		Version      string `json:"version"`
+		License      string `json:"license"`
+		Distribution struct {
+			Local struct {
+				Cmd  string            `json:"cmd"`
+				Args []string          `json:"args"`
+				Env  map[string]string `json:"env"`
+			} `json:"local"`
+		} `json:"distribution"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	if m.ID != "gravity" || m.Distribution.Local.Cmd != "gty" {
+		t.Fatalf("unexpected manifest identity/cmd: %+v", m)
+	}
+	if len(m.Distribution.Local.Args) == 0 || m.Distribution.Local.Args[0] != "acp" {
+		t.Fatalf("manifest args = %v, want acp subcommand first", m.Distribution.Local.Args)
 	}
 }

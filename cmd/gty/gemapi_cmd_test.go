@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lprhodes/gravity/internal/cli"
 	"github.com/lprhodes/gravity/internal/gemapi"
 	"github.com/lprhodes/gravity/internal/outcome"
 )
@@ -149,5 +150,23 @@ func TestResearchCommandInterruptedPrintsIDAndResumeHint(t *testing.T) {
 		!strings.Contains(errOut.String(), "gty research --resume=int-sig-99") ||
 		!strings.Contains(errOut.String(), "gemini-api agent status int-sig-99") {
 		t.Errorf("stderr missing resume/status commands on interrupt: %q", errOut.String())
+	}
+}
+
+// GAPI-5: media subcommands forward non-global flags (--input=..., --out=...,
+// bools) alongside positionals to the gemini-api CLI.
+func TestMediaArgsForwardsFlags(t *testing.T) {
+	inv, err := cli.Parse([]string{"transcribe", "--input=/tmp/clip.wav", "--out=/tmp/clip.txt", "--no-speakers", "--verbosity=debug"})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	got := strings.Join(mediaArgs(inv), " ")
+	for _, want := range []string{"--input=/tmp/clip.wav", "--out=/tmp/clip.txt", "--no-speakers"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("mediaArgs = %q, missing %q", got, want)
+		}
+	}
+	if strings.Contains(got, "--verbosity") {
+		t.Errorf("mediaArgs leaked global flag: %q", got)
 	}
 }

@@ -16,12 +16,12 @@ func GemAPIDeclarations(includeMedia bool) []FunctionDeclaration {
 		}, "question")},
 		{"gemini_generate", "Generate text with a Gemini API model (spends API credit)", obj(map[string]Schema{
 			"prompt": str("the prompt to send"),
-			"model":  str("optional model id; defaults to gemini-flash-latest"),
+			"model":  str("optional model id; defaults to gemini-4-hydrogen"),
 		}, "prompt")},
 		{"gemini_analyze", "Analyze a workspace file (image, PDF, audio, video, CSV, text) with Gemini (spends API credit)", obj(map[string]Schema{
 			"path":   str("workspace-relative path to the file"),
 			"prompt": str("what to analyze or extract from the file"),
-			"model":  str("optional model id; defaults to gemini-flash-latest"),
+			"model":  str("optional model id; defaults to gemini-4-hydrogen"),
 		}, "path", "prompt")},
 		{"gemini_image", "Generate an image with Gemini and save it to the session media directory (spends API credit)", obj(map[string]Schema{
 			"prompt": str("description of the image to generate"),

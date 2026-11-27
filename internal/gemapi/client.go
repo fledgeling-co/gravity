@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Native Go Gemini API helpers for GAPI-1/2/4/5 (generate, analyze, image,
@@ -19,7 +20,13 @@ import (
 // request/response handling against an httptest.Server without a live billing key.
 
 // DefaultGenerateModel is used when the caller does not specify a model.
-const DefaultGenerateModel = "gemini-flash-latest"
+const DefaultGenerateModel = "gemini-4-hydrogen"
+
+// RetryBase controls the initial backoff delay for transient 429/500/503/504
+// retries on Gemini API helper calls; tests may shorten it.
+var RetryBase = 500 * time.Millisecond
+
+const maxClientRetries = 3
 
 // DefaultImageModel is used for native image generation when unspecified.
 const DefaultImageModel = "gemini-2.5-flash-image"
@@ -282,20 +289,55 @@ func postJSON(ctx context.Context, client Doer, url, apiKey string, payload any)
 	return doRequest(client, req)
 }
 
+func retryableHTTPStatus(code int) bool {
+	return code == http.StatusTooManyRequests || code == http.StatusInternalServerError ||
+		code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
+}
+
 func doRequest(client Doer, req *http.Request) ([]byte, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
+	var bodyBytes []byte
+	if req.Body != nil {
+		var err error
+		bodyBytes, err = io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		_ = req.Body.Close()
 	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("gemini API returned %d: %s", resp.StatusCode, sanitize(string(data)))
+	ctx := req.Context()
+	delay := RetryBase
+	for attempt := 0; ; attempt++ {
+		cloned := req.Clone(ctx)
+		if bodyBytes != nil {
+			cloned.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			cloned.ContentLength = int64(len(bodyBytes))
+		}
+		resp, err := client.Do(cloned)
+		if err != nil {
+			return nil, err
+		}
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return data, nil
+		}
+		if !retryableHTTPStatus(resp.StatusCode) || attempt >= maxClientRetries {
+			return nil, fmt.Errorf("gemini API returned %d: %s", resp.StatusCode, sanitize(string(data)))
+		}
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+			delay *= 2
+		}
 	}
-	return data, nil
 }
 
 func detectMIME(filename string, data []byte) string {
