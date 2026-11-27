@@ -47,7 +47,7 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 	case "info":
 		return true, cmdInfo(w)
 	case "doctor":
-		return true, cmdDoctor(w)
+		return true, cmdDoctor(inv, w)
 	case "tools":
 		return true, cmdToolsList(w)
 	case "config":

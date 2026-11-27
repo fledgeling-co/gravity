@@ -1,12 +1,16 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	goruntime "runtime"
 	"strings"
 	"time"
@@ -15,6 +19,7 @@ import (
 	xterm "github.com/charmbracelet/x/term"
 
 	"github.com/lprhodes/gravity/internal/account"
+	"github.com/lprhodes/gravity/internal/cli"
 	"github.com/lprhodes/gravity/internal/config"
 	"github.com/lprhodes/gravity/internal/diag"
 	"github.com/lprhodes/gravity/internal/gemapi"
@@ -22,6 +27,7 @@ import (
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/policy"
+	"github.com/lprhodes/gravity/internal/redact"
 	"github.com/lprhodes/gravity/internal/theme"
 )
 
@@ -56,9 +62,24 @@ func padTo(s string, n int) string {
 }
 
 // cmdDoctor runs the token-free checks (LOG-3) and prints the doctor frame.
-func cmdDoctor(w io.Writer) int {
+// With --bundle (or --bundle=<path>), it also writes a redacted tar.gz
+// diagnostic archive whose contents match diag.BundleContents (LOG-4).
+func cmdDoctor(inv cli.Invocation, w io.Writer) int {
 	c := newCLIStyles()
 	results := diag.NewDoctor(standardChecks()...).Run()
+	if inv.Bools["bundle"] || inv.Flags["bundle"] != "" {
+		dst := strings.TrimSpace(inv.Flags["bundle"])
+		if dst == "" {
+			dst = filepath.Join(os.TempDir(), fmt.Sprintf("gravity-doctor-%s.tar.gz", time.Now().UTC().Format("20060102-150405")))
+		}
+		if err := writeDoctorBundle(dst, results); err != nil {
+			fmt.Fprintln(os.Stderr, "gty doctor --bundle:", err)
+			return outcome.ExitError
+		}
+		fmt.Fprintf(w, "wrote redacted diagnostic bundle: %s\n", dst)
+		fmt.Fprintf(w, "contents: %s\n", strings.Join(diag.BundleContents, ", "))
+		return outcome.ExitDone
+	}
 	fmt.Fprintln(w, c.st.Accent.Render(fmt.Sprintf("gty doctor   ·   %d checks", len(results))))
 	fmt.Fprintln(w)
 	ok, warn, missing, failed := 0, 0, 0, 0
@@ -101,6 +122,84 @@ func cmdDoctor(w io.Writer) int {
 		return outcome.ExitError
 	}
 	return outcome.ExitDone
+}
+
+// writeDoctorBundle writes a 0600 tar.gz archive containing every item named in
+// diag.BundleContents, scrubbed through redact.New() (LOG-2, LOG-4, SEC-2).
+func writeDoctorBundle(dst string, results []diag.CheckResult) error {
+	red := redact.New()
+	var doctorBuf strings.Builder
+	for _, r := range results {
+		status := "PASS"
+		switch {
+		case !r.Pass && r.Optional:
+			status = "MISSING (optional)"
+		case !r.Pass:
+			status = "FAIL"
+		case r.Warn:
+			status = "WARN"
+		}
+		fmt.Fprintf(&doctorBuf, "%-18s %-14s %s\n", status, r.Name, r.Detail)
+		if r.Fix != "" && (!r.Pass || r.Warn) {
+			fmt.Fprintf(&doctorBuf, "                   fix: %s\n", r.Fix)
+		}
+	}
+
+	var cfgBuf strings.Builder
+	if resolved, err := configResolver().List(); err == nil {
+		for _, rv := range resolved {
+			fmt.Fprintf(&cfgBuf, "%-28s %-16s (%s)\n", rv.Key, rv.Value, rv.Source)
+		}
+	}
+
+	versions := fmt.Sprintf("gty: %s\ngo:  %s\nos:  %s/%s\n", version, goruntime.Version(), goruntime.GOOS, goruntime.GOARCH)
+	diagText := "no diagnostic log recorded in this invocation (pass --log-file=<path> on a run to capture one)\n"
+	if logPath := diagLogPath(); logPath != "" {
+		if raw, err := os.ReadFile(logPath); err == nil {
+			diagText = string(raw)
+		}
+	}
+
+	entries := []struct {
+		name string
+		body string
+	}{
+		{"manifest.txt", strings.Join(diag.BundleContents, "\n") + "\n"},
+		{"versions.txt", versions},
+		{"doctor.txt", doctorBuf.String()},
+		{"config.txt", cfgBuf.String()},
+		{"diagnostic.log", diagText},
+	}
+
+	var archive bytes.Buffer
+	gz := gzip.NewWriter(&archive)
+	tw := tar.NewWriter(gz)
+	now := time.Now().UTC()
+	for _, e := range entries {
+		clean := []byte(red.Redact(e.body))
+		hdr := &tar.Header{
+			Name:    "gravity-doctor/" + e.name,
+			Mode:    0o600,
+			Size:    int64(len(clean)),
+			ModTime: now,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if _, err := tw.Write(clean); err != nil {
+			return err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	if err := gz.Close(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(dst, archive.Bytes(), 0o600)
 }
 
 // standardChecks are the token-free diagnostic checks (LOG-3): the sandbox,

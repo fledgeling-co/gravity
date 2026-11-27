@@ -15,7 +15,18 @@ import (
 
 // diagLog is the process-wide diagnostic logger; nil until initLogging runs, and
 // the loop skips logging while it is nil.
-var diagLog *diag.Logger
+var (
+	diagLog        *diag.Logger
+	currentLogFile string
+)
+
+// diagLogPath returns the active diagnostic log path for gty doctor --bundle (LOG-4).
+func diagLogPath() string {
+	if currentLogFile != "" {
+		return currentLogFile
+	}
+	return defaultLogPath()
+}
 
 // defaultLogPath is the LOG-1 default, honouring XDG_STATE_HOME.
 func defaultLogPath() string {
@@ -53,6 +64,7 @@ func initLogging(verbosity, logFile string) (func(), error) {
 		return func() {}, nil
 	}
 	cwd, _ := os.Getwd()
+	currentLogFile = path
 	diagLog = diag.New(w, level, redactorFor(cwd)) // LOG-2: the same redaction as the session log
 	return func() { _ = w.Close() }, nil
 }

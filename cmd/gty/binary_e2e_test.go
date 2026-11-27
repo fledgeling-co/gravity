@@ -134,7 +134,7 @@ func TestBinary_Version(t *testing.T) {
 
 func TestBinary_Help(t *testing.T) {
 	stdout, _, code := runGty(t, "", "--help")
-	if code != 0 || !strings.Contains(stdout, "usage:") {
+	if code != 0 || !strings.Contains(stdout, "NAME") || !strings.Contains(stdout, "SYNOPSIS") || !strings.Contains(stdout, "GLOBAL FLAGS") {
 		t.Fatalf("help: exit %d stdout %q", code, stdout)
 	}
 }
