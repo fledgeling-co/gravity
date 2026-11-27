@@ -1,13 +1,13 @@
 {
   "project": "gravity",
-  "updated": "2026-11-27T21:10:00+11:00",
+  "updated": "2026-11-27T23:40:00+11:00",
   "verdict": {
     "token": "done",
-    "number": "17 of 17",
-    "unit": "local 0.1.0-rc1 tasks finished; dual-backend live runs, 7/7 perf budgets, 40/40 PTY scenarios, re-notarized DMG, merged adapter, and Harbor manifest verified (M0/1.0 acceptance pending)",
-    "headline": "Local 0.1.0-rc1 finalized; M0/1.0 acceptance pending — every buildable surface, both live backends (MODEL-9 & direct API key), all 7 perf budgets, re-notarized macOS DMG, merged diolog-swe-bench adapter, and Harbor 0.27.0 ACP manifest are verified.",
-    "run_label": "local RC finalized; M0/1.0 acceptance pending (4 decision panels)",
-    "head_sha": "4f8dc98"
+    "number": "19 of 19",
+    "unit": "all local v1 / 0.1.0-rc1 work and live verification complete (benchmarks/evals parked by owner)",
+    "headline": "Local 0.1.0-rc1 complete and fully verified — removed agyident/PII, added WCAG-AA light theme, docs/privacy.md, CI workflow, Seatbelt OS escape tests, persisted ceilings, MCP notification ID correlation, 0 staticcheck warnings, full live dual-backend + PTY TUI verification, and re-notarized DMG (fe76703a).",
+    "run_label": "local 0.1.0-rc1 complete (6 decision panels; benchmarks parked)",
+    "head_sha": "a8e0b9c"
   },
   "tasks": [
     {
@@ -16,8 +16,8 @@
       "origin": "carried over",
       "stage": "being checked",
       "outcome": "done",
-      "version": "3efe616",
-      "note": "verified live across text, json, stream-json, review, screen-reader, acp, eval, and PTY TUI"
+      "version": "a8e0b9c",
+      "note": "verified live across text, json, stream-json, review, screen-reader, acp, eval, PTY TUI, and post-agyident-removal smoke on agy 1.5.18"
     },
     {
       "id": "Safety boundary",
@@ -34,8 +34,8 @@
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "d905cb6",
-      "note": "present_as_agy defaults off; clean child and socket teardown on TUI exit"
+      "version": "a8e0b9c",
+      "note": "removed agyident/present_as_agy cleanly; fixed --backend propagation to TUI and flag-only TUI dispatch"
     },
     {
       "id": "Deep Research",
@@ -61,26 +61,26 @@
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "4f8dc98",
-      "note": "media flag forwarding + eval/ACP --permission/--backend/--model propagation + opt-in gemini_* tools"
+      "version": "a8e0b9c",
+      "note": "all 26 help groups, 6 --format projections, media flags, eval/ACP flag propagation, and opt-in gemini_* tools live-verified"
     },
     {
-      "id": "TUI slash cmds",
-      "title": "Wire all 22 built-in TUI slash commands",
+      "id": "TUI & light theme",
+      "title": "Wire all 22 slash commands, WCAG-AA light theme, and COLORFGBG detection",
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "d905cb6",
-      "note": "added /fork, /agents, and Gemini API slash commands; fixed initial mode/model"
+      "version": "a8e0b9c",
+      "note": "full live PTY TUI walkthrough on direct API key (light theme RGB, approvals Yes/No, /rewind, /fork, /resume codeword recall) + 40/40 PTY shots"
     },
     {
       "id": "Help/Bundle/Ver",
-      "title": "Wire man-page help, doctor --bundle, and --attempts",
+      "title": "Wire man-page help, doctor --bundle, --review, and --attempts",
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "f243ea4",
-      "note": "6-section CLI-7 help, redacted tar.gz bundle, isolated-worktree multi-attempts"
+      "version": "a8e0b9c",
+      "note": "6-section CLI-7 help, 0600 redacted bundle, live --attempts=2 (pass@1=true, 0 leaked worktrees) and live --review subagent verified"
     },
     {
       "id": "Eval & Cost",
@@ -89,43 +89,52 @@
       "stage": "being checked",
       "outcome": "done",
       "version": "4f8dc98",
-      "note": "live paired eval (subscription vs api-key) verified; headless/drive JSON emits model, cost_usd, thought tokens"
+      "note": "live paired eval verified; headless/drive JSON emits model, cost_usd, thought tokens; further benchmark sweeps parked by owner"
     },
     {
-      "id": "CLI projections",
-      "title": "Wire CLI-2/3 --format projections across subcommands",
+      "id": "Remove agyident",
+      "title": "Remove embedded Google prompt, PII paths, and mimicry (Panel #5)",
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "506a608",
-      "note": "json/yaml/table/csv/value/text/none projections wired across dispatch; live-verified on models, tools, config"
+      "version": "a8e0b9c",
+      "note": "3-1 Option B: deleted internal/agyident + agyadapter/agyresult + subscription.present_as_agy; 0 personal paths in cmd/ and internal/; live MODEL-9 verified"
     },
     {
-      "id": "MODEL-9 parity",
-      "title": "Add ToolOutput, /rewind, and /resume for driven agy",
+      "id": "V1 open gaps",
+      "title": "Ship privacy doc, persisted ceilings, MCP notification IDs (Panel #6)",
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "bb2da20",
-      "note": "live PTY edit, ctrl+o tool output expand, and /rewind restoring disk state verified on agy 1.5.18"
+      "version": "a8e0b9c",
+      "note": "3-1 Option E: added docs/privacy.md, fixed account ceilings persistence in accounts.json, fixed stdio MCP unsolicited notification desync + fakemcp schema"
+    },
+    {
+      "id": "CI & staticcheck",
+      "title": "Clear all staticcheck findings, add CI workflow, and Seatbelt OS tests",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "a8e0b9c",
+      "note": "0 staticcheck@v0.8.2 warnings; .github/workflows/ci.yml actionlint clean; live macOS sandbox-exec escape test + firstrun/splash unit tests passing"
     },
     {
       "id": "Live perf gate",
-      "title": "Meet all 7 perf budgets (replace Glamour with Goldmark)",
+      "title": "Meet all 7 perf budgets (Goldmark + lipgloss, zero agyident embed)",
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "4f8dc98",
-      "note": "PERF-1 6.03ms/13.69MiB, PERF-2 26.3ms, PERF-3 17.5MiB/1 proc, PERF-4 11.53MiB, PERF-5 0MiB/0 procs, PERF-6 0.67ms p95, PERF-7 10MiB"
+      "version": "a8e0b9c",
+      "note": "PERF-1 5.87ms/13.88MiB, PERF-2 26.0ms, PERF-3 17.5MiB/1 proc, PERF-4 11.53MiB, PERF-5 0MiB/0 procs, PERF-6 0.67ms p95, PERF-7 10MiB"
     },
     {
       "id": "Live API-key",
-      "title": "Verify direct API key coding, media, files, research & deadlock fix",
+      "title": "Verify full direct API-key runtime, extensions, hooks, policy & ACP",
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "4f8dc98",
-      "note": "live coding + turn-1 Seatbelt go test (gemini-4-hydrogen), analyze, 2 MiB PNG image, tts+transcribe round-trip, files list, research job, dAIolog deadlock fix"
+      "version": "a8e0b9c",
+      "note": "live verified: json/stream-json, stdio MCP (FAKEMCP_NOTIFY=1), EXT-9 pre_tool hook block, policy deny, delegate subagent, gemini_files, validated/bash-only, --attempts=2, --review, --screen-reader, acp, media/research"
     },
     {
       "id": "Notarized DMG",
@@ -133,8 +142,8 @@
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "4f8dc98",
-      "note": "dist/gravity-0.1.0-rc1-darwin-arm64.dmg notarized Accepted (2e4d249b), stapled, SPDX-2.3 SBOM (22 pkgs), release-check PASS"
+      "version": "a8e0b9c",
+      "note": "dist/gravity-0.1.0-rc1-darwin-arm64.dmg notarized Accepted (fe76703a), stapled, SPDX-2.3 SBOM (22 pkgs), release-check PASS"
     },
     {
       "id": "Bench & Harbor",
@@ -143,48 +152,46 @@
       "stage": "being checked",
       "outcome": "done",
       "version": "4f8dc98",
-      "note": "merged gravity adapter into diolog-swe-bench (tsgo clean, 6/6 tests, live run ok, cost/model wired); harbor 0.27.0 installed & eval/harbor/gravity-acp.json validated"
+      "note": "merged gravity adapter into diolog-swe-bench (tsgo clean, 6/6 tests, live run ok); harbor 0.27.0 installed & eval/harbor/gravity-acp.json validated (sweeps parked by owner)"
     },
     {
       "id": "Decision panels",
-      "title": "Settle trademark, DMG/M0, PERF-1/Glamour, and RC cut via panels",
+      "title": "Resolve all remaining design/product questions via 6 /decision-panel runs",
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "4f8dc98",
-      "note": "4 validated HTML decision pages + archived transcripts: trademark (3-0 C; deferred for now by owner), DMG/M0 (2-0 N), PERF-1 (2-0 A), RC cut (4-0 A R2)"
+      "version": "a8e0b9c",
+      "note": "6 validated HTML decision pages + archived transcripts (18 total in docs/decisions/): trademark, DMG/M0, PERF-1, RC cut, agyident removal (3-1 B), v1 open gaps (3-1 E)"
+    },
+    {
+      "id": "Ship docs",
+      "title": "Update README, privacy, protocol, open questions, wiring & traceability",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "a8e0b9c",
+      "note": "rewrote stale Day-1 README.md, added docs/privacy.md, documented JSON telemetry in protocol.md, synced requirements.tsv and 212-row traceability.md"
     },
     {
       "id": "Binary install",
-      "title": "Install final stripped binary to local and go bin paths",
+      "title": "Install final stripped binary identically to local and go bin paths",
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "4f8dc98",
-      "note": "10 MiB stripped binary installed identically in ~/.local/bin/gty and ~/go/bin/gty"
-    },
-    {
-      "id": "M0/1.0 sweeps",
-      "title": "Run full paired M0 (80+ tasks x pass^3) & Harbor Terminal-Bench 2.1 sweeps",
-      "origin": "planned",
-      "stage": "not started",
-      "outcome": "stuck",
-      "blocked_by": "needs owner spend confirmation ($250-$670 before 1 Dec doubling), clean pinned bench ref + EVAL-8 split, and Docker Desktop",
-      "waiting_hours": 0,
-      "note": "4-0 decision panel (2026-11-27-m0-sweep-and-release-cut.html) deferred paid sweeps to explicit owner approval"
+      "version": "a8e0b9c",
+      "note": "10 MiB stripped binary (sha256 2124753c) installed atomically to ~/.local/bin/gty and ~/go/bin/gty"
     }
   ],
   "gates": [
-    { "name": "Everything builds cleanly", "command": "go build ./...", "exit_code": 0, "counts": "45/45", "state": "done", "kind": "build" },
-    { "name": "Full test suite passes", "command": "go test ./...", "exit_code": 0, "counts": "44/44", "state": "done", "kind": "tests" },
-    { "name": "Data-race checks pass", "command": "go test -race (cmd/gty, runtime, gemapi, diag, eval)", "exit_code": 0, "counts": "5/5", "state": "done", "kind": "tests" },
-    { "name": "Static analysis clean", "command": "go vet ./... && gofmt", "exit_code": 0, "counts": "45/45", "state": "done", "kind": "types" },
+    { "name": "Everything builds cleanly", "command": "go build ./...", "exit_code": 0, "counts": "44/44", "state": "done", "kind": "build" },
+    { "name": "Full race test suite passes", "command": "go test -race ./... (43 pkgs) + targeted re-run after final edits", "exit_code": 0, "counts": "43/43", "state": "done", "kind": "tests" },
+    { "name": "Static analysis & CI lint clean", "command": "go vet ./... && staticcheck@v0.8.2 ./... && gofmt && actionlint", "exit_code": 0, "counts": "0 warnings", "state": "done", "kind": "types" },
+    { "name": "macOS Seatbelt kernel escape suite", "command": "go test -race -v ./internal/sandbox/ (TestSeatbeltEnforcesBoundariesLive)", "exit_code": 0, "counts": "5/5 boundaries", "state": "done", "kind": "security" },
     { "name": "TUI visual scenarios pass", "command": "scripts/tui-shots/run.sh", "exit_code": 0, "counts": "40/40", "state": "done", "kind": "design" },
-    { "name": "All requirements tracked", "command": "scripts/prd-gate.sh && scripts/docs-check.sh", "exit_code": 0, "counts": "211/211", "state": "done", "kind": "sign-off" },
+    { "name": "All requirements & docs tracked", "command": "scripts/prd-gate.sh && scripts/docs-check.sh", "exit_code": 0, "counts": "211/211", "state": "done", "kind": "sign-off" },
     { "name": "Live performance budgets", "command": "scripts/perf-check.sh + TestPERF4/5/6", "exit_code": 0, "counts": "7/7 budgets", "state": "done", "kind": "perf" },
-    { "name": "Signed & notarized macOS DMG", "command": "scripts/make-macos-dmg.sh && scripts/release-check.sh dist", "exit_code": 0, "counts": "Accepted + stapled (2e4d249b)", "state": "done", "kind": "release" },
-    { "name": "diolog-swe-bench & Harbor", "command": "pnpm run typecheck && gravity.test.ts && AcpRegistryEntry validation", "exit_code": 0, "counts": "6/6 + schema valid", "state": "done", "kind": "tests" },
-    { "name": "Live dual-backend E2E runs", "command": "MODEL-9 (14 surfaces + bench adapter) + direct API key (coding/Seatbelt go test, analyze, image, tts+transcribe, files, research, paired eval)", "exit_code": 0, "counts": "22/22", "state": "done", "kind": "security" }
+    { "name": "Signed & notarized macOS DMG", "command": "scripts/make-macos-dmg.sh && scripts/release-check.sh dist", "exit_code": 0, "counts": "Accepted + stapled (fe76703a)", "state": "done", "kind": "release" },
+    { "name": "Live dual-backend & PTY TUI E2E", "command": "CLI 26-group matrix + 11-part live API-key matrix + light-theme PTY TUI + post-cleanup MODEL-9", "exit_code": 0, "counts": "34/34", "state": "done", "kind": "security" }
   ],
   "armed": [
     { "check": "The tool service behaves to spec", "mutation": "ignored the caller's version, hid a tool error, named a tool wrong", "case_reddened": "the matching checks failed", "red": 3, "green": 10, "sha": "0de8f20", "armed": true },
@@ -195,49 +202,42 @@
   ],
   "not_done": [
     {
-      "action": "Run paired M0 (80+ shared tasks x 3 thinking levels x pass^3) & Harbor Terminal-Bench 2.1 sweeps",
-      "reason": "Metered spend ($250-$670 PRD estimate before 1 Dec doubling), requires clean pinned diolog-swe-bench ref + EVAL-8 split lock and Docker Desktop",
-      "what_would_unblock": "Owner spend confirmation, clean bench worktree/ref, and Docker Desktop running (target before 30 Nov 2026)",
-      "size": "owner spend"
+      "action": "Public GitHub push / git history scrub of removed internal/agyident/system_prompt.txt",
+      "reason": "Local-only policy on main; Panel #5 flagged history rewrite as needs_confirmation before any future public push",
+      "what_would_unblock": "Owner go-ahead to scrub prior commits containing internal/agyident/system_prompt.txt and publish",
+      "size": "owner decision"
     },
     {
-      "action": "Public GitHub push / Homebrew tap release",
-      "reason": "Local-only policy on main until owner approves public release (and trademark review whenever publishing publicly)",
-      "what_would_unblock": "Owner go-ahead to push and tag public release",
-      "size": "owner decision"
+      "action": "Paired M0 & Harbor Terminal-Bench 2.1 benchmark sweeps (plus post-1.0 Vertex AI / inline multimodal attachments)",
+      "reason": "Explicitly parked by owner (benchmarks/evals not needed yet); OWN-7 and MM-1 deferred post-1.0 by Panel #6",
+      "what_would_unblock": "Owner request to run benchmarks or begin post-1.0 scope",
+      "size": "parked"
     }
   ],
   "not_checked": [
-    { "axis": "Full multi-hour M0 / §18.4 held-out matrix and Harbor Docker runs", "why_not": "Deferred to explicit owner spend confirmation per 4-0 decision panel (2026-11-27-m0-sweep-and-release-cut.html)." },
-    { "axis": "Live multi-account failover against a second funded account", "why_not": "Mechanism is unit-tested with fakes; only one live account per backend is configured locally." }
+    { "axis": "Full M0 / Harbor benchmark sweeps", "why_not": "Explicitly parked by owner (harness adapter & Harbor manifest remain merged and validated)." },
+    { "axis": "Live multi-account failover against a second funded account", "why_not": "Mechanism and ceilings persistence are unit- and CLI-tested; only one live account per backend is configured locally." },
+    { "axis": "Linux bubblewrap / Windows sandbox live execution", "why_not": "Verified on macOS arm64 with live Seatbelt kernel escape tests; Linux/Windows paths are unit-tested." }
   ],
   "needs_you": [
     {
-      "ask": "Approve pre-30-Nov M0 & Harbor benchmark sweep spend ($250-$670)",
+      "ask": "Confirm git history scrub of internal/agyident/system_prompt.txt before any public push",
       "kind": "decision",
-      "waiting_since": "2026-11-27T21:10:00+11:00",
-      "one_line": "Confirm budget ceiling, clean pinned diolog-swe-bench ref (EVAL-8 split), and Docker Desktop startup before the 1 Dec 2026 Gemini 4 price doubling."
+      "waiting_since": "2026-11-27T23:40:00+11:00",
+      "one_line": "HEAD is completely clean (0 personal paths, 0 proprietary prompt bytes), but earlier local commits still contain internal/agyident/system_prompt.txt; rewrite history with git-filter-repo only when ready to publish publicly."
     }
   ],
-  "roadmap": [
-    {
-      "round": "M0 & 1.0 acceptance sweeps",
-      "goal": "Run paired M0 (80+ tasks x pass^3) on clean pinned diolog-swe-bench ref and Terminal-Bench 2.1 via Harbor",
-      "tasks": ["M0/1.0 sweeps"],
-      "tier": "L",
-      "status": "blocked",
-      "waits_on": "owner spend approval, clean bench ref, and Docker Desktop"
-    }
-  ],
+  "roadmap": [],
   "artifacts": [
-    { "path": "docs/decisions/2026-11-27-m0-sweep-and-release-cut.html", "kind": "html", "contains": "4-0 unanimous panel decision finalizing local 0.1.0-rc1 and handing off M0/Harbor spend confirmation.", "open_first": true },
-    { "path": "docs/wiring-status.md", "kind": "md", "contains": "Honest map of every wired capability, live dual-backend verifications, and remaining owner-gated sweeps.", "open_first": false },
-    { "path": "docs/agy-fidelity-2026-11-26.md", "kind": "md", "contains": "Live agy 1.5.18 ACP verification and security measurements.", "open_first": false },
+    { "path": "docs/decisions/2026-11-27-agyident-embedded-prompt-and-pii.html", "kind": "html", "contains": "Panel #5 (3-1 Option B): removed embedded Google prompt, 76 personal paths, and subscription.present_as_agy.", "open_first": true },
+    { "path": "docs/decisions/2026-11-27-v1-remaining-open-questions.html", "kind": "html", "contains": "Panel #6 (3-1 Option E): privacy doc, WCAG-AA light theme, persisted ceilings, MCP notification IDs, and post-1.0 deferrals.", "open_first": false },
+    { "path": "docs/privacy.md", "kind": "md", "contains": "PRIV-1 disclosure of every network destination, local state file/mode, and full purge instructions.", "open_first": false },
+    { "path": "docs/wiring-status.md", "kind": "md", "contains": "Honest map of every wired capability, live dual-backend verifications, and parked benchmarks.", "open_first": false },
     { "path": "docs/traceability.md", "kind": "md", "contains": "All 211 PRD requirements mapped to code and test evidence.", "open_first": false }
   ],
   "git": {
     "branch": "main",
-    "commits_ahead": 16,
+    "commits_ahead": 183,
     "worktree_clean": false,
     "pushed": false
   }
