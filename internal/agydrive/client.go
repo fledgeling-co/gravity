@@ -96,6 +96,7 @@ type Update struct {
 	ToolName   string
 	ToolArgs   map[string]any
 	ToolStatus string
+	ToolOutput string
 	UsageUsed  int
 	UsageSize  int
 	Raw        json.RawMessage
@@ -230,17 +231,16 @@ func selectPermissionOption(params json.RawMessage, allow bool) string {
 func parseUpdate(params json.RawMessage) Update {
 	var p struct {
 		Update struct {
-			SessionUpdate string         `json:"sessionUpdate"`
-			ToolCallID    string         `json:"toolCallId"`
-			Name          string         `json:"name"`
-			Args          map[string]any `json:"args"`
-			RawInput      map[string]any `json:"rawInput"`
-			Status        string         `json:"status"`
-			Used          int            `json:"used"`
-			Size          int            `json:"size"`
-			Content       struct {
-				Text string `json:"text"`
-			} `json:"content"`
+			SessionUpdate string          `json:"sessionUpdate"`
+			ToolCallID    string          `json:"toolCallId"`
+			Name          string          `json:"name"`
+			Args          map[string]any  `json:"args"`
+			RawInput      map[string]any  `json:"rawInput"`
+			RawOutput     json.RawMessage `json:"rawOutput"`
+			Status        string          `json:"status"`
+			Used          int             `json:"used"`
+			Size          int             `json:"size"`
+			Content       json.RawMessage `json:"content"`
 		} `json:"update"`
 	}
 	_ = json.Unmarshal(params, &p)
@@ -248,17 +248,88 @@ func parseUpdate(params json.RawMessage) Update {
 	if len(args) == 0 {
 		args = p.Update.RawInput
 	}
+	var chunkText string
+	var obj struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(p.Update.Content, &obj) == nil {
+		chunkText = obj.Text
+	}
+	toolOut := extractToolOutput(p.Update.RawOutput)
+	if toolOut == "" {
+		toolOut = extractToolOutput(p.Update.Content)
+	}
 	return Update{
 		Kind:       p.Update.SessionUpdate,
-		Text:       p.Update.Content.Text,
+		Text:       chunkText,
 		ToolCallID: p.Update.ToolCallID,
 		ToolName:   p.Update.Name,
 		ToolArgs:   args,
 		ToolStatus: p.Update.Status,
+		ToolOutput: toolOut,
 		UsageUsed:  p.Update.Used,
 		UsageSize:  p.Update.Size,
 		Raw:        params,
 	}
+}
+
+func extractToolOutput(raw json.RawMessage) string {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		return s
+	}
+	var arr []struct {
+		Text    string `json:"text"`
+		Content struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(b, &arr) == nil && len(arr) > 0 {
+		var sb strings.Builder
+		for _, it := range arr {
+			t := it.Text
+			if t == "" {
+				t = it.Content.Text
+			}
+			if t != "" {
+				if sb.Len() > 0 {
+					sb.WriteByte('\n')
+				}
+				sb.WriteString(t)
+			}
+		}
+		return sb.String()
+	}
+	var obj struct {
+		Output  string `json:"output"`
+		Text    string `json:"text"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(b, &obj) == nil {
+		if obj.Output != "" {
+			return obj.Output
+		}
+		if obj.Text != "" {
+			return obj.Text
+		}
+		var sb strings.Builder
+		for _, c := range obj.Content {
+			if c.Text != "" {
+				if sb.Len() > 0 {
+					sb.WriteByte('\n')
+				}
+				sb.WriteString(c.Text)
+			}
+		}
+		return sb.String()
+	}
+	return ""
 }
 
 // call sends a request and waits for its response.

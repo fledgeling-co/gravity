@@ -430,7 +430,8 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 				ch <- tui.EvErr{Err: err}
 				return
 			}
-			tr := &turnTracker{ws: convo.ws, before: map[string]string{}}
+			hist, editHist, turn := convo.begin()
+			tr := &turnTracker{ws: convo.ws, before: map[string]string{}, existed: map[string]bool{}}
 			activeMu.Lock()
 			activeCh, activeTracker = ch, tr
 			activeMu.Unlock()
@@ -441,11 +442,12 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 			}()
 
 			if tuiSession != nil {
-				_ = tuiSession.Append(session.Event{Type: session.EventUserTurn, Turn: convo.turn + 1, Data: map[string]any{"text": promptText, "backend": "agy-drive"}})
+				_ = tuiSession.Append(session.Event{Type: session.EventUserTurn, Turn: turn, Data: map[string]any{"text": promptText, "backend": "agy-drive"}})
 			}
 
 			var updMu sync.Mutex
 			startedAt := map[string]time.Time{}
+			callByID := map[string]model.FunctionCall{}
 			finished := map[string]bool{}
 			c.OnUpdate = func(u agydrive.Update) {
 				switch u.Kind {
@@ -460,6 +462,7 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 					updMu.Lock()
 					if u.ToolCallID != "" {
 						startedAt[u.ToolCallID] = time.Now()
+						callByID[u.ToolCallID] = call
 					}
 					updMu.Unlock()
 					ch <- tui.EvToolStart{Name: name, Args: u.ToolArgs}
@@ -473,18 +476,27 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 						return
 					}
 					var dur time.Duration
+					prevCall := model.FunctionCall{}
 					if u.ToolCallID != "" {
 						finished[u.ToolCallID] = true
 						if st, ok := startedAt[u.ToolCallID]; ok {
 							dur = time.Since(st)
 						}
+						prevCall = callByID[u.ToolCallID]
 					}
 					updMu.Unlock()
 					name := stripGravityToolName(u.ToolName)
+					if name == "" {
+						name = prevCall.Name
+					}
+					args := u.ToolArgs
+					if len(args) == 0 {
+						args = prevCall.Args
+					}
 					isErr := u.ToolStatus == "failed"
-					call := model.FunctionCall{Name: name, Args: u.ToolArgs}
-					res := runtime.ToolResult{IsError: isErr}
-					ch <- tui.EvTool{Name: name, Args: u.ToolArgs, IsError: isErr, Dur: dur, Diff: tr.diff(call, res)}
+					call := model.FunctionCall{Name: name, Args: args}
+					res := runtime.ToolResult{Output: u.ToolOutput, IsError: isErr}
+					ch <- tui.EvTool{Name: name, Args: args, Output: u.ToolOutput, IsError: isErr, Dur: dur, Diff: tr.diff(call, res)}
 					tr.note(call, res)
 				case "usage_update":
 					if u.UsageUsed > 0 {
@@ -504,10 +516,18 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 			defer stopCancel()
 
 			res, perr := c.PromptFull(rctx, sessionID, promptText)
+			// Always record any file edits made before exit/error so /rewind can undo them.
+			tr.recordEdits(editHist, turn)
 			if perr != nil {
+				convo.commit(hist)
 				ch <- tui.EvErr{Err: perr}
 				return
 			}
+			nextHist := append(append([]model.Content{}, hist...),
+				model.Content{Role: model.RoleUser, Parts: []model.Part{{Text: promptText}}},
+				model.Content{Role: model.RoleModel, Parts: []model.Part{{Text: res.Text}}},
+			)
+			convo.commit(nextHist)
 			if res.Usage.TotalTokens > 0 {
 				ch <- tui.EvUsage{
 					Tokens:     res.Usage.TotalTokens,

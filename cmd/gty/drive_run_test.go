@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -343,5 +345,81 @@ func TestTUIDriveRunnerStreamsApprovesAndResetsOnModeChange(t *testing.T) {
 	cleanupRunner()
 	if closes != 2 {
 		t.Fatalf("cleanup must close the active ACP session (want 2 total closes, got %d)", closes)
+	}
+}
+
+func TestTUIDriveRunnerToolOutputAndRewindParity(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	cwd := t.TempDir()
+	target := filepath.Join(cwd, "note.txt")
+	if err := os.WriteFile(target, []byte("original line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	convo := newTuiConvo(cwd)
+	set := tuiSettings{
+		mode:  func() string { return "accept-edits" },
+		model: func() string { return defaultModel },
+		think: func() string { return "" },
+	}
+	runner, cleanup := tuiDriveRunnerWithSpawner(cwd, set, convo, func(ctx context.Context, m, _ string) (*agydrive.Client, string, func(), error) {
+		agentIn, clientOut := io.Pipe()
+		clientIn, agentOut := io.Pipe()
+		go func() {
+			sc := bufio.NewScanner(agentIn)
+			write := func(v any) {
+				b, _ := json.Marshal(v)
+				_, _ = agentOut.Write(append(b, '\n'))
+			}
+			for sc.Scan() {
+				var msg struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+				}
+				if json.Unmarshal(sc.Bytes(), &msg) != nil {
+					continue
+				}
+				if msg.Method == "session/prompt" {
+					write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+						"update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": "e1", "name": "mcp_gravity_edit", "args": map[string]any{"path": "note.txt"}, "status": "in_progress"},
+					}})
+					// Give client a moment to record pre-edit snapshot, then mutate note.txt as __acp-tools would.
+					time.Sleep(25 * time.Millisecond)
+					_ = os.WriteFile(target, []byte("edited line\n"), 0o644)
+					write(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+						"update": map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "completed", "rawOutput": "edited note.txt (+1 -1)"},
+					}})
+					write(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"stopReason": "end_turn"}})
+				}
+			}
+		}()
+		c, rd := agydrive.New(clientIn, clientOut)
+		rctx, cancel := context.WithCancel(context.Background())
+		go func() { _ = rd.Run(rctx) }()
+		return c, "sid-rw", func() { cancel(); _ = clientOut.Close(); _ = agentOut.Close() }, nil
+	})
+	defer cleanup()
+
+	var sawOutput string
+	var sawDiff bool
+	for ev := range runner(context.Background(), "edit note.txt") {
+		if e, ok := ev.(tui.EvTool); ok {
+			sawOutput = e.Output
+			sawDiff = len(e.Diff) > 0
+		}
+	}
+	if sawOutput != "edited note.txt (+1 -1)" {
+		t.Fatalf("EvTool.Output = %q, want parsed tool output", sawOutput)
+	}
+	if !sawDiff {
+		t.Fatal("expected EvTool.Diff populated via stored callByID args even when tool_call_update omits args")
+	}
+	// /rewind must restore note.txt back to "original line\n".
+	msg, err := convo.rewind()
+	if err != nil || !strings.Contains(msg, "rewound") {
+		t.Fatalf("convo.rewind() = %q, err=%v", msg, err)
+	}
+	after, _ := os.ReadFile(target)
+	if string(after) != "original line\n" {
+		t.Fatalf("after /rewind note.txt = %q, want %q", string(after), "original line\n")
 	}
 }

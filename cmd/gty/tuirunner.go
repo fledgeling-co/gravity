@@ -35,9 +35,13 @@ type tuiSettings struct {
 func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (model.Transport, error), mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), set tuiSettings, convo *tuiConvo) tui.Runner {
 	tuiSession, tuiSessionID := startSession(cwd)
 	convo.sess = tuiSession // save the conversation for resume (TUI-15)
-	tuiEnv := envSnapshot(cwd)
+	var (
+		envOnce sync.Once
+		tuiEnv  string
+	)
 	reg := model.NewRegistry()
 	return func(rctx context.Context, promptText string) <-chan tui.SessionEvent {
+		envOnce.Do(func() { tuiEnv = envSnapshot(cwd) }) // lazy so TUI frame 1 is not stalled by a shell subprocess (PERF-1, LOOP-7)
 		ch := make(chan tui.SessionEvent, 64)
 		mode := runtime.PermissionMode(set.mode())
 		modelID := set.model()
@@ -231,6 +235,7 @@ type turnTracker struct {
 	ws       *workspace.Workspace
 	mu       sync.Mutex
 	before   map[string]string // path → content before this turn's first edit
+	existed  map[string]bool   // path → whether the file existed before this turn
 	changed  []string
 	verified string
 }
@@ -256,14 +261,41 @@ func (t *turnTracker) snapshot(c model.FunctionCall) {
 		return
 	}
 	path := argOf(c, "path")
-	cur, _ := t.read(path)
+	cur, ok := t.read(path)
 	pending.Store(t.key(c), cur)
 	t.mu.Lock()
+	if t.existed == nil {
+		t.existed = map[string]bool{}
+	}
 	if _, seen := t.before[path]; !seen {
 		t.before[path] = cur
+		t.existed[path] = ok
 		t.changed = append(t.changed, path)
 	}
 	t.mu.Unlock()
+}
+
+// recordEdits records pre-edit snapshots and post-edit content hashes into
+// editHist so /rewind restores files edited in a MODEL-9 drive-agy turn too
+// (EDIT-10, SESS-3).
+func (t *turnTracker) recordEdits(h *edit.History, turn int) {
+	if h == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, p := range t.changed {
+		after, existsAfter := t.read(p)
+		pre := t.before[p]
+		existedBefore := t.existed[p]
+		if existedBefore == existsAfter && after == pre {
+			continue
+		}
+		h.Record(p, turn, []byte(pre), existedBefore)
+		if existsAfter {
+			h.NoteWrite(p, []byte(after))
+		}
+	}
 }
 
 func (t *turnTracker) key(c model.FunctionCall) string {
