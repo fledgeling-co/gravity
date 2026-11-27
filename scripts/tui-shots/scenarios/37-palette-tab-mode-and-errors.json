@@ -1,0 +1,118 @@
+{
+ "name": "37-palette-tab-mode-and-errors",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [],
+ "steps": [
+  [
+   "type",
+   "/mo"
+  ],
+  [
+   "key",
+   "tab"
+  ],
+  [
+   "shot",
+   "tabbed"
+  ],
+  [
+   "key",
+   "esc"
+  ],
+  [
+   "type",
+   "/mode plan"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "plan-mode"
+  ],
+  [
+   "type",
+   "/mode bogus"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "bad-mode"
+  ],
+  [
+   "type",
+   "/think low"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "think-low"
+  ],
+  [
+   "type",
+   "/think invalid"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "bad-think"
+  ],
+  [
+   "type",
+   "/nonexistent"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "unknown-cmd"
+  ]
+ ],
+ "expect": {
+  "tabbed": [
+   "/mod"
+  ],
+  "plan-mode": [
+   "plan"
+  ],
+  "bad-mode": [
+   "unknown mode bogus"
+  ],
+  "think-low": [
+   "thinking: low"
+  ],
+  "bad-think": [
+   "not supported"
+  ],
+  "unknown-cmd": [
+   "unknown command /nonexistent"
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ]
+}

@@ -1,0 +1,286 @@
+{
+ "name": "36-approval-scopes-and-decline",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [
+  [
+   {
+    "call": {
+     "name": "view_file",
+     "args": {
+      "path": "routes/auth.ts"
+     }
+    }
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ],
+  [
+   {
+    "call": {
+     "name": "edit",
+     "args": {
+      "path": "routes/auth.ts",
+      "edits": [
+       {
+        "target": "import { Router } from 'express'\n",
+        "replacement": "import { Router } from 'express'\nimport { rateLimit } from '../mw/limit'\n"
+       },
+       {
+        "target": "r.post('/login', loginHandler)",
+        "replacement": "const loginLimit = rateLimit({ max: 5, window: '1m' })\nr.post('/login', loginLimit, loginHandler)"
+       }
+      ]
+     }
+    }
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ],
+  [
+   {
+    "call": {
+     "name": "run_command",
+     "args": {
+      "command": "echo first-ok"
+     }
+    }
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ],
+  [
+   {
+    "call": {
+     "name": "run_command",
+     "args": {
+      "command": "echo second-auto"
+     }
+    }
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ],
+  [
+   {
+    "call": {
+     "name": "run_command",
+     "args": {
+      "command": "rm -rf build"
+     }
+    }
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ],
+  [
+   {
+    "call": {
+     "name": "run_command",
+     "args": {
+      "command": "echo saved-rule"
+     }
+    }
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ],
+  [
+   {
+    "text": "Rule saved and command ran."
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ]
+ ],
+ "steps": [
+  [
+   "type",
+   "edit auth and run tests"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait",
+   1.0
+  ],
+  [
+   "shot",
+   "edit-asked"
+  ],
+  [
+   "type",
+   "n"
+  ],
+  [
+   "wait",
+   1.0
+  ],
+  [
+   "shot",
+   "edit-declined"
+  ],
+  [
+   "type",
+   "run checks then clean"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait",
+   1.0
+  ],
+  [
+   "shot",
+   "cmd-asked"
+  ],
+  [
+   "type",
+   "2"
+  ],
+  [
+   "wait",
+   1.6
+  ],
+  [
+   "shot",
+   "destructive-still-asked"
+  ],
+  [
+   "key",
+   "esc"
+  ],
+  [
+   "wait",
+   1.0
+  ],
+  [
+   "shot",
+   "destructive-declined"
+  ],
+  [
+   "key",
+   "shift+tab"
+  ],
+  [
+   "key",
+   "shift+tab"
+  ],
+  [
+   "key",
+   "shift+tab"
+  ],
+  [
+   "key",
+   "shift+tab"
+  ],
+  [
+   "type",
+   "run echo rule"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait",
+   1.0
+  ],
+  [
+   "shot",
+   "rule-asked"
+  ],
+  [
+   "type",
+   "3"
+  ],
+  [
+   "wait",
+   1.2
+  ],
+  [
+   "shot",
+   "rule-saved"
+  ]
+ ],
+ "expect": {
+  "edit-asked": [
+   "Do you want to make this edit?",
+   "routes/auth.ts"
+  ],
+  "edit-declined": [
+   "declined",
+   "Stopped"
+  ],
+  "cmd-asked": [
+   "echo first-ok",
+   "don't ask again"
+  ],
+  "destructive-still-asked": [
+   "rm -rf build",
+   "destructive"
+  ],
+  "destructive-declined": [
+   "declined",
+   "Stopped"
+  ],
+  "rule-asked": [
+   "echo saved-rule",
+   "add an allow rule to policy"
+  ],
+  "rule-saved": [
+   "allow rule added",
+   "Rule saved"
+  ]
+ },
+ "reject": {
+  "destructive-still-asked": [
+   "don't ask again"
+  ]
+ },
+ "args": [
+  "--no-splash"
+ ]
+}

@@ -1,0 +1,129 @@
+{
+ "name": "41-background-jobs-and-topic",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [
+  [
+   {
+    "call": {
+     "name": "update_topic",
+     "args": {
+      "title": "Dev server",
+      "summary": "launching background listener"
+     }
+    }
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ],
+  [
+   {
+    "call": {
+     "name": "run_command",
+     "args": {
+      "command": "sleep 20",
+      "background": true
+     }
+    }
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ],
+  [
+   {
+    "text": "Background server started."
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ]
+ ],
+ "steps": [
+  [
+   "key",
+   "shift+tab"
+  ],
+  [
+   "key",
+   "shift+tab"
+  ],
+  [
+   "type",
+   "start dev server"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait",
+   1.5
+  ],
+  [
+   "shot",
+   "started"
+  ],
+  [
+   "type",
+   "/jobs"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "listed"
+  ],
+  [
+   "type",
+   "/jobs stop job1"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "stopped"
+  ]
+ ],
+ "expect": {
+  "started": [
+   "Dev server",
+   "Background server started"
+  ],
+  "listed": [
+   "job1",
+   "running"
+  ],
+  "stopped": [
+   "stopped job1"
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ]
+}

@@ -402,6 +402,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyEsc:
 		switch {
+		case m.capturingKey && !m.needKey():
+			m.capturingKey = false
+			m.authStatus = ""
+			m.ta.Reset()
 		case len(m.palette) > 0:
 			m.ta.Reset()
 			m.palette = nil

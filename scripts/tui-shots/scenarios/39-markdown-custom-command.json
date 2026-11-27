@@ -1,0 +1,69 @@
+{
+ "name": "39-markdown-custom-command",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "README.md": "# app\n",
+   ".gravity/commands/deploy.md": "---\ndescription: deploy service to env\n---\nPrepare release checklist for target environment."
+  }
+ },
+ "model": [
+  [
+   {
+    "text": "Checklist ready for staging deploy."
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ]
+ ],
+ "steps": [
+  [
+   "type",
+   "/dep"
+  ],
+  [
+   "shot",
+   "in-palette"
+  ],
+  [
+   "key",
+   "esc"
+  ],
+  [
+   "type",
+   "/deploy staging"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait",
+   1.2
+  ],
+  [
+   "shot",
+   "ran"
+  ]
+ ],
+ "expect": {
+  "in-palette": [
+   "/deploy",
+   "deploy service"
+  ],
+  "ran": [
+   "Checklist ready for staging deploy."
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ]
+}

@@ -1,0 +1,191 @@
+{
+ "name": "38-all-slash-commands",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [],
+ "steps": [
+  [
+   "type",
+   "/agents"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "agents"
+  ],
+  [
+   "type",
+   "/policy rm -rf /"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "policy"
+  ],
+  [
+   "type",
+   "/mcp"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "mcp"
+  ],
+  [
+   "type",
+   "/plan"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "plan"
+  ],
+  [
+   "type",
+   "/jobs"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "jobs"
+  ],
+  [
+   "type",
+   "/fork"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "fork-empty"
+  ],
+  [
+   "type",
+   "/compact"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "compact-empty"
+  ],
+  [
+   "type",
+   "/image"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "image-usage"
+  ],
+  [
+   "type",
+   "/analyze"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "analyze-usage"
+  ],
+  [
+   "type",
+   "/tts hi"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "tts-err"
+  ],
+  [
+   "type",
+   "/clear"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "cleared"
+  ]
+ ],
+ "expect": {
+  "agents": [
+   "explore",
+   "worker",
+   "review"
+  ],
+  "policy": [
+   "destructive: yes"
+  ],
+  "plan": [
+   "no plan yet"
+  ],
+  "jobs": [
+   "no background jobs"
+  ],
+  "fork-empty": [
+   "forked session"
+  ],
+  "compact-empty": [
+   "nothing to compact"
+  ],
+  "image-usage": [
+   "needs a prompt"
+  ],
+  "analyze-usage": [
+   "needs a file path"
+  ],
+  "tts-err": [
+   "gemini-api"
+  ],
+  "cleared": [
+   "cleared"
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ],
+ "env": {
+  "GEMINI_API_BIN": "/nonexistent/gemini-api"
+ }
+}

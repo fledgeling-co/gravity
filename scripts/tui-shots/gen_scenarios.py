@@ -261,6 +261,165 @@ scenario("31-cli-auth-list", [["wait", 1.0], ["shot", "auth"]], args=["auth", "l
          expect={"auth": ["api-key"]})
 scenario("32-cli-usage", [["wait", 1.0], ["shot", "usage"]], args=["usage"], expect={"usage": ["api-key"]})
 
+# --- exhaustive interactive TUI validation (scenarios 35..44) ------------------------------
+scenario("35-login-masked-and-esc", [
+    ["type", "/login"], ["key", "enter"], ["shot", "prompt"],
+    ["type", "secret-test-key"], ["shot", "masked"],
+    ["key", "esc"], ["shot", "cancelled"],
+], args=["--no-splash"],
+    expect={"prompt": ["Paste your Gemini API key"], "masked": ["•••••"], "cancelled": ["tab accept"]},
+    reject={"masked": ["secret-test-key"], "cancelled": ["Paste your Gemini API key"]})
+
+scenario("36-approval-scopes-and-decline", [
+    # 1. Edit approval in ask mode -> decline via 'n' (stops turn immediately)
+    ["type", "edit auth and run tests"], ["key", "enter"], ["wait", 1.0], ["shot", "edit-asked"],
+    ["type", "n"], ["wait", 1.0], ["shot", "edit-declined"],
+    # 2. First bash command -> press '2' (ApproveSession), second runs auto, destructive STILL asks -> Esc declines
+    ["type", "run checks then clean"], ["key", "enter"], ["wait", 1.0], ["shot", "cmd-asked"],
+    ["type", "2"], ["wait", 1.6], ["shot", "destructive-still-asked"],
+    ["key", "esc"], ["wait", 1.0], ["shot", "destructive-declined"],
+    # 3. Reset autoApprove via mode cycle, approve with policy rule ('3')
+    ["key", "shift+tab"], ["key", "shift+tab"], ["key", "shift+tab"], ["key", "shift+tab"],
+    ["type", "run echo rule"], ["key", "enter"], ["wait", 1.0], ["shot", "rule-asked"],
+    ["type", "3"], ["wait", 1.2], ["shot", "rule-saved"],
+], args=["--no-splash"], model=[
+    # Turn 1: view + edit (declined -> turn stops cleanly without calling model again)
+    [{"call": {"name": "view_file", "args": {"path": "routes/auth.ts"}}}, usage()],
+    [{"call": EDIT}, usage()],
+    # Turn 2: safe cmd 1 (approved for session) -> safe cmd 2 (auto) -> destructive rm -rf (still asks, declined -> stops)
+    [{"call": {"name": "run_command", "args": {"command": "echo first-ok"}}}, usage()],
+    [{"call": {"name": "run_command", "args": {"command": "echo second-auto"}}}, usage()],
+    [{"call": {"name": "run_command", "args": {"command": "rm -rf build"}}}, usage()],
+    # Turn 3: cmd approved with policy rule -> final reply
+    [{"call": {"name": "run_command", "args": {"command": "echo saved-rule"}}}, usage()],
+    [{"text": "Rule saved and command ran."}, usage()],
+], expect={
+    "edit-asked": ["Do you want to make this edit?", "routes/auth.ts"],
+    "edit-declined": ["declined", "Stopped"],
+    "cmd-asked": ["echo first-ok", "don't ask again"],
+    "destructive-still-asked": ["rm -rf build", "destructive"],
+    "destructive-declined": ["declined", "Stopped"],
+    "rule-asked": ["echo saved-rule", "add an allow rule to policy"],
+    "rule-saved": ["allow rule added", "Rule saved"],
+}, reject={"destructive-still-asked": ["don't ask again"]})
+
+scenario("37-palette-tab-mode-and-errors", [
+    ["type", "/mo"], ["key", "tab"], ["shot", "tabbed"],
+    ["key", "esc"],
+    ["type", "/mode plan"], ["key", "enter"], ["shot", "plan-mode"],
+    ["type", "/mode bogus"], ["key", "enter"], ["shot", "bad-mode"],
+    ["type", "/think low"], ["key", "enter"], ["shot", "think-low"],
+    ["type", "/think invalid"], ["key", "enter"], ["shot", "bad-think"],
+    ["type", "/nonexistent"], ["key", "enter"], ["shot", "unknown-cmd"],
+], args=["--no-splash"], expect={
+    "tabbed": ["/mod"],
+    "plan-mode": ["plan"],
+    "bad-mode": ["unknown mode bogus"],
+    "think-low": ["thinking: low"],
+    "bad-think": ["not supported"],
+    "unknown-cmd": ["unknown command /nonexistent"],
+})
+
+scenario("38-all-slash-commands", [
+    ["type", "/agents"], ["key", "enter"], ["shot", "agents"],
+    ["type", "/policy rm -rf /"], ["key", "enter"], ["shot", "policy"],
+    ["type", "/mcp"], ["key", "enter"], ["shot", "mcp"],
+    ["type", "/plan"], ["key", "enter"], ["shot", "plan"],
+    ["type", "/jobs"], ["key", "enter"], ["shot", "jobs"],
+    ["type", "/fork"], ["key", "enter"], ["shot", "fork-empty"],
+    ["type", "/compact"], ["key", "enter"], ["shot", "compact-empty"],
+    ["type", "/image"], ["key", "enter"], ["shot", "image-usage"],
+    ["type", "/analyze"], ["key", "enter"], ["shot", "analyze-usage"],
+    ["type", "/tts hi"], ["key", "enter"], ["shot", "tts-err"],
+    ["type", "/clear"], ["key", "enter"], ["shot", "cleared"],
+], args=["--no-splash"], env={"GEMINI_API_BIN": "/nonexistent/gemini-api"}, expect={
+    "agents": ["explore", "worker", "review"],
+    "policy": ["destructive: yes"],
+    "plan": ["no plan yet"],
+    "jobs": ["no background jobs"],
+    "fork-empty": ["forked session"],
+    "compact-empty": ["nothing to compact"],
+    "image-usage": ["needs a prompt"],
+    "analyze-usage": ["needs a file path"],
+    "tts-err": ["gemini-api"],
+    "cleared": ["cleared"],
+})
+
+scenario("39-markdown-custom-command", [
+    ["type", "/dep"], ["shot", "in-palette"],
+    ["key", "esc"],
+    ["type", "/deploy staging"], ["key", "enter"], ["wait", 1.2], ["shot", "ran"],
+], args=["--no-splash"],
+    workspace={"files": {
+        "README.md": "# app\n",
+        ".gravity/commands/deploy.md": "---\ndescription: deploy service to env\n---\nPrepare release checklist for target environment.",
+    }},
+    model=[[{"text": "Checklist ready for staging deploy."}, usage()]],
+    expect={"in-palette": ["/deploy", "deploy service"], "ran": ["Checklist ready for staging deploy."]})
+
+scenario("40-plugins-panel-actions", [
+    ["type", "/plugins"], ["key", "enter"], ["shot", "open"],
+    ["type", "a"], ["shot", "toggled"],
+    ["type", "r"], ["shot", "refreshed"],
+    ["type", "u"], ["shot", "updated"],
+    ["type", "q"], ["shot", "closed-q"],
+    ["type", "/skills"], ["key", "enter"], ["shot", "skills-open"],
+    ["key", "esc"],
+    ["type", "/marketplaces"], ["key", "enter"], ["shot", "mkts-open"],
+    ["key", "esc"], ["shot", "done"],
+], args=["--no-splash"], expect={
+    "open": ["plugins", "auto-update off"],
+    "toggled": ["auto-update on"],
+    "refreshed": ["refreshed"],
+    "closed-q": ["tab accept"],
+    "skills-open": ["skills"],
+    "mkts-open": ["marketplaces"],
+})
+
+scenario("41-background-jobs-and-topic", [
+    ["key", "shift+tab"], ["key", "shift+tab"],
+    ["type", "start dev server"], ["key", "enter"], ["wait", 1.5], ["shot", "started"],
+    ["type", "/jobs"], ["key", "enter"], ["shot", "listed"],
+    ["type", "/jobs stop job1"], ["key", "enter"], ["shot", "stopped"],
+], args=["--no-splash"], model=[
+    [{"call": {"name": "update_topic", "args": {"title": "Dev server", "summary": "launching background listener"}}}, usage()],
+    [{"call": {"name": "run_command", "args": {"command": "sleep 20", "background": True}}}, usage()],
+    [{"text": "Background server started."}, usage()],
+], expect={
+    "started": ["Dev server", "Background server started"],
+    "listed": ["job1", "running"],
+    "stopped": ["stopped job1"],
+})
+
+scenario("42-advanced-input-and-ctrlc", [
+    ["type", "first line"], ["key", "ctrl+j"], ["type", "second line"], ["shot", "multiline"],
+    ["key", "ctrl+c"], ["shot", "ctrlc-cleared"],
+    ["type", "one two three"], ["key", "alt+left"], ["key", "ctrl+w"], ["shot", "word-del"],
+    ["key", "ctrl+e"], ["type", " end"], ["key", "ctrl+a"], ["key", "ctrl+k"], ["shot", "killed"],
+], args=["--no-splash"], expect={
+    "multiline": ["first line", "second line"],
+    "word-del": ["one three"],
+}, reject={"ctrlc-cleared": ["first line"], "killed": ["one three"]})
+
+scenario("43-no-color-accessibility", [
+    ["type", "hello"], ["key", "enter"], ["wait", 1.0], ["shot", "done"],
+], args=["--no-splash"], env={"NO_COLOR": "1"},
+    model=[[{"text": "Accessible plain response."}, usage()]],
+    expect={"done": ["gravity", "Accessible plain response.", "tab accept"]})
+
+scenario("44-multi-turn-fork-and-cost", [
+    ["type", "turn one"], ["key", "enter"], ["wait", 1.0],
+    ["type", "turn two"], ["key", "enter"], ["wait", 1.0],
+    ["type", "/fork branch-a"], ["key", "enter"], ["shot", "forked"],
+    ["type", "/cost"], ["key", "enter"], ["shot", "cost"],
+], args=["--no-splash"], model=[
+    [{"text": "Answer one."}, usage(1000, 100)],
+    [{"text": "Answer two."}, usage(1200, 150)],
+], expect={
+    "forked": ["forked session", "branch-a"],
+    "cost": ["this session", "tokens"],
+})
+
 os.makedirs(OUT, exist_ok=True)
 for f in os.listdir(OUT):
     if f.endswith(".json"):
