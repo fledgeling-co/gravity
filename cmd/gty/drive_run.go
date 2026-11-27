@@ -2,17 +2,27 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/lprhodes/gravity/internal/agydrive"
+	"github.com/lprhodes/gravity/internal/ctx"
+	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/lprhodes/gravity/internal/protocol"
 	"github.com/lprhodes/gravity/internal/runtime"
+	"github.com/lprhodes/gravity/internal/session"
+	"github.com/lprhodes/gravity/internal/tui"
 )
 
 // driveAgyEnabled reports whether the subscription path drives the real agy binary
-// (MODEL-9) — the default — rather than the present-as-agy reconstruct transport.
-// subscription.drive_agy=false selects the reconstruct fallback.
+// (MODEL-9) — the default — rather than the reconstruct transport.
+// subscription.drive_agy=false selects the reconstruct fallback explicitly.
 func driveAgyEnabled() bool { return setting("subscription.drive_agy") != "false" }
 
 // coreToolNames is the names of gravity's core action surface: what __acp-tools
@@ -26,61 +36,465 @@ func coreToolNames() []string {
 	return names
 }
 
+// stripGravityToolName strips agy's MCP server namespace prefix so Gravity's
+// renderers (TUI, stream-json, session log) show Gravity's own tool names.
+func stripGravityToolName(name string) string {
+	for _, prefix := range []string{"mcp_gravity_", "gravity__", "gravity/", "gravity."} {
+		if strings.HasPrefix(name, prefix) {
+			return strings.TrimPrefix(name, prefix)
+		}
+	}
+	return name
+}
+
+// driveJSONResult mirrors runtime's headless JSON result shape so callers
+// consuming --output-format=json get identical fields on MODEL-9 and direct runs.
+type driveJSONResult struct {
+	Outcome  string `json:"outcome"`
+	ExitCode int    `json:"exit_code"`
+	Text     string `json:"text,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	Turns    int    `json:"turns"`
+	Usage    struct {
+		Input  int `json:"input"`
+		Output int `json:"output"`
+		Cached int `json:"cached"`
+	} `json:"usage"`
+}
+
 // runDriveAgy carries out a headless run by driving the real agy binary over ACP
 // (MODEL-9). agy makes the model calls, so the request to Google is genuinely
 // agy's — real transport, real telemetry, nothing reconstructed. It drives agy
-// against its REAL ~/.gemini (so auth, folder trust and MCP work natively) and
+// against its real ~/.gemini (so auth, folder trust and MCP work natively) and
 // adds gravity's tools over the ACP session, steering agy to them with the prompt
-// addendum. The permission layer is the control: skip-permissions stays off and
-// AllowOnly admits only gravity's own tools, so agy's built-ins and the user's
-// other MCP tools are refused at approval even though they are present. It returns
-// a gravity exit code.
-func runDriveAgy(cwd, userPrompt, mode string) int {
+// addendum. Skip-permissions stays off, NewSession enforces ACP "default" ask
+// mode fail-closed, and AllowOnly admits only gravity's own tools. Supports text,
+// json and stream-json output formats, session persistence (SESS-1), and --review
+// (VER-2).
+func runDriveAgy(cwd, userPrompt, mode string, format runtime.OutputFormat, review bool, w io.Writer) int {
 	agyPath := agyBinaryPath()
 	if agyPath == "" {
-		fmt.Fprintln(os.Stderr, "gty: cannot drive agy: the agy binary was not found (set subscription.drive_agy=false to use the reconstruct path)")
-		return outcome.ExitError
+		return emitDriveError(format, w, "cannot drive agy: the agy binary was not found (set subscription.drive_agy=false to use the reconstruct path)")
 	}
 	gtyPath, err := os.Executable()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "gty:", err)
-		return outcome.ExitError
+		return emitDriveError(format, w, err.Error())
 	}
 
 	ctx := context.Background()
-	// Real ~/.gemini (empty geminiDir), skip-permissions OFF: agy announces each
-	// tool run as a permission request, and AllowOnly admits only gravity's tools.
 	sess, err := agydrive.Spawn(ctx, agyPath, "", false)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "gty:", err)
-		return outcome.ExitError
+		return emitDriveError(format, w, err.Error())
 	}
 	defer func() { _ = sess.Close() }()
 
-	c := sess.Client
-	c.OnPermission = agydrive.AllowOnly("gravity", coreToolNames()...)
-
-	if _, err := c.Initialize(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "gty: agy initialize failed:", err)
-		return outcome.ExitError
+	recSess, _ := startSession(cwd)
+	if recSess != nil {
+		defer recSess.Close()
 	}
-	// gravity's tools are added over the ACP session (not the user's config), so
-	// the user's real setup is untouched; the prompt addendum steers agy to them.
+
 	servers := []agydrive.MCPServer{{
 		Name:    "gravity",
 		Command: gtyPath,
 		Args:    []string{"__acp-tools", "--cwd", cwd, "--mode", mode},
 	}}
+	code := runDriveAgyClient(ctx, sess.Client, cwd, servers, userPrompt, format, w, recSess)
+	if review && code == outcome.ExitDone {
+		out := runDriveReview(ctx, agyPath, gtyPath, cwd, userPrompt)
+		if format == runtime.FormatText {
+			fmt.Fprintln(w, out)
+		}
+	}
+	return code
+}
+
+// runDriveAgyClient drives an already-wired ACP client through initialize,
+// session/new, and session/prompt, rendering text, json or stream-json to w and
+// recording events to recSess when non-nil. Separated from Spawn so tests drive
+// it end-to-end against a fake ACP agent.
+func runDriveAgyClient(ctx context.Context, c *agydrive.Client, cwd string, servers []agydrive.MCPServer, userPrompt string, format runtime.OutputFormat, w io.Writer, recSess *session.Session) int {
+	c.OnPermission = agydrive.AllowOnly("gravity", coreToolNames()...)
+
+	var pw *protocol.Writer
+	if format == runtime.FormatStreamJSON {
+		pw = protocol.NewWriter(w)
+		_ = pw.TurnStart(1)
+	}
+	if recSess != nil {
+		_ = recSess.Append(session.Event{Type: session.EventUserTurn, Turn: 1, Data: map[string]any{"text": userPrompt, "backend": "agy-drive"}})
+	}
+
+	var mu sync.Mutex
+	reported := map[string]bool{}
+	c.OnUpdate = func(u agydrive.Update) {
+		switch u.Kind {
+		case "agent_message_chunk":
+			if pw != nil && u.Text != "" {
+				_ = pw.ModelDelta(1, u.Text)
+			}
+		case "tool_call":
+			name := stripGravityToolName(u.ToolName)
+			if pw != nil {
+				_ = pw.ToolCall(1, name, u.ToolArgs)
+			}
+			if recSess != nil {
+				_ = recSess.Append(session.Event{Type: session.EventToolCall, Turn: 1, Data: map[string]any{"name": name, "args": u.ToolArgs}})
+			}
+		case "tool_call_update":
+			if u.ToolStatus != "completed" && u.ToolStatus != "failed" {
+				return
+			}
+			mu.Lock()
+			if u.ToolCallID != "" && reported[u.ToolCallID] {
+				mu.Unlock()
+				return
+			}
+			if u.ToolCallID != "" {
+				reported[u.ToolCallID] = true
+			}
+			mu.Unlock()
+			name := stripGravityToolName(u.ToolName)
+			ok := u.ToolStatus == "completed"
+			if pw != nil {
+				_ = pw.ToolResult(1, name, ok, 0, "")
+			}
+			if recSess != nil {
+				_ = recSess.Append(session.Event{Type: session.EventToolResult, Turn: 1, Data: map[string]any{"name": name, "ok": ok}})
+			}
+		}
+	}
+
+	if _, err := c.Initialize(ctx); err != nil {
+		return emitDriveErrorStream(format, w, pw, recSess, "agy initialize failed: "+err.Error())
+	}
 	sid, err := c.NewSession(ctx, cwd, servers, agydrive.ToolGuidance)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "gty: agy session failed:", err)
-		return outcome.ExitError
+		return emitDriveErrorStream(format, w, pw, recSess, "agy session failed: "+err.Error())
 	}
-	text, _, err := c.Prompt(ctx, sid, userPrompt)
+	res, err := c.PromptFull(ctx, sid, userPrompt)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "gty: agy prompt failed:", err)
-		return outcome.ExitError
+		return emitDriveErrorStream(format, w, pw, recSess, "agy prompt failed: "+err.Error())
 	}
-	fmt.Fprintln(os.Stdout, text)
+
+	if recSess != nil {
+		if res.Text != "" {
+			_ = recSess.Append(session.Event{Type: session.EventModelDelta, Turn: 1, Data: map[string]any{"text": res.Text}})
+		}
+		if res.Usage.TotalTokens > 0 {
+			_ = recSess.Append(session.Event{Type: session.EventUsage, Turn: 1, Data: map[string]any{
+				"input": res.Usage.InputTokens, "output": res.Usage.OutputTokens, "cached": res.Usage.CachedReadTokens,
+			}})
+		}
+		_ = recSess.Append(session.Event{Type: session.EventOutcome, Turn: 1, Data: map[string]any{"outcome": string(outcome.Done)}})
+	}
+
+	switch format {
+	case runtime.FormatStreamJSON:
+		if res.Usage.TotalTokens > 0 {
+			_ = pw.Usage(1, res.Usage.InputTokens, res.Usage.CachedReadTokens, res.Usage.OutputTokens, res.Usage.ThoughtTokens, 0)
+		}
+		_ = pw.Outcome(1, string(outcome.Done), outcome.ExitDone, "")
+	case runtime.FormatJSON:
+		var out driveJSONResult
+		out.Outcome = string(outcome.Done)
+		out.ExitCode = outcome.ExitDone
+		out.Text = res.Text
+		out.Turns = 1
+		out.Usage.Input = res.Usage.InputTokens
+		out.Usage.Output = res.Usage.OutputTokens
+		out.Usage.Cached = res.Usage.CachedReadTokens
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(out)
+	default:
+		fmt.Fprintln(w, res.Text)
+	}
 	return outcome.ExitDone
+}
+
+func emitDriveError(format runtime.OutputFormat, w io.Writer, msg string) int {
+	return emitDriveErrorStream(format, w, nil, nil, msg)
+}
+
+func emitDriveErrorStream(format runtime.OutputFormat, w io.Writer, pw *protocol.Writer, recSess *session.Session, msg string) int {
+	if recSess != nil {
+		_ = recSess.Append(session.Event{Type: session.EventOutcome, Turn: 1, Data: map[string]any{"outcome": string(outcome.Error), "reason": msg}})
+	}
+	switch format {
+	case runtime.FormatStreamJSON:
+		if pw == nil {
+			pw = protocol.NewWriter(w)
+		}
+		_ = pw.Outcome(1, string(outcome.Error), outcome.ExitError, msg)
+	case runtime.FormatJSON:
+		var out driveJSONResult
+		out.Outcome = string(outcome.Error)
+		out.ExitCode = outcome.ExitError
+		out.Reason = msg
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(out)
+	default:
+		fmt.Fprintln(os.Stderr, "gty:", msg)
+	}
+	return outcome.ExitError
+}
+
+// runDriveReview runs VER-2's `--review` in a read-only (plan-mode) driven agy
+// session so --review works on MODEL-9 without touching wire-reconstruction.
+func runDriveReview(parent context.Context, agyPath, gtyPath, cwd, task string) string {
+	diff := workingDiff(cwd)
+	if strings.TrimSpace(diff) == "" {
+		return "review: no changes to review"
+	}
+	const diffCap = 60000
+	if len(diff) > diffCap {
+		diff = diff[:diffCap] + "\n…(diff truncated)"
+	}
+	rctx, cancel := context.WithTimeout(parent, 5*time.Minute)
+	defer cancel()
+	sess, err := agydrive.Spawn(rctx, agyPath, "", false)
+	if err != nil {
+		return "review failed: " + err.Error()
+	}
+	defer func() { _ = sess.Close() }()
+	sess.Client.OnPermission = agydrive.AllowOnly("gravity", coreToolNames()...)
+	if _, err := sess.Client.Initialize(rctx); err != nil {
+		return "review failed: " + err.Error()
+	}
+	servers := []agydrive.MCPServer{{
+		Name:    "gravity",
+		Command: gtyPath,
+		Args:    []string{"__acp-tools", "--cwd", cwd, "--mode", string(runtime.ModePlan)},
+	}}
+	sid, err := sess.Client.NewSession(rctx, cwd, servers, agydrive.ToolGuidance)
+	if err != nil {
+		return "review failed: " + err.Error()
+	}
+	prompt := "You are reviewing a code change against its task. List concrete findings; for each, say whether it is a real problem and why, or reply that the change looks correct.\n\nTask:\n" + task + "\n\nDiff:\n" + diff
+	out, _, err := sess.Client.Prompt(rctx, sid, prompt)
+	if err != nil {
+		return "review failed: " + err.Error()
+	}
+	return "--- review ---\n" + out
+}
+
+// tuiDriveRunner wires the interactive TUI to MODEL-9 (driving the real agy
+// binary over ACP). agy is spawned lazily on the first prompt so TUI launch stays
+// single-process at idle (PERF-3). Interactive approvals (TUI-10, POL-4/6) bridge
+// from `gty __acp-tools` back to the TUI over an owner-only Unix socket; changing
+// /mode starts a fresh ACP session with the new mode so the gate stays in sync.
+func tuiDriveRunner(cwd string, set tuiSettings, convo *tuiConvo) tui.Runner {
+	tuiSession, _ := startSession(cwd)
+	convo.sess = tuiSession
+
+	var (
+		mu      sync.Mutex
+		sess    *agydrive.Session
+		sid     string
+		curMode string
+		apprSrv *agydrive.ApprovalServer
+		// activeCh and activeTracker point to the currently running turn so the
+		// persistent ApprovalServer routes each prompt to the live TUI channel.
+		activeMu      sync.Mutex
+		activeCh      chan tui.SessionEvent
+		activeTracker *turnTracker
+	)
+
+	handleApproval := func(call model.FunctionCall) bool {
+		activeMu.Lock()
+		ch := activeCh
+		tr := activeTracker
+		activeMu.Unlock()
+		if ch == nil {
+			return false
+		}
+		reply := make(chan tui.ApprovalDecision, 1)
+		ev := tui.EvApproval{Tool: call.Name, Destructive: destructiveCall(call), Reply: reply}
+		if _, label, ok := narrowRule(call); ok {
+			ev.Rule = label
+		}
+		if call.Name == "run_command" {
+			ev.Subject = sanitizeApproval(argOf(call, "command"))
+			ev.Detail = commandDetail(call, cwd)
+		} else {
+			ev.Subject = sanitizeApproval(argOf(call, "path"))
+			if tr != nil {
+				ev.Preview = tr.preview(call)
+			}
+		}
+		ch <- ev
+		d := <-reply
+		if d == tui.ApproveAndRule {
+			if err := addAllowRule(call); err != nil {
+				ch <- tui.EvText{Text: "\n(could not write the allow rule: " + err.Error() + ")\n"}
+			}
+		}
+		return d != tui.Decline
+	}
+
+	ensureSession := func(rctx context.Context, mode string) (*agydrive.Session, string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if sess != nil && curMode == mode {
+			return sess, sid, nil
+		}
+		if sess != nil {
+			_ = sess.Close()
+			sess, sid = nil, ""
+		}
+		if apprSrv != nil {
+			_ = apprSrv.Close()
+			apprSrv = nil
+		}
+		agyPath := agyBinaryPath()
+		if agyPath == "" {
+			return nil, "", fmt.Errorf("cannot drive agy: the agy binary was not found (set subscription.drive_agy=false to use the reconstruct path)")
+		}
+		gtyPath, err := os.Executable()
+		if err != nil {
+			return nil, "", err
+		}
+		srv, err := agydrive.StartApprovalServer(handleApproval)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s", agydrive.FormatApprovalError(err))
+		}
+		// Background context for the persistent child; per-turn cancellation sends
+		// session/cancel rather than killing the whole conversation.
+		s, err := agydrive.Spawn(context.Background(), agyPath, "", false)
+		if err != nil {
+			_ = srv.Close()
+			return nil, "", err
+		}
+		s.Client.OnPermission = agydrive.AllowOnly("gravity", coreToolNames()...)
+		if _, err := s.Client.Initialize(rctx); err != nil {
+			_ = s.Close()
+			_ = srv.Close()
+			return nil, "", fmt.Errorf("agy initialize failed: %w", err)
+		}
+		servers := []agydrive.MCPServer{{
+			Name:    "gravity",
+			Command: gtyPath,
+			Args:    []string{"__acp-tools", "--cwd", cwd, "--mode", mode, "--approval-sock", srv.SocketPath()},
+		}}
+		id, err := s.Client.NewSession(rctx, cwd, servers, agydrive.ToolGuidance)
+		if err != nil {
+			_ = s.Close()
+			_ = srv.Close()
+			return nil, "", fmt.Errorf("agy session failed: %w", err)
+		}
+		sess, sid, curMode, apprSrv = s, id, mode, srv
+		return sess, sid, nil
+	}
+
+	return func(rctx context.Context, promptText string) <-chan tui.SessionEvent {
+		ch := make(chan tui.SessionEvent, 64)
+		mode := set.mode()
+		if mode == "" {
+			mode = defaultPermission()
+		}
+		go func() {
+			defer close(ch)
+			s, sessionID, err := ensureSession(rctx, mode)
+			if err != nil {
+				ch <- tui.EvErr{Err: err}
+				return
+			}
+			tr := &turnTracker{ws: convo.ws, before: map[string]string{}}
+			activeMu.Lock()
+			activeCh, activeTracker = ch, tr
+			activeMu.Unlock()
+			defer func() {
+				activeMu.Lock()
+				activeCh, activeTracker = nil, nil
+				activeMu.Unlock()
+			}()
+
+			if tuiSession != nil {
+				_ = tuiSession.Append(session.Event{Type: session.EventUserTurn, Turn: convo.turn + 1, Data: map[string]any{"text": promptText, "backend": "agy-drive"}})
+			}
+
+			var updMu sync.Mutex
+			startedAt := map[string]time.Time{}
+			finished := map[string]bool{}
+			s.Client.OnUpdate = func(u agydrive.Update) {
+				switch u.Kind {
+				case "agent_message_chunk":
+					if u.Text != "" {
+						ch <- tui.EvText{Text: u.Text}
+					}
+				case "tool_call":
+					name := stripGravityToolName(u.ToolName)
+					call := model.FunctionCall{Name: name, Args: u.ToolArgs}
+					tr.snapshot(call)
+					updMu.Lock()
+					if u.ToolCallID != "" {
+						startedAt[u.ToolCallID] = time.Now()
+					}
+					updMu.Unlock()
+					ch <- tui.EvToolStart{Name: name, Args: u.ToolArgs}
+				case "tool_call_update":
+					if u.ToolStatus != "completed" && u.ToolStatus != "failed" {
+						return
+					}
+					updMu.Lock()
+					if u.ToolCallID != "" && finished[u.ToolCallID] {
+						updMu.Unlock()
+						return
+					}
+					var dur time.Duration
+					if u.ToolCallID != "" {
+						finished[u.ToolCallID] = true
+						if st, ok := startedAt[u.ToolCallID]; ok {
+							dur = time.Since(st)
+						}
+					}
+					updMu.Unlock()
+					name := stripGravityToolName(u.ToolName)
+					isErr := u.ToolStatus == "failed"
+					call := model.FunctionCall{Name: name, Args: u.ToolArgs}
+					res := runtime.ToolResult{IsError: isErr}
+					ch <- tui.EvTool{Name: name, Args: u.ToolArgs, IsError: isErr, Dur: dur, Diff: tr.diff(call, res)}
+					tr.note(call, res)
+				case "usage_update":
+					if u.UsageUsed > 0 {
+						denom := u.UsageSize
+						if denom <= 0 {
+							denom = ctx.DefaultViewBudgetTokens
+						}
+						ch <- tui.EvUsage{ContextPct: u.UsageUsed * 100 / denom}
+					}
+				}
+			}
+
+			// Forward Ctrl+C / Esc cancellation as ACP session/cancel.
+			stopCancel := context.AfterFunc(rctx, func() {
+				_ = s.Client.Cancel(sessionID)
+			})
+			defer stopCancel()
+
+			res, perr := s.Client.PromptFull(rctx, sessionID, promptText)
+			if perr != nil {
+				ch <- tui.EvErr{Err: perr}
+				return
+			}
+			if res.Usage.TotalTokens > 0 {
+				ch <- tui.EvUsage{
+					Tokens:     res.Usage.TotalTokens,
+					ContextPct: res.Usage.InputTokens * 100 / ctx.DefaultViewBudgetTokens,
+				}
+			}
+			files, added, removed := tr.totals()
+			ch <- tui.EvDone{
+				Outcome:  string(outcome.Done),
+				Text:     res.Text,
+				Tokens:   res.Usage.TotalTokens,
+				Verified: tr.verified,
+				Files:    files,
+				Added:    added,
+				Removed:  removed,
+			}
+		}()
+		return ch
+	}
 }

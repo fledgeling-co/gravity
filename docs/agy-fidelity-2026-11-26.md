@@ -186,3 +186,48 @@ Until then the driven generation returns 403 TOS_VIOLATION on the current
 keychain account (the account is flagged, independent of the client — confirmed
 by gemini-cli #30320's identical 200/403 split). A clean account is the owner-gated
 step to move this from built to measured.
+
+## Update 2026-11-27 — MODEL-9 live verified against real `~/.gemini`; defaults flipped
+
+Re-tested live against `agy` 1.5.18 after the account returned to service and
+switched from isolated `--gemini-dir` (which used Gemini-CLI schema rather than
+`antigravity-cli`'s `<dir>/antigravity-cli/settings.json` + `<dir>/config/mcp_config.json`)
+to driving `agy` against the user's real `~/.gemini` with Gravity's MCP tools
+registered over ACP (`gty __acp-tools`).
+
+### Bugs caught and fixed from live ACP wire trace
+
+1. **String JSON-RPC IDs (`"1"`, `"2"`)**: `agy` 1.5.18 sends string IDs on
+   `session/request_permission`. `agydrive.Client` previously decoded `wireMsg.ID`
+   as `*int` and silently skipped unmarshal failures, leaving `agy` blocked
+   indefinitely. `wireMsg.ID` now preserves raw JSON (int or string).
+2. **Dynamic `optionId` (`"deny"` vs `"reject"`)**: `agy` 1.5.18 offers
+   `[{optionId: "allow", kind: "allow_once"}, {optionId: "deny", kind: "reject_once"}]`.
+   `agydrive.Client` now selects the offered `optionId` by `kind` rather than
+   hardcoding `"reject"`.
+
+### Live verification results (2026-11-27)
+
+- **Read-only Gravity MCP turn (`gty -p` in `/tmp/gty-live-test`)**: exited `0`
+  with zero stderr; `agy` loaded `gty __acp-tools`, invoked
+  `mcp_gravity_list_dir` and `mcp_gravity_view_file` through Gravity's
+  `GatedHost`, passed `sir_flash_lite`, and returned the exact file contents.
+- **Built-in gating under real `~/.gemini` (`agentMode: "accept-edits"`)**:
+  `session/new` opened ACP in `modes.currentModeId: "default"` ("Ask before edits
+  and commands") despite `settings.json`. Explicitly prompting `agy` to call
+  built-in `write_file` and `run_command` triggered `session/request_permission`
+  for `write_file`, which `AllowOnly` denied (`optionId: "deny"`); `write_file`
+  failed (`bypass_probe.txt` was never created) and `run_command` failed.
+- **Defense in depth**: `agydrive.Client.NewSession` now checks
+  `modes.currentModeId` and calls `session/set_mode` to `"default"` (failing
+  closed if refused) if any future `agy` release opens ACP in a permissive mode.
+
+### Defaults and full surface wiring
+
+- `subscription.present_as_agy` default flipped from `true` to `false`.
+- Silent fallback from `MODEL-9` to wire-reconstruction is blocked in
+  `prepareLoop` when `subscription.drive_agy=true`.
+- `MODEL-9` is now wired across headless `text`, `json`, `stream-json`,
+  `--review`, `--screen-reader`, and the interactive TUI (`tuiDriveRunner` with
+  lazy spawn preserving single-process idle footprint and an owner-only Unix
+  socket bridging interactive `TUI-10` approvals to `gty __acp-tools`).

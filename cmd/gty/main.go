@@ -248,6 +248,9 @@ func tuiOptions() []tui.Option {
 	var newTransport func(id string, allowExternal bool) (model.Transport, error)
 	var failover func(error) (model.Transport, string)
 	if choice.Mode == account.Subscription {
+		if driveAgyEnabled() {
+			return append(opts, tui.WithRunner(tuiDriveRunner(cwd, settings, convo)))
+		}
 		res := buildSubscriptionTransport(modelID, runSurface(mcpEnv, modelID))
 		if res.TOSViolation && hasActive && store.MarkTOSDisabled(active.ID) {
 			_ = store.Save(accountsPath())
@@ -670,19 +673,18 @@ func runHeadless(promptText, format, permission, backend string, review bool) in
 		return outcome.ExitError
 	}
 
-	// Default subscription path: drive the real agy binary (MODEL-9), so the
-	// request to Google is genuinely agy's rather than a reconstruction. Text
-	// output only; json/stream-json and --review stay on the transport path, and
-	// subscription.drive_agy=false opts back to the present-as-agy reconstruct
-	// transport.
-	if format == "text" && !review && driveAgyEnabled() {
+	// Default subscription path: drive the real agy binary (MODEL-9) for all
+	// headless formats (text, json, stream-json) and --review, so the request to
+	// Google is genuinely agy's rather than reconstructed. subscription.drive_agy=false
+	// opts back to the reconstruct transport explicitly.
+	if backend != "gateway" && driveAgyEnabled() {
 		store, _ := account.Load(accountsPath())
 		active, hasActive := account.Account{}, false
 		if store != nil {
 			active, hasActive = store.Active()
 		}
 		if choice := resolveBackend(active, hasActive, backend); choice.Blocked == "" && choice.Mode == account.Subscription {
-			return runDriveAgy(cwd, promptText, string(mode))
+			return runDriveAgy(cwd, promptText, string(mode), f, review, os.Stdout)
 		}
 	}
 
@@ -770,6 +772,18 @@ func runScreenReader(permission, backend string) int {
 	if sess != nil {
 		defer sess.Close()
 	}
+	// Check whether this screen-reader session should drive agy (MODEL-9).
+	useDrive := false
+	if backend != "gateway" && driveAgyEnabled() {
+		store, _ := account.Load(accountsPath())
+		active, hasActive := account.Account{}, false
+		if store != nil {
+			active, hasActive = store.Active()
+		}
+		if choice := resolveBackend(active, hasActive, backend); choice.Blocked == "" && choice.Mode == account.Subscription {
+			useDrive = true
+		}
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for {
@@ -780,6 +794,16 @@ func runScreenReader(permission, backend string) int {
 		p := strings.TrimSpace(scanner.Text())
 		if p == "" {
 			break
+		}
+		if useDrive {
+			var out strings.Builder
+			code := runDriveAgy(cwd, p, string(mode), runtime.FormatText, false, &out)
+			if code != outcome.ExitDone {
+				sr.Line("error", "agy drive failed")
+				continue
+			}
+			sr.Line("gravity", strings.TrimSpace(out.String()))
+			continue
 		}
 		l, env, code := prepareLoop(cwd, modelID, mode, backend)
 		if code != 0 {

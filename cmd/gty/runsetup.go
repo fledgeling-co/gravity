@@ -52,6 +52,11 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 		}
 		transport = &model.GatewayTransport{BaseURL: url, APIKey: key, Retry: retryPolicy()}
 	} else if choice.Mode == account.Subscription {
+		if driveAgyEnabled() {
+			fmt.Fprintln(os.Stderr, "gty: subscription.drive_agy is enabled (default), so Gravity will not silently fall back to the wire-reconstruction transport; set subscription.drive_agy=false to opt in explicitly, or use --backend=api-key")
+			mcpEnv.Close()
+			return nil, nil, outcome.ExitError
+		}
 		res := buildSubscriptionTransport(modelID, surface)
 		if res.TOSViolation && hasActive && store.MarkTOSDisabled(active.ID) {
 			_ = store.Save(accountsPath())
@@ -95,11 +100,17 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 	l.Logger = diagLog                 // diagnostic log (LOG-1)
 	l.Exec.Redactor = redactorFor(cwd) // WS-6/SEC-2: one redaction path for every tool output
 	l.Exec.Rescan = secretRescan(cwd)
+	l.Exec.GemAPIKey = resolveAPIKey() // GAPI-2: agent-callable Gemini API tools
+	l.Exec.GemAPIBin = os.Getenv("GEMINI_API_BIN")
 	l.Policy = loadPolicy(cwd)            // POL-1
 	l.Exec.Network = networkFor(l.Policy) // SBX-4: host allowlist via the loopback proxy
-	l.Limiter = concurrencyLimiter()      // MODEL-13
-	l.EnvSnapshot = envSnapshot(cwd)      // LOOP-7
-	l.Exec.LSP = lspServers()             // EDIT-8
+	if revMode := autoReviewerMode(); revMode != "false" {
+		l.Reviewer = runtime.ModelReviewer(transport, modelID) // POL-3
+		l.ReviewAll = revMode == "all"
+	}
+	l.Limiter = concurrencyLimiter() // MODEL-13
+	l.EnvSnapshot = envSnapshot(cwd) // LOOP-7
+	l.Exec.LSP = lspServers()        // EDIT-8
 	mcpEnv.ApplyTo(l)
 	if delegationEnabled() {
 		l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks, l.Limiter) // AGENT-1/2/4

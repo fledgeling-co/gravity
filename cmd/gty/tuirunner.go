@@ -60,8 +60,17 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 		l.Logger = diagLog                            // diagnostic log (LOG-1)
 		l.Exec.Redactor = redactorFor(cwd)            // WS-6/SEC-2: one redaction path
 		l.Exec.Rescan = secretRescan(cwd)
+		l.Exec.GemAPIKey = resolveAPIKey() // GAPI-2
+		l.Exec.GemAPIBin = os.Getenv("GEMINI_API_BIN")
+		if tuiSession != nil {
+			l.Exec.SessionDir = tuiSession.Dir
+		}
 		l.Policy = loadPolicy(cwd)            // POL-1
 		l.Exec.Network = networkFor(l.Policy) // SBX-4: host allowlist via the loopback proxy
+		if revMode := autoReviewerMode(); revMode != "false" {
+			l.Reviewer = runtime.ModelReviewer(transport, modelID) // POL-3
+			l.ReviewAll = revMode == "all"
+		}
 		hist, editHist, turn := convo.begin()
 		l.History = hist            // continue the conversation (SESS-1)
 		l.Exec.Edit.Hist = editHist // record edits so /rewind can undo them (EDIT-10)

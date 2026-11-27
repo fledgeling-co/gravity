@@ -190,9 +190,10 @@ func startSession(cwd string) (*session.Session, string) {
 	return s, id
 }
 
-// presentAsAgy reports whether the subscription path should send agy's own system
-// prompt and tool declarations (AUTH-2); default true.
-func presentAsAgy() bool { return setting("subscription.present_as_agy") != "false" }
+// presentAsAgy reports whether the subscription reconstruct path should send
+// agy's own system prompt and tool declarations (AUTH-2); default false now that
+// MODEL-9 (subscription.drive_agy) is the verified default.
+func presentAsAgy() bool { return setting("subscription.present_as_agy") == "true" }
 
 // subscriptionToolBlock is agy's verbatim tool declarations when presenting as
 // agy, else gravity's own shaped from the surface.

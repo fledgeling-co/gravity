@@ -1,83 +1,278 @@
 package main
 
 import (
-	"bufio"
-
+	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/lprhodes/gravity/internal/config"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 
+	"github.com/lprhodes/gravity/internal/account"
 	"github.com/lprhodes/gravity/internal/acp"
+	"github.com/lprhodes/gravity/internal/agydrive"
 	"github.com/lprhodes/gravity/internal/cli"
+	"github.com/lprhodes/gravity/internal/config"
 	"github.com/lprhodes/gravity/internal/eval"
+	"github.com/lprhodes/gravity/internal/mcp"
+	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
-	"github.com/lprhodes/gravity/internal/tools"
+	"github.com/lprhodes/gravity/internal/runtime"
 )
 
-// cmdModels lists the models Gravity would use (MODEL-11). The live per-account
-// model list comes from the backend's fetchAvailableModels during a run; here we
-// report the configured default and the tool surface's known tiers.
+// cmdModels lists or describes the models in Gravity's registry (MODEL-11),
+// showing thinking levels, per-1M pricing, and the configured default model.
 func cmdModels(inv cli.Invocation, w io.Writer) int {
-	fmt.Fprintf(w, "default model: %s (override with GRAVITY_MODEL_DEFAULT)\n", defaultModel)
-	fmt.Fprintln(w, "the live list of models an account may use is fetched from the backend during a run;")
-	fmt.Fprintln(w, "run `gty -p \"...\"` or `gty auth status` to see the active backend.")
+	reg := model.NewRegistry()
+	if inv.Command == "describe" && len(inv.Positionals) > 0 {
+		m, ok := reg.Get(inv.Positionals[0])
+		if !ok {
+			fmt.Fprintf(os.Stderr, "gty models describe: unknown model %q\n", inv.Positionals[0])
+			return outcome.ExitError
+		}
+		fmt.Fprintf(w, "id:          %s\n", m.ID)
+		fmt.Fprintf(w, "description: %s\n", m.Description)
+		fmt.Fprintf(w, "levels:      %s\n", joinLevels(m.Levels))
+		fmt.Fprintf(w, "price (/1M): input=$%.2f output=$%.2f cached=$%.2f\n",
+			m.Price.InputPerM, m.Price.OutputPerM, m.Price.CachedInputPerM)
+		return outcome.ExitDone
+	}
+	fmt.Fprintf(w, "default model: %s (override with model.default or GRAVITY_MODEL_DEFAULT)\n\n", defaultModelID())
+	for _, m := range reg.List() {
+		fmt.Fprintf(w, "%-22s  in=$%-4.2f out=$%-5.2f cached=$%-4.2f  [%s]  %s\n",
+			m.ID, m.Price.InputPerM, m.Price.OutputPerM, m.Price.CachedInputPerM,
+			joinLevels(m.Levels), m.Description)
+	}
 	return outcome.ExitDone
 }
 
-// cmdMigrate maps agy settings into Gravity's schema (CFG-6). It reports what it
-// would carry over and what it could not map, without writing, so the import is
-// reviewable first.
+func joinLevels(levels []model.ThinkingLevel) string {
+	parts := make([]string, len(levels))
+	for i, l := range levels {
+		parts[i] = string(l)
+	}
+	return strings.Join(parts, ",")
+}
+
+// cmdMigrate maps real ~/.gemini (agy) settings into Gravity's schema (CFG-6),
+// deduplicating MCP servers against Gravity's configured MCPs/router and
+// reporting every setting Gravity does not map rather than dropping it silently.
 func cmdMigrate(inv cli.Invocation, w io.Writer) int {
 	if inv.Command != "agy" {
 		fmt.Fprintln(os.Stderr, "gty migrate: only `gty migrate agy` is supported")
 		return outcome.ExitUsage
 	}
-	// A real import reads ~/.gemini; here we report the mapping shape against an
-	// empty agy config so `gty migrate agy` is reachable and honest about finding
-	// nothing to migrate when agy is not set up.
-	rep := evalMigrate()
+	home, _ := os.UserHomeDir()
+	rep := evalMigrateFrom(home)
 	fmt.Fprintf(w, "instruction files: %d · skills: %d · rules: %d · MCP added: %d · deduped: %d · unmapped: %d\n",
 		len(rep.InstructionFiles), len(rep.Skills), len(rep.Rules), len(rep.MCPAdded), len(rep.MCPDeduped), len(rep.Unmapped))
-	if len(rep.InstructionFiles)+len(rep.Skills)+len(rep.MCPAdded) == 0 {
+	if rep.Mode != "" {
+		fmt.Fprintf(w, "permission.mode: %s\n", rep.Mode)
+	}
+	if len(rep.Unmapped) > 0 {
+		fmt.Fprintf(w, "unmapped settings: %s\n", strings.Join(rep.Unmapped, ", "))
+	}
+	if len(rep.InstructionFiles)+len(rep.Skills)+len(rep.MCPAdded)+len(rep.MCPDeduped)+len(rep.Rules) == 0 && rep.Mode == "" {
 		fmt.Fprintln(w, "nothing found to migrate (agy does not appear to be set up)")
 	}
 	return outcome.ExitDone
 }
 
-// cmdACP runs the ACP server on stdio (EXT-6, CLI-4 `gty acp`). It reads
-// newline-delimited JSON-RPC requests and answers them, so a host such as Harbor
-// can drive Gravity over the Agent Client Protocol.
+// evalMigrateFrom reads real agy files under home/.gemini (GEMINI.md,
+// antigravity-cli/settings.json, config/mcp_config.json, skills, rules) and
+// deduplicates MCP entries against Gravity's existing MCP config.
+func evalMigrateFrom(home string) config.MigrationReport {
+	a := readAgySettings(home)
+	routerKeys := map[string]bool{}
+	if cfgs, err := mcp.LoadConfig(filepath.Join(config.ConfigDir(), "mcp.json")); err == nil {
+		for _, s := range cfgs.Servers {
+			if s.Command != "" {
+				routerKeys[s.Command] = true
+			}
+			if s.URL != "" {
+				routerKeys[s.URL] = true
+			}
+		}
+	}
+	return config.MigrateAgy(a, routerKeys)
+}
+
+func readAgySettings(home string) config.AgySettings {
+	var a config.AgySettings
+	if home == "" {
+		return a
+	}
+	gemDir := filepath.Join(home, ".gemini")
+	if _, err := os.Stat(filepath.Join(gemDir, "GEMINI.md")); err == nil {
+		a.InstructionFiles = append(a.InstructionFiles, filepath.Join(gemDir, "GEMINI.md"))
+	}
+	// Read antigravity-cli/settings.json (agy 1.5+) or legacy settings.json.
+	for _, rel := range []string{filepath.Join("antigravity-cli", "settings.json"), "settings.json"} {
+		data, err := os.ReadFile(filepath.Join(gemDir, rel))
+		if err != nil {
+			continue
+		}
+		var raw map[string]any
+		if json.Unmarshal(data, &raw) != nil {
+			continue
+		}
+		for k, v := range raw {
+			switch k {
+			case "agentMode":
+				if s, ok := v.(string); ok && a.Mode == "" {
+					a.Mode = s
+				}
+			case "mcpServers":
+				parseMCPMap(v, &a.MCP)
+			default:
+				if a.Extra == nil {
+					a.Extra = map[string]string{}
+				}
+				a.Extra[k] = fmt.Sprint(v)
+			}
+		}
+		break
+	}
+	// Read antigravity-cli's config/mcp_config.json if present.
+	if data, err := os.ReadFile(filepath.Join(gemDir, "config", "mcp_config.json")); err == nil {
+		var raw map[string]any
+		if json.Unmarshal(data, &raw) == nil {
+			parseMCPMap(raw["mcpServers"], &a.MCP)
+		}
+	}
+	// Discover skills and rules directories.
+	for _, dir := range []string{filepath.Join(gemDir, "antigravity-cli", "skills"), filepath.Join(gemDir, "skills")} {
+		if ents, err := os.ReadDir(dir); err == nil {
+			for _, e := range ents {
+				if e.IsDir() {
+					a.Skills = append(a.Skills, e.Name())
+				}
+			}
+		}
+	}
+	if ents, err := os.ReadDir(filepath.Join(gemDir, "rules")); err == nil {
+		for _, e := range ents {
+			if !e.IsDir() {
+				a.Rules = append(a.Rules, e.Name())
+			}
+		}
+	}
+	return a
+}
+
+func parseMCPMap(raw any, out *[]config.AgyMCPServer) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return
+	}
+	for name, entry := range m {
+		em, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		srv := config.AgyMCPServer{Name: name}
+		if c, ok := em["command"].(string); ok {
+			srv.Command = c
+		}
+		if u, ok := em["url"].(string); ok {
+			srv.URL = u
+		} else if u, ok := em["serverUrl"].(string); ok {
+			srv.URL = u
+		}
+		if srv.Command != "" || srv.URL != "" {
+			*out = append(*out, srv)
+		}
+	}
+}
+
+// cmdACP runs the real Agent Client Protocol stdio server (EXT-6, `gty acp`)
+// so editors and benchmark harnesses (such as Harbor's `acp:gty`) can drive
+// Gravity over JSON-RPC 2.0.
 func cmdACP(w io.Writer) int {
-	in := bufio.NewScanner(os.Stdin)
-	in.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-	out := bufio.NewWriter(w)
-	defer out.Flush()
-	for in.Scan() {
-		line := in.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		req, err := acp.Decode(line)
-		if err != nil {
-			continue
-		}
-		var resp acp.Response
-		if acp.Supported(req.Method) {
-			resp = acp.NewResponse(req.ID, map[string]any{"ok": true, "method": req.Method})
-		} else {
-			resp = acp.NewError(req.ID, -32601, "method not found: "+req.Method)
-		}
-		b, err := resp.Encode()
-		if err != nil {
-			continue
-		}
-		out.Write(b)
-		out.WriteByte('\n')
-		out.Flush()
+	cwd, _ := os.Getwd()
+	srv := &acp.Server{
+		Version:    version,
+		DefaultCWD: cwd,
+		RunTurn:    runACPTurn,
+	}
+	if err := srv.Serve(context.Background(), os.Stdin, w); err != nil {
+		fmt.Fprintln(os.Stderr, "gty acp:", err)
+		return outcome.ExitError
 	}
 	return outcome.ExitDone
+}
+
+// runACPTurn executes one ACP session/prompt turn through Gravity's real
+// runtime: MODEL-9 drive-agy for subscription accounts (when drive_agy is on),
+// or prepareLoop for api-key/gateway/reconstruct accounts.
+func runACPTurn(ctx context.Context, _, cwd, promptText string, emit func(kind, text string)) (string, error) {
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	mode := runtime.PermissionMode(defaultPermission())
+	store, _ := account.Load(accountsPath())
+	active, hasActive := account.Account{}, false
+	if store != nil {
+		active, hasActive = store.Active()
+	}
+	choice := resolveBackend(active, hasActive, "")
+	if choice.Blocked != "" {
+		return "", fmt.Errorf("%s", choice.Blocked)
+	}
+	if choice.Mode == account.Subscription && driveAgyEnabled() {
+		agyPath := agyBinaryPath()
+		if agyPath == "" {
+			return "", fmt.Errorf("agy binary not found for subscription ACP turn")
+		}
+		gtyPath, err := os.Executable()
+		if err != nil {
+			return "", err
+		}
+		sess, err := agydrive.Spawn(ctx, agyPath, "", false)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = sess.Close() }()
+		sess.Client.OnPermission = agydrive.AllowOnly("gravity", coreToolNames()...)
+		sess.Client.OnUpdate = func(u agydrive.Update) {
+			if u.Kind == "agent_message_chunk" && u.Text != "" {
+				emit("agent_message_chunk", u.Text)
+			}
+		}
+		if _, err := sess.Client.Initialize(ctx); err != nil {
+			return "", err
+		}
+		servers := []agydrive.MCPServer{{
+			Name:    "gravity",
+			Command: gtyPath,
+			Args:    []string{"__acp-tools", "--cwd", cwd, "--mode", string(mode)},
+		}}
+		sid, err := sess.Client.NewSession(ctx, cwd, servers, agydrive.ToolGuidance)
+		if err != nil {
+			return "", err
+		}
+		res, err := sess.Client.PromptFull(ctx, sid, promptText)
+		if err != nil {
+			return "", err
+		}
+		return res.StopReason, nil
+	}
+
+	l, env, code := prepareLoop(cwd, defaultModelID(), mode, "")
+	if code != 0 {
+		return "", fmt.Errorf("failed to initialize Gravity runtime (exit %d)", code)
+	}
+	defer env.Close()
+	l.OnText = func(s string) { emit("agent_message_chunk", s) }
+	res, err := l.Run(ctx, promptText)
+	if err != nil {
+		return "", err
+	}
+	if res.Outcome == outcome.Error {
+		return "", fmt.Errorf("%s", res.Reason)
+	}
+	return "end_turn", nil
 }
 
 // cmdEval runs or reports the eval harness (§18, CLI-4 `gty eval`). Running a
@@ -105,15 +300,3 @@ func cmdEval(inv cli.Invocation, w io.Writer) int {
 		return outcome.ExitUsage
 	}
 }
-
-// ensure the tools import is used (the executor's declared surface is referenced
-// by the reachability test).
-// evalMigrate runs the agy mapping against the current environment's agy config
-// (empty when agy is not set up), without writing.
-func evalMigrate() config.MigrationReport {
-	return config.MigrateAgy(config.AgySettings{}, nil)
-}
-
-var _ = tools.FunctionDeclarations
-var _ = json.Marshal
-var _ io.Writer

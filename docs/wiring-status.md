@@ -8,19 +8,16 @@ tested, which is not the same as the capability being reachable by a user or
 callable by the model. `TestEveryCommandReachable` (cmd/gty) gates the command
 side; this document covers the in-loop tool surface the gate cannot see.
 
-Last reviewed: 2026-11-24.
+Last reviewed: 2026-11-27.
 
 ## End-to-end (reachable in the binary / driven by the loop, verified)
 
-- Headless `gty -p` — model transport (live Gemini), the 11 core tools, edit,
-  shell (sandboxed), the loop (next-speaker, budgets, loop-detect, completion
-  gate), permission gating, output formats, CLI-5 exit codes.
-- Live-loop TUI — typing, streaming transcript, tool receipts, Esc/ctrl+c.
-- Subcommands: `info`, `doctor`, `tools`, `config`, `policy`, `auth`
-  (status/list/switch/login --import-agy), `usage [--explain]`, `sessions`
-  (list/describe/fork/search/resume), `models list`, `mcp list`, `migrate agy`,
-  `acp` (stdio ACP server), `eval list|report`, `plugin list|install|uninstall|update`,
-  `marketplace add|list|update|auto-update`, `skills list`.
+- Headless `gty -p` — model transport (live `MODEL-9` drive-agy on subscription AND direct Gemini API), the 14 core tools, edit, shell (sandboxed), the loop (next-speaker, budgets, loop-detect, completion gate), permission gating, `text`/`json`/`stream-json` output formats, CLI-5 exit codes, `--review`, `--screen-reader`.
+- **MODEL-9 drive-agy (subscription default, live-verified 2026-11-27)** — `gty` drives real `agy` (1.5.18) over ACP against `~/.gemini`, enforces ACP `default` ask mode fail-closed via `session/set_mode`, bridges string/integer JSON-RPC IDs and dynamic permission `optionId` matching, exposes Gravity's gated tools via `gty __acp-tools` + `AllowOnly("gravity", ...)`, and routes `text`, `json`, `stream-json`, `--review`, `--screen-reader`, and the interactive TUI (`tuiDriveRunner` with owner-only `0600` Unix-socket `ApprovalServer`). `subscription.present_as_agy` now defaults to `false`, and `prepareLoop` refuses silent fallback to wire-reconstruction while `subscription.drive_agy=true`. Live-verified on `gty -p` (`text`, `json`, `stream-json`: exit 0, zero stderr, real `view_file`/`list_dir` tool calls). See `docs/agy-fidelity-2026-11-26.md`.
+- Live-loop TUI — typing, streaming transcript, tool receipts, Esc/ctrl+c, interactive approval prompts (both direct loop and `MODEL-9` Unix-socket bridge).
+- **All 26 CLI-4 subcommand groups wired (0 deferred):** `info`, `doctor`, `tools`, `config`, `policy`, `auth` (status/list/switch/login --import-agy/failover/ceiling), `usage [--explain]`, `sessions` (list/describe/fork/search/resume), `models list|describe`, `mcp list|add|remove|status`, `migrate agy` (inspects real `~/.gemini`), `acp` (real JSON-RPC 2.0 stdio ACP server: `initialize`, `authenticate`, `session/new`, `session/load`, `session/prompt`, `session/cancel`), `eval list|report|run`, `plugin`, `marketplace`, `skills`, `research` (90m default timeout, immediate interaction ID, `--timeout`, `--status=<id>`, `--resume=<id>`), `analyze`, `image`, `files list|delete`, `agent run|status|cancel|list|get|delete`, `tts`, `music`, `video`, `transcribe`.
+- **POL-3 / POL-5 auto-mode structured reviewer (wired 2026-11-27):** `internal/runtime/reviewer.go` + `Loop.Reviewer` evaluates `run_command` calls in `ModeAuto` per PRD §12.2 (`policy.auto_reviewer=crossing` default: local commands inside a full sandbox run directly; commands outside or crossing the sandbox go through the structured JSON reviewer with 4 KB POL-5 truncation reporting and deterministic fail-closed `policy.FailClosed()`). Configurable to `all` or `false`.
+- **GAPI-2 agent-callable Gemini API tools (wired 2026-11-27, opt-in):** `tools.gemini_api=true` declares `gemini_research`, `gemini_generate`, `gemini_analyze` (with `WS-6` secret-file refusal), `gemini_image`, `gemini_files`, and CLI media tools when `gemini-api` is installed; all policy-gated as `classCommand` and routed through `internal/runtime/gemapi_tools.go`.
 - Account persistence, usage failover in the loop (AUTH-13), EXT-9 lifecycle
   hooks (pre_tool can block a call).
 - MCP (EXT-1/3): configured servers are dialed at run start, their tools are
@@ -61,20 +58,14 @@ Last reviewed: 2026-11-24.
 
 ## Component-only — built and unit-tested, NOT yet reachable/driven
 
-These are genuine gaps, not owner-gated by credentials:
-
-| Requirement | Component | What is missing |
-|---|---|---|
-| EXT-2 | `internal/mcp` Manager idle-stop | Tools are dialed and callable, and EXT-3 deferral is now applied (below); the per-server lazy-start / idle-stop lifecycle still runs at assembly rather than on first use. |
-| GAPI-1/GAPI-2 | `internal/gemapi` native + media/research clients | The media/research tools are not registered as callable agent tools or TUI slash commands inside the loop. Execution is also billing-gated (AUTH-16), but the in-loop wiring is the missing part. |
+None of the buildable 1.0 wiring gaps remain open (`EXT-2`, `POL-3`/`POL-5`, `GAPI-1..5` CLI + opt-in in-loop tools, `EXT-6` stdio `gty acp`, `CFG-6` real `~/.gemini` migration scan, `MODEL-9` full-surface wiring are all wired and tested).
 
 ## Owner-gated (built, needs a credential/endpoint to exercise — not a wiring gap)
 
 - Fresh OAuth browser sign-in (`gty auth login` without `--import-agy`).
-- Live eval runs (`gty eval run`), Deep Research and the media tools
-  (`gty research`, `gty image`, …) — need an api-key account with billing.
-- Live multi-account failover end-to-end — the mechanism is wired and tested with
-  fakes; it needs a second account to exercise against a real refusal.
+- Live eval runs (`gty eval run` / Terminal-Bench 2.1 via Harbor — `harbor` also not installed locally), live Deep Research (`gty research`), and live media/files/image/analyze calls — need an api-key account with billing enabled (AUTH-16).
+- Live multi-account failover end-to-end — the mechanism is wired and tested with fakes; needs a second account to exercise against a real refusal.
+- Fresh signed/notarized `.dmg` build (`scripts/make-macos-dmg.sh`) when ready to cut a release, and `"Gravity"` trademark check before public release.
 
 ## Presenting as agy (§8.4) — live-verified protocol, ToS-banned account
 
@@ -146,28 +137,10 @@ non-test callers; each is now wired into the running loop and tested:
   than the parent's; a worker runs in a real git worktree and returns a diff for
   review. Opt-in (agents.enabled, off by default).
 
-### Still component-only or owner-gated (honest remaining)
+### Still owner-gated or external (honest remaining as of 2026-11-27)
 
-- **EXT-2** — DONE (2026-11-24): stdio servers declare from a manifest cache
-  without forking at launch, dial on first tool call, and idle-stop after the
-  configured timeout (runtime lazyConn + Environment sweep); HTTP dialed at load.
-All the always-on and opt-in BUILDABLE behaviours are now wired (CTX-3/4/5,
-LOOP-3/5b/7, AGENT-1/2/4, EXT-2/3, TUI-13, EDIT-8, backend selection, TOOL-3,
-session persistence). What remains is owner-gated or needs an external
-dependency, not a wiring gap I can close:
-
-- **GAPI-1/2** — media/research tools: execution is billing-gated, so declaring
-  them as in-loop agent tools would only ever return a billing error; deferred
-  deliberately until an api-key account with billing exists.
-- **VER-2/3** — the `--review`/`--attempts` verify loop needs an out-of-family
-  model (like the decision-panel lanes) to grade; it is driven by the shipyard
-  verify stage, not the bare binary.
-- **PERF-1..6** — the budgets are asserted by constants/tests; measuring them
-  needs a process sampler against a running build.
-- **EXT-4** — the stable-declared-list invariant holds (build-once + resend);
-  mid-session tool DISCOVERY would need MCP list-changed notifications, which the
-  client does not handle (and there is no other trigger, since Gravity never
-  re-lists a server mid-session).
-- The 7 owner-blocked items (EVAL-3/4/5 live runs, GAPI-3/4 Interactions API,
-  SEC-5 signing cert, ENG-5) and a live subscription generation (non-banned
-  account), unchanged.
+- **EXT-2, GAPI-1..5, POL-3/POL-5, EXT-6, CFG-6, MODEL-9** — ALL WIRED (2026-11-27).
+- **VER-2/3** — `--review` is wired across both direct loop and `MODEL-9` drive-agy; multi-attempt `--attempts` grading (`VER-3`) needs metered multi-model runs.
+- **PERF-1..6** — budgets are asserted by constants/tests and `PERF-7` binary size is measured by `scripts/perf-check.sh` (23 MiB dev / 17 MiB stripped vs 60 MiB budget).
+- **EXT-4** — the stable-declared-list invariant holds (build-once + resend); mid-session MCP `list-changed` push notifications are not subscribed to because Gravity never re-lists mid-session.
+- **Owner-gated external items:** billing-enabled Gemini API key (unblocks live metered `gty research`/media/image/analyze/files runs and `EVAL-3/4/5` + Terminal-Bench via `harbor`), fresh signed/notarized `.dmg` when releasing, and `"Gravity"` trademark check.

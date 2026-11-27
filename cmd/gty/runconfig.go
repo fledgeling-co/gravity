@@ -1,10 +1,12 @@
 package main
 
 import (
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/lprhodes/gravity/internal/gemapi"
 	gloop "github.com/lprhodes/gravity/internal/loop"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/plan"
@@ -18,12 +20,28 @@ import (
 // (LOOP-9). Every run path — headless, the TUI, subagents — reads them here, so
 // a setting cannot apply to one path and silently not another.
 
+func geminiAPIToolsEnabled() bool { return setting("tools.gemini_api") == "true" }
+func autoReviewerMode() string {
+	switch setting("policy.auto_reviewer") {
+	case "false":
+		return "false"
+	case "all":
+		return "all"
+	default:
+		return "crossing"
+	}
+}
+
 // runSurface is the tool surface for a run on modelID.
 func runSurface(env *runtime.Environment, modelID string) runtime.ToolSurface {
 	r := configResolver()
 	s := runtime.ToolSurface{Extra: allModelDecls(env)}
 	if delegationEnabled() {
 		s.Extra = append(s.Extra, delegateDeclaration())
+	}
+	if geminiAPIToolsEnabled() {
+		_, cliAvail := gemapi.CLIAvailable(os.Getenv("GEMINI_API_BIN"))
+		s.Extra = append(s.Extra, tools.GemAPIDeclarations(cliAvail)...)
 	}
 	if v, err := r.Get("tools.surface"); err == nil && v == "bash-only" {
 		s.BashOnly = true

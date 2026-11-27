@@ -79,6 +79,12 @@ type Loop struct {
 	// Policy is the merged allow/deny policy consulted in the gate (POL-1/2); the
 	// zero value matches nothing, so mode-only gating applies.
 	Policy policy.Policy
+	// Reviewer is the structured POL-3 auto-mode reviewer consulted before
+	// running commands that cross or run outside the sandbox in ModeAuto (or
+	// every command when ReviewAll is true). When set, any transport or parse
+	// error fails closed via policy.FailClosed() (Ask / needs_approval).
+	Reviewer  func(ctx context.Context, call model.FunctionCall) (policy.Review, error)
+	ReviewAll bool
 	// ViewBudget is the working-view token budget that triggers compaction (CTX-4);
 	// 0 uses ctx.DefaultViewBudgetTokens.
 	ViewBudget int
@@ -572,17 +578,52 @@ func (l *Loop) prepare(ctx context.Context, tr *toolRun) string {
 
 	// Permission gate (§12.2) + policy (POL): never execute a call the mode or a
 	// policy rule forbids; a deterministically destructive command needs approval
-	// in every mode (POL-4).
-	switch l.gateCall(c) {
+	// in every mode (POL-4). In auto mode, non-explicitly-allowed shell commands
+	// also pass through the structured POL-3 reviewer when wired, failing closed
+	// on any reviewer error.
+	verdict := l.gateCall(c)
+	reviewReason := ""
+	if verdict == Allow && l.effectiveMode() == ModeAuto && c.Name == "run_command" && l.Reviewer != nil {
+		cmd, _ := c.Args["command"].(string)
+		explicitAllow := false
+		if dec, ok := l.Policy.Evaluate(policy.Action{Tool: c.Name, Command: cmd, Path: argString(c.Args, "path")}); ok && dec == policy.Allow {
+			explicitAllow = true
+		}
+		if !explicitAllow && ShouldReviewAutoCommand(l.Exec, l.ReviewAll, cmd) {
+			rev, rerr := l.Reviewer(ctx, c)
+			dec := policy.FailClosed()
+			if rerr == nil {
+				dec = rev.Decide()
+				reviewReason = rev.Reasoning
+			} else {
+				reviewReason = "auto-mode reviewer unavailable: " + rerr.Error()
+			}
+			switch dec {
+			case policy.Deny:
+				verdict = Deny
+			case policy.Ask:
+				verdict = NeedsApproval
+			}
+		}
+	}
+	switch verdict {
 	case Deny:
-		tr.res, tr.done = ToolResult{Output: c.Name + " is not allowed in " + string(l.effectiveMode()) + " mode", IsError: true}, true
+		msg := c.Name + " is not allowed in " + string(l.effectiveMode()) + " mode"
+		if reviewReason != "" {
+			msg = "denied by auto-mode reviewer (POL-3): " + reviewReason
+		}
+		tr.res, tr.done = ToolResult{Output: msg, IsError: true}, true
 		return ""
 	case NeedsApproval:
 		if l.Approve == nil || !l.Approve(c) {
 			cmd, _ := c.Args["command"].(string)
 			suggest := policy.SuggestRule(policy.Action{Tool: c.Name, Command: cmd, Path: argString(c.Args, "path")})
+			detail := "permission mode " + string(l.effectiveMode())
+			if reviewReason != "" {
+				detail = "POL-3 reviewer: " + reviewReason
+			}
 			return "approval required for " + c.Name + " " + summarizeArgs(c.Args) +
-				" (permission mode " + string(l.effectiveMode()) + "). To allow it, add a policy rule: " + suggest.Describe()
+				" (" + detail + "). To allow it, add a policy rule: " + suggest.Describe()
 		}
 	}
 
