@@ -456,14 +456,14 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
 <script type="application/json" id="report-data">
 {
  "project": "gravity",
- "updated": "2026-11-27T15:57:00+11:00",
+ "updated": "2026-11-27T16:40:00+11:00",
  "verdict": {
   "token": "done",
-  "number": "10 of 10",
-  "unit": "buildable tasks finished; 40/40 TUI PTY scenarios and live MODEL-9 approvals verified",
-  "headline": "Every Gravity surface and interactive TUI flow is wired, live-verified on agy 1.5.18, and tested.",
-  "run_label": "full interactive TUI + research fix",
-  "head_sha": "0682b31"
+  "number": "13 of 13",
+  "unit": "buildable tasks finished; 40/40 TUI PTY scenarios, PERF-1/3/7 (33ms / 25 MiB / 17 MiB), and live MODEL-9 edit+/rewind verified",
+  "headline": "Every Gravity surface, CLI projection, performance budget, and interactive TUI flow is wired, live-verified on agy 1.5.18, and tested.",
+  "run_label": "final polish: CLI-3 formats, MODEL-9 /rewind, 33ms startup",
+  "head_sha": "48dc0b1"
  },
  "tasks": [
   {
@@ -548,13 +548,40 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "note": "JSONL store, paired 95% CI comparisons, leak scan, verified live on MODEL-9"
   },
   {
+   "id": "CLI projections",
+   "title": "Wire CLI-2/3 --format projections across subcommands",
+   "origin": "planned",
+   "stage": "being checked",
+   "outcome": "done",
+   "version": "506a608",
+   "note": "json/yaml/table/csv/value/text/none projections wired across dispatch; live-verified on models, tools, config"
+  },
+  {
+   "id": "MODEL-9 parity",
+   "title": "Add ToolOutput, /rewind, and /resume for driven agy",
+   "origin": "planned",
+   "stage": "being checked",
+   "outcome": "done",
+   "version": "bb2da20",
+   "note": "live PTY edit, ctrl+o tool output expand, and /rewind restoring disk state verified on agy 1.5.18"
+  },
+  {
+   "id": "Live perf gate",
+   "title": "Measure PERF-1/3/7 live and cut startup to 33 ms",
+   "origin": "planned",
+   "stage": "being checked",
+   "outcome": "done",
+   "version": "48dc0b1",
+   "note": "PERF-1 33.0 ms (budget 150 ms), PERF-3 25.0 MiB / 1 proc (budget 40 MiB), PERF-7 17 MiB (budget 60 MiB)"
+  },
+  {
    "id": "Binary install",
    "title": "Install stripped binary to local and go bin paths",
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "d905cb6",
-   "note": "17 MB stripped binary installed identically in ~/.local/bin and ~/go/bin"
+   "version": "48dc0b1",
+   "note": "17 MB stripped binary (sha 8ea7ce70) installed identically in ~/.local/bin and ~/go/bin"
   },
   {
    "id": "Metered evals",
@@ -617,10 +644,18 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "kind": "sign-off"
   },
   {
-   "name": "Live driven agy E2E runs",
-   "command": "text, json, stream-json, review, screen-reader, acp, eval, PTY TUI (Yes/No approvals)",
+   "name": "Live performance budgets",
+   "command": "scripts/perf-check.sh",
    "exit_code": 0,
-   "counts": "9/9",
+   "counts": "33ms / 25MiB / 17MiB",
+   "state": "done",
+   "kind": "perf"
+  },
+  {
+   "name": "Live driven agy E2E runs",
+   "command": "text, json, stream-json, review, screen-reader, acp, eval, PTY TUI (approvals + edit/ctrl+o/rewind)",
+   "exit_code": 0,
+   "counts": "10/10",
    "state": "done",
    "kind": "security"
   }
@@ -746,7 +781,7 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
  ],
  "git": {
   "branch": "main",
-  "commits_ahead": 9,
+  "commits_ahead": 12,
   "worktree_clean": false,
   "pushed": false
  }
