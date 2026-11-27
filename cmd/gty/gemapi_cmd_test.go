@@ -116,3 +116,38 @@ func TestResearchCommandStatusFlag(t *testing.T) {
 		t.Errorf("stdout = %q, want report body", out.String())
 	}
 }
+
+// Cancelling the parent context (SIGINT / Ctrl+C) stops polling, prints the
+// interaction id and resume/status instructions, and exits ExitInterrupted (130).
+func TestResearchCommandInterruptedPrintsIDAndResumeHint(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "test-key")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"int-sig-99","status":"running"}`))
+	}))
+	defer srv.Close()
+
+	oldBase := gemapi.InteractionsBase
+	gemapi.InteractionsBase = srv.URL
+	defer func() { gemapi.InteractionsBase = oldBase }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		cancel()
+	}()
+
+	var out, errOut bytes.Buffer
+	code := runResearchCmd(ctx, []string{"interrupted", "query"}, map[string]string{"timeout": "5m"}, true, &out, &errOut, 200*time.Millisecond)
+	if code != outcome.ExitInterrupted {
+		t.Fatalf("interrupted code = %d, want ExitInterrupted (%d); stderr=%q", code, outcome.ExitInterrupted, errOut.String())
+	}
+	if !strings.Contains(out.String(), "interaction id: int-sig-99") {
+		t.Errorf("stdout missing immediate interaction id: %q", out.String())
+	}
+	if !strings.Contains(errOut.String(), "gty research --status=int-sig-99") ||
+		!strings.Contains(errOut.String(), "gty research --resume=int-sig-99") ||
+		!strings.Contains(errOut.String(), "gemini-api agent status int-sig-99") {
+		t.Errorf("stderr missing resume/status commands on interrupt: %q", errOut.String())
+	}
+}

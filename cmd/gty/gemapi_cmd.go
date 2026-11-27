@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/lprhodes/gravity/internal/gemapi"
@@ -32,7 +34,9 @@ var mediaCommands = map[string]bool{"tts": true, "music": true, "video": true, "
 // and prints resume/status instructions carrying the interaction id if the run
 // times out or is interrupted.
 func cmdResearch(positionals []string, flags map[string]string, max bool, w io.Writer) int {
-	return runResearchCmd(context.Background(), positionals, flags, max, w, os.Stderr, 0)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runResearchCmd(ctx, positionals, flags, max, w, os.Stderr, 0)
 }
 
 func runResearchCmd(parent context.Context, positionals []string, flags map[string]string, max bool, w, errW io.Writer, pollInterval time.Duration) int {
@@ -99,6 +103,9 @@ func runResearchCmd(parent context.Context, positionals []string, flags map[stri
 			fmt.Fprintf(errW, "resume polling with: gty research --resume=%s\n", rep.ID)
 		} else {
 			fmt.Fprintln(errW, "gty:", err)
+		}
+		if parent.Err() != nil {
+			return outcome.ExitInterrupted
 		}
 		return outcome.ExitError
 	}
@@ -287,7 +294,9 @@ func cmdAgent(command string, positionals []string, flags map[string]string, w i
 			fmt.Fprintln(os.Stderr, `gty agent run: needs a prompt, e.g. gty agent run "research Go 1.26"`)
 			return outcome.ExitUsage
 		}
-		return runResearchCmd(context.Background(), positionals, flags, flags["tier"] == "max", w, os.Stderr, 0)
+		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runResearchCmd(sigCtx, positionals, flags, flags["tier"] == "max", w, os.Stderr, 0)
 	case "status":
 		if len(positionals) == 0 {
 			fmt.Fprintln(os.Stderr, "gty agent status: needs an interaction id")
