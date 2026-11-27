@@ -456,14 +456,14 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
 <script type="application/json" id="report-data">
 {
  "project": "gravity",
- "updated": "2026-11-27T14:50:00+11:00",
+ "updated": "2026-11-27T15:37:00+11:00",
  "verdict": {
   "token": "done",
-  "number": "7 of 7",
-  "unit": "buildable tasks finished; remaining runs wait on billing and release choices",
-  "headline": "gty drives real agy live across every surface, wires all 26 commands, and passes all checks.",
-  "run_label": "full wiring + live verify",
-  "head_sha": "0b6cc69"
+  "number": "10 of 10",
+  "unit": "buildable tasks finished and live-verified; remaining items wait on billing and release choices",
+  "headline": "Every buildable Gravity surface is wired and live-verified on agy 1.5.18 with zero orphan processes.",
+  "run_label": "complete wiring + live E2E",
+  "head_sha": "d905cb6"
  },
  "tasks": [
   {
@@ -473,7 +473,7 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "stage": "being checked",
    "outcome": "done",
    "version": "3efe616",
-   "note": "verified live on agy 1.5.18 in text, json, and stream-json modes"
+   "note": "verified live across text, json, stream-json, review, screen-reader, acp, eval, and PTY TUI"
   },
   {
    "id": "Safety boundary",
@@ -490,8 +490,8 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "0b6cc69",
-   "note": "present_as_agy defaults off; silent fallback blocked while drive_agy is on"
+   "version": "d905cb6",
+   "note": "present_as_agy defaults off; clean child and socket teardown on TUI exit"
   },
   {
    "id": "Deep Research",
@@ -513,12 +513,39 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
   },
   {
    "id": "All CLI groups",
-   "title": "Wire remaining Gemini API, ACP, migrate, and models",
+   "title": "Wire all 26 CLI groups, ACP, migrate, and models",
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
    "version": "0b6cc69",
-   "note": "all 26 command groups wired; opt-in gemini_* agent tools and real gty acp"
+   "note": "opt-in gemini_* agent tools and live-verified gty acp session/prompt"
+  },
+  {
+   "id": "TUI slash cmds",
+   "title": "Wire all 22 built-in TUI slash commands",
+   "origin": "planned",
+   "stage": "being checked",
+   "outcome": "done",
+   "version": "d905cb6",
+   "note": "added /fork, /agents, and Gemini API slash commands; fixed initial mode/model"
+  },
+  {
+   "id": "Help/Bundle/Ver",
+   "title": "Wire man-page help, doctor --bundle, and --attempts",
+   "origin": "planned",
+   "stage": "being checked",
+   "outcome": "done",
+   "version": "f243ea4",
+   "note": "6-section CLI-7 help, redacted tar.gz bundle, isolated-worktree multi-attempts"
+  },
+  {
+   "id": "Eval harness",
+   "title": "Wire persistent eval store and eval run/report",
+   "origin": "planned",
+   "stage": "being checked",
+   "outcome": "done",
+   "version": "bfad4ed",
+   "note": "JSONL store, paired 95% CI comparisons, leak scan, verified live on MODEL-9"
   },
   {
    "id": "Binary install",
@@ -526,7 +553,7 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "0b6cc69",
+   "version": "d905cb6",
    "note": "17 MB stripped binary installed identically in ~/.local/bin and ~/go/bin"
   },
   {
@@ -559,9 +586,9 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
   },
   {
    "name": "Data-race checks pass",
-   "command": "go test -race (8 core packages)",
+   "command": "go test -race (9 core packages)",
    "exit_code": 0,
-   "counts": "8/8",
+   "counts": "9/9",
    "state": "done",
    "kind": "tests"
   },
@@ -590,10 +617,10 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "kind": "sign-off"
   },
   {
-   "name": "Live driven agy smoke runs",
-   "command": "gty -p (text, json, stream-json) + gty acp",
+   "name": "Live driven agy E2E runs",
+   "command": "text, json, stream-json, review, screen-reader, acp, eval, PTY TUI",
    "exit_code": 0,
-   "counts": "4/4",
+   "counts": "8/8",
    "state": "done",
    "kind": "security"
   }
@@ -669,10 +696,6 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
   {
    "axis": "Live metered Gemini API calls (research, image, files, media)",
    "why_not": "The stored keychain API key has no billing enabled."
-  },
-  {
-   "axis": "Interactive TUI manual keystroke session over driven agy",
-   "why_not": "Driven agy was live-tested in headless modes; TUI rendering was checked across 30 automated scenarios."
   }
  ],
  "needs_you": [
@@ -723,7 +746,7 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
  ],
  "git": {
   "branch": "main",
-  "commits_ahead": 3,
+  "commits_ahead": 7,
   "worktree_clean": false,
   "pushed": false
  }

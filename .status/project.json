@@ -1,13 +1,13 @@
 {
   "project": "gravity",
-  "updated": "2026-11-27T14:50:00+11:00",
+  "updated": "2026-11-27T15:37:00+11:00",
   "verdict": {
     "token": "done",
-    "number": "7 of 7",
-    "unit": "buildable tasks finished; remaining runs wait on billing and release choices",
-    "headline": "gty drives real agy live across every surface, wires all 26 commands, and passes all checks.",
-    "run_label": "full wiring + live verify",
-    "head_sha": "0b6cc69"
+    "number": "10 of 10",
+    "unit": "buildable tasks finished and live-verified; remaining items wait on billing and release choices",
+    "headline": "Every buildable Gravity surface is wired and live-verified on agy 1.5.18 with zero orphan processes.",
+    "run_label": "complete wiring + live E2E",
+    "head_sha": "d905cb6"
   },
   "tasks": [
     {
@@ -17,7 +17,7 @@
       "stage": "being checked",
       "outcome": "done",
       "version": "3efe616",
-      "note": "verified live on agy 1.5.18 in text, json, and stream-json modes"
+      "note": "verified live across text, json, stream-json, review, screen-reader, acp, eval, and PTY TUI"
     },
     {
       "id": "Safety boundary",
@@ -34,8 +34,8 @@
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "0b6cc69",
-      "note": "present_as_agy defaults off; silent fallback blocked while drive_agy is on"
+      "version": "d905cb6",
+      "note": "present_as_agy defaults off; clean child and socket teardown on TUI exit"
     },
     {
       "id": "Deep Research",
@@ -57,12 +57,39 @@
     },
     {
       "id": "All CLI groups",
-      "title": "Wire remaining Gemini API, ACP, migrate, and models",
+      "title": "Wire all 26 CLI groups, ACP, migrate, and models",
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
       "version": "0b6cc69",
-      "note": "all 26 command groups wired; opt-in gemini_* agent tools and real gty acp"
+      "note": "opt-in gemini_* agent tools and live-verified gty acp session/prompt"
+    },
+    {
+      "id": "TUI slash cmds",
+      "title": "Wire all 22 built-in TUI slash commands",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "d905cb6",
+      "note": "added /fork, /agents, and Gemini API slash commands; fixed initial mode/model"
+    },
+    {
+      "id": "Help/Bundle/Ver",
+      "title": "Wire man-page help, doctor --bundle, and --attempts",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "f243ea4",
+      "note": "6-section CLI-7 help, redacted tar.gz bundle, isolated-worktree multi-attempts"
+    },
+    {
+      "id": "Eval harness",
+      "title": "Wire persistent eval store and eval run/report",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "bfad4ed",
+      "note": "JSONL store, paired 95% CI comparisons, leak scan, verified live on MODEL-9"
     },
     {
       "id": "Binary install",
@@ -70,7 +97,7 @@
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "0b6cc69",
+      "version": "d905cb6",
       "note": "17 MB stripped binary installed identically in ~/.local/bin and ~/go/bin"
     },
     {
@@ -87,11 +114,11 @@
   "gates": [
     { "name": "Everything builds cleanly", "command": "go build ./...", "exit_code": 0, "counts": "45/45", "state": "done", "kind": "build" },
     { "name": "Full test suite passes", "command": "go test ./...", "exit_code": 0, "counts": "44/44", "state": "done", "kind": "tests" },
-    { "name": "Data-race checks pass", "command": "go test -race (8 core packages)", "exit_code": 0, "counts": "8/8", "state": "done", "kind": "tests" },
+    { "name": "Data-race checks pass", "command": "go test -race (9 core packages)", "exit_code": 0, "counts": "9/9", "state": "done", "kind": "tests" },
     { "name": "Static analysis clean", "command": "go vet ./... && gofmt", "exit_code": 0, "counts": "45/45", "state": "done", "kind": "types" },
     { "name": "TUI visual scenarios pass", "command": "scripts/tui-shots/run.sh", "exit_code": 0, "counts": "30/30", "state": "done", "kind": "design" },
     { "name": "All requirements tracked", "command": "scripts/prd-gate.sh && scripts/docs-check.sh", "exit_code": 0, "counts": "211/211", "state": "done", "kind": "sign-off" },
-    { "name": "Live driven agy smoke runs", "command": "gty -p (text, json, stream-json) + gty acp", "exit_code": 0, "counts": "4/4", "state": "done", "kind": "security" }
+    { "name": "Live driven agy E2E runs", "command": "text, json, stream-json, review, screen-reader, acp, eval, PTY TUI", "exit_code": 0, "counts": "8/8", "state": "done", "kind": "security" }
   ],
   "armed": [
     { "check": "The tool service behaves to spec", "mutation": "ignored the caller's version, hid a tool error, named a tool wrong", "case_reddened": "the matching checks failed", "red": 3, "green": 10, "sha": "0de8f20", "armed": true },
@@ -121,8 +148,7 @@
     }
   ],
   "not_checked": [
-    { "axis": "Live metered Gemini API calls (research, image, files, media)", "why_not": "The stored keychain API key has no billing enabled." },
-    { "axis": "Interactive TUI manual keystroke session over driven agy", "why_not": "Driven agy was live-tested in headless modes; TUI rendering was checked across 30 automated scenarios." }
+    { "axis": "Live metered Gemini API calls (research, image, files, media)", "why_not": "The stored keychain API key has no billing enabled." }
   ],
   "needs_you": [
     {
@@ -155,7 +181,7 @@
   ],
   "git": {
     "branch": "main",
-    "commits_ahead": 3,
+    "commits_ahead": 7,
     "worktree_clean": false,
     "pushed": false
   }
