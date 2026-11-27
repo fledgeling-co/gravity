@@ -68,11 +68,32 @@ func (c *Client) Initialize(ctx context.Context) (InitializeResult, error) {
 	return res, nil
 }
 
+// Usage is the token usage reported by agy at the end of a session/prompt.
+type Usage struct {
+	InputTokens       int `json:"inputTokens"`
+	OutputTokens      int `json:"outputTokens"`
+	CachedReadTokens  int `json:"cachedReadTokens"`
+	CachedWriteTokens int `json:"cachedWriteTokens"`
+	ThoughtTokens     int `json:"thoughtTokens"`
+	TotalTokens       int `json:"totalTokens"`
+}
+
+// PromptResult is the complete return of one session/prompt turn.
+type PromptResult struct {
+	Text       string
+	StopReason string
+	Usage      Usage
+}
+
 // NewSession opens a session rooted at cwd, telling the agent which MCP servers
 // to connect to for tools. systemPromptAppend, when set, is passed as the
 // Antigravity system-prompt addendum (the append capability the agent advertises
-// at initialize); it is also reinforced by the isolated gemini-dir's GEMINI.md,
-// since the exact _meta shape is best-effort.
+// at initialize).
+//
+// Defense in depth against permissive real ~/.gemini settings (e.g. agentMode:
+// "accept-edits" or "auto"): if the agent reports a currentModeId other than
+// "default" (ask-before-edits-and-commands), NewSession calls session/set_mode
+// to switch it back to "default" and fails closed if that switch is refused.
 func (c *Client) NewSession(ctx context.Context, cwd string, servers []MCPServer, systemPromptAppend string) (string, error) {
 	params := map[string]any{"cwd": cwd, "mcpServers": servers}
 	if systemPromptAppend != "" {
@@ -84,6 +105,9 @@ func (c *Client) NewSession(ctx context.Context, cwd string, servers []MCPServer
 	}
 	var res struct {
 		SessionID string `json:"sessionId"`
+		Modes     struct {
+			CurrentModeID string `json:"currentModeId"`
+		} `json:"modes"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return "", fmt.Errorf("agydrive: decode session/new: %w", err)
@@ -91,14 +115,38 @@ func (c *Client) NewSession(ctx context.Context, cwd string, servers []MCPServer
 	if res.SessionID == "" {
 		return "", fmt.Errorf("agydrive: session/new returned no sessionId")
 	}
+	if res.Modes.CurrentModeID != "" && res.Modes.CurrentModeID != "default" {
+		if err := c.SetMode(ctx, res.SessionID, "default"); err != nil {
+			return "", fmt.Errorf("agydrive: session opened in mode %q and refusing to continue without switching to default ask mode: %w", res.Modes.CurrentModeID, err)
+		}
+	}
 	return res.SessionID, nil
 }
 
+// SetMode changes the ACP session's execution mode (e.g. "default").
+func (c *Client) SetMode(ctx context.Context, sessionID, modeID string) error {
+	_, err := c.call(ctx, "session/set_mode", map[string]any{
+		"sessionId": sessionID,
+		"modeId":    modeID,
+	})
+	return err
+}
+
+// Cancel sends a session/cancel notification to interrupt an in-flight prompt.
+func (c *Client) Cancel(sessionID string) error {
+	return c.notify("session/cancel", map[string]any{"sessionId": sessionID})
+}
+
 // Prompt sends one user turn and blocks until the agent finishes it, returning
-// the assistant's accumulated text and the ACP stop reason (e.g. end_turn). The
-// agent's tool calls run against gravity's tool server while this blocks; their
-// text is not part of the return, only the assistant message is.
+// the assistant's accumulated text and the ACP stop reason (e.g. end_turn).
 func (c *Client) Prompt(ctx context.Context, sessionID, text string) (assistant string, stopReason string, err error) {
+	res, err := c.PromptFull(ctx, sessionID, text)
+	return res.Text, res.StopReason, err
+}
+
+// PromptFull sends one user turn and returns the accumulated assistant text,
+// stop reason, and token usage reported by agy.
+func (c *Client) PromptFull(ctx context.Context, sessionID, text string) (PromptResult, error) {
 	acc := &promptAccum{}
 	c.mu.Lock()
 	c.accum = acc
@@ -114,13 +162,14 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string) (assistant 
 		"prompt":    []map[string]any{{"type": "text", "text": text}},
 	})
 	if err != nil {
-		return acc.String(), "", err
+		return PromptResult{Text: acc.String()}, err
 	}
 	var res struct {
 		StopReason string `json:"stopReason"`
+		Usage      Usage  `json:"usage"`
 	}
 	_ = json.Unmarshal(raw, &res)
-	return acc.String(), res.StopReason, nil
+	return PromptResult{Text: acc.String(), StopReason: res.StopReason, Usage: res.Usage}, nil
 }
 
 // Session is a running agy ACP subprocess with its client and read loop wired.

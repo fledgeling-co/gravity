@@ -25,7 +25,7 @@ import (
 // and nothing more. Policy, sandbox, redaction and hooks are wired exactly as a
 // normal run, so the gate here is the same gate the loop applies.
 func cmdACPTools(args []string) int {
-	cwd, mode := "", ""
+	cwd, mode, approvalSock := "", "", ""
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--cwd":
@@ -36,6 +36,11 @@ func cmdACPTools(args []string) int {
 		case "--mode":
 			if i+1 < len(args) {
 				mode = args[i+1]
+				i++
+			}
+		case "--approval-sock":
+			if i+1 < len(args) {
+				approvalSock = args[i+1]
 				i++
 			}
 		}
@@ -67,6 +72,9 @@ func cmdACPTools(args []string) int {
 	// stderr rather than silently skipped, so a missing gate is visible.
 	hooks := acpToolHooks()
 	host := agydrive.NewGatedHost(l.Exec, runtime.PermissionMode(mode), l.Policy, hooks, runtime.ToolSurface{})
+	if approvalSock != "" {
+		host.Approve = agydrive.ApprovalClient(approvalSock)
+	}
 	if err := toolserver.Serve(context.Background(), os.Stdin, os.Stdout, host); err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitError

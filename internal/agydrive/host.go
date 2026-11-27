@@ -31,6 +31,10 @@ type GatedHost struct {
 	Policy  policy.Policy
 	Hooks   *ext.Hooks
 	Surface runtime.ToolSurface
+	// Approve, when non-nil (interactive TUI driving agy), asks the user before
+	// running a tool call that needs approval (TUI-10, POL-4/6). When nil
+	// (headless driving), NeedsApproval is refused immediately.
+	Approve func(ctx context.Context, call model.FunctionCall) bool
 
 	declared map[string]bool
 }
@@ -67,7 +71,9 @@ func (h *GatedHost) Call(ctx context.Context, name string, args map[string]any) 
 	case runtime.Deny:
 		return fmt.Sprintf("refused: %q is not permitted in %s mode or by policy", name, h.Mode), true
 	case runtime.NeedsApproval:
-		return fmt.Sprintf("refused: %q needs approval (mode, policy, or a destructive command), unavailable while driving agy autonomously; run with permission mode auto and an allowing policy to permit it", name), true
+		if h.Approve == nil || !h.Approve(ctx, call) {
+			return fmt.Sprintf("refused: %q needs approval (mode, policy, or a destructive command), unavailable while driving agy autonomously; run with permission mode auto and an allowing policy to permit it", name), true
+		}
 	}
 	// pre_tool hook (EXT-9): a blocking hook skips the call and tells the model why.
 	if h.Hooks != nil && h.Hooks.Any() {

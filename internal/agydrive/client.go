@@ -14,10 +14,13 @@ package agydrive
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -32,11 +35,11 @@ type Client struct {
 
 	mu      sync.Mutex
 	nextID  int
-	pending map[int]chan rpcReply
+	pending map[string]chan rpcReply
 	accum   *promptAccum // set while a Prompt is in flight; collects assistant text
 
 	// OnUpdate receives each session/update notification (assistant text, tool
-	// calls, plan). nil drops them.
+	// calls, plan, usage). nil drops them.
 	OnUpdate func(Update)
 	// OnPermission answers the agent's session/request_permission. nil REJECTS
 	// (fail closed): an allow must be set explicitly by the caller, which does so
@@ -60,30 +63,48 @@ type RPCError struct {
 func (e *RPCError) Error() string { return fmt.Sprintf("acp error %d: %s", e.Code, e.Message) }
 
 // wireMsg is any JSON-RPC message. A request has Method and ID; a notification
-// has Method and no ID; a response has ID and Result or Error.
+// has Method and no ID; a response has ID and Result or Error. ID is kept as
+// raw JSON because JSON-RPC 2.0 allows both numbers (used by clients/tests) and
+// strings (e.g. "1", used by agy 1.5.18 on session/request_permission).
 type wireMsg struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      *int            `json:"id,omitempty"`
+	ID      json.RawMessage `json:"id,omitempty"`
 	Method  string          `json:"method,omitempty"`
 	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
 	Error   *RPCError       `json:"error,omitempty"`
 }
 
+func hasID(id json.RawMessage) bool {
+	b := bytes.TrimSpace(id)
+	return len(b) > 0 && !bytes.Equal(b, []byte("null"))
+}
+
+func idKey(id json.RawMessage) string {
+	return string(bytes.TrimSpace(id))
+}
+
 // Update is one streamed session/update. Kind is the ACP sessionUpdate
-// discriminator (e.g. agent_message_chunk, tool_call, plan); Text is the chunk
-// text when the update carries content. Raw is the whole update for callers that
-// need more.
+// discriminator (e.g. agent_message_chunk, tool_call, tool_call_update,
+// usage_update, plan); Text is the chunk text when the update carries content.
+// Tool fields carry structured tool progress when Kind is tool_call or
+// tool_call_update; Usage fields carry context-window size on usage_update.
 type Update struct {
-	Kind string
-	Text string
-	Raw  json.RawMessage
+	Kind       string
+	Text       string
+	ToolCallID string
+	ToolName   string
+	ToolArgs   map[string]any
+	ToolStatus string
+	UsageUsed  int
+	UsageSize  int
+	Raw        json.RawMessage
 }
 
 // New builds a client over a transport. Call Run in a goroutine to pump the
 // reader before issuing any request.
 func New(r io.Reader, w io.Writer) (*Client, *reader) {
-	c := &Client{w: w, pending: map[int]chan rpcReply{}}
+	c := &Client{w: w, pending: map[string]chan rpcReply{}}
 	return c, &reader{c: c, br: bufio.NewScanner(r)}
 }
 
@@ -110,21 +131,21 @@ func (rd *reader) Run(ctx context.Context) error {
 			continue // a line we cannot parse is skipped, not fatal
 		}
 		switch {
-		case m.Method != "" && m.ID != nil:
+		case m.Method != "" && hasID(m.ID):
 			rd.c.handleAgentRequest(m)
 		case m.Method != "":
 			rd.c.handleNotification(m)
-		case m.ID != nil:
-			rd.c.deliver(*m.ID, rpcReply{result: m.Result, err: m.Error})
+		case hasID(m.ID):
+			rd.c.deliver(idKey(m.ID), rpcReply{result: m.Result, err: m.Error})
 		}
 	}
 	return rd.br.Err()
 }
 
-func (c *Client) deliver(id int, reply rpcReply) {
+func (c *Client) deliver(key string, reply rpcReply) {
 	c.mu.Lock()
-	ch := c.pending[id]
-	delete(c.pending, id)
+	ch := c.pending[key]
+	delete(c.pending, key)
 	c.mu.Unlock()
 	if ch != nil {
 		ch <- reply
@@ -149,59 +170,118 @@ func (c *Client) handleNotification(m wireMsg) {
 }
 
 // handleAgentRequest answers a request the agent sent us. The only one gravity
-// handles is session/request_permission (allow, by default); anything else gets
-// a method-not-found, since with agy's base tools disabled and gravity's tools
-// served over MCP the agent needs no client-side filesystem or terminal. The
-// response is written off the read loop: a synchronous write here would block the
-// loop until the peer reads it, deadlocking against a peer that is itself waiting
-// to write the next message we must read.
+// handles is session/request_permission (fail closed when OnPermission is nil);
+// anything else gets a method-not-found, since gravity's tools are served over
+// MCP and the agent needs no client-side filesystem or terminal. The response
+// is written off the read loop: a synchronous write here would block the loop
+// until the peer reads it, deadlocking against a peer waiting to write the next
+// message we must read.
 func (c *Client) handleAgentRequest(m wireMsg) {
-	id := *m.ID
+	id := append(json.RawMessage(nil), bytes.TrimSpace(m.ID)...)
 	if m.Method == "session/request_permission" {
 		allow := false // fail closed: a nil OnPermission denies
 		if c.OnPermission != nil {
 			allow = c.OnPermission(m.Params)
 		}
-		opt := "allow"
-		if !allow {
-			opt = "reject"
-		}
+		opt := selectPermissionOption(m.Params, allow)
 		go c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": opt}}, nil)
 		return
 	}
 	go c.respond(id, nil, &RPCError{Code: -32601, Message: "method not supported by gravity client: " + m.Method})
 }
 
+// selectPermissionOption picks the agent-offered optionId matching allow/reject
+// (e.g. agy 1.5.18 offers "allow" with kind "allow_once" and "deny" with kind
+// "reject_once"). Falls back to "allow"/"reject" when the request carries no
+// options list.
+func selectPermissionOption(params json.RawMessage, allow bool) string {
+	var p struct {
+		Options []struct {
+			OptionID string `json:"optionId"`
+			Kind     string `json:"kind"`
+		} `json:"options"`
+	}
+	if json.Unmarshal(params, &p) == nil && len(p.Options) > 0 {
+		for _, o := range p.Options {
+			k := strings.ToLower(o.Kind)
+			if allow && (k == "allow_once" || k == "allow") {
+				return o.OptionID
+			}
+			if !allow && (k == "reject_once" || k == "reject") {
+				return o.OptionID
+			}
+		}
+		for _, o := range p.Options {
+			id := strings.ToLower(o.OptionID)
+			if allow && strings.Contains(id, "allow") {
+				return o.OptionID
+			}
+			if !allow && (strings.Contains(id, "deny") || strings.Contains(id, "reject")) {
+				return o.OptionID
+			}
+		}
+	}
+	if allow {
+		return "allow"
+	}
+	return "reject"
+}
+
 func parseUpdate(params json.RawMessage) Update {
 	var p struct {
 		Update struct {
-			SessionUpdate string `json:"sessionUpdate"`
+			SessionUpdate string         `json:"sessionUpdate"`
+			ToolCallID    string         `json:"toolCallId"`
+			Name          string         `json:"name"`
+			Args          map[string]any `json:"args"`
+			RawInput      map[string]any `json:"rawInput"`
+			Status        string         `json:"status"`
+			Used          int            `json:"used"`
+			Size          int            `json:"size"`
 			Content       struct {
 				Text string `json:"text"`
 			} `json:"content"`
 		} `json:"update"`
 	}
 	_ = json.Unmarshal(params, &p)
-	return Update{Kind: p.Update.SessionUpdate, Text: p.Update.Content.Text, Raw: params}
+	args := p.Update.Args
+	if len(args) == 0 {
+		args = p.Update.RawInput
+	}
+	return Update{
+		Kind:       p.Update.SessionUpdate,
+		Text:       p.Update.Content.Text,
+		ToolCallID: p.Update.ToolCallID,
+		ToolName:   p.Update.Name,
+		ToolArgs:   args,
+		ToolStatus: p.Update.Status,
+		UsageUsed:  p.Update.Used,
+		UsageSize:  p.Update.Size,
+		Raw:        params,
+	}
 }
 
 // call sends a request and waits for its response.
 func (c *Client) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	c.mu.Lock()
 	c.nextID++
-	id := c.nextID
+	idNum := c.nextID
+	key := strconv.Itoa(idNum)
 	ch := make(chan rpcReply, 1)
-	c.pending[id] = ch
+	c.pending[key] = ch
 	c.mu.Unlock()
 
-	if err := c.send(wireMsg{JSONRPC: "2.0", ID: &id, Method: method, Params: mustRaw(params)}); err != nil {
+	if err := c.send(wireMsg{JSONRPC: "2.0", ID: json.RawMessage(key), Method: method, Params: mustRaw(params)}); err != nil {
 		c.mu.Lock()
-		delete(c.pending, id)
+		delete(c.pending, key)
 		c.mu.Unlock()
 		return nil, err
 	}
 	select {
 	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, key)
+		c.mu.Unlock()
 		return nil, ctx.Err()
 	case reply := <-ch:
 		if reply.err != nil {
@@ -211,8 +291,13 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 	}
 }
 
-func (c *Client) respond(id int, result any, rpcErr *RPCError) {
-	_ = c.send(wireMsg{JSONRPC: "2.0", ID: &id, Result: mustRaw(result), Error: rpcErr})
+// notify sends a JSON-RPC notification (no id, no reply).
+func (c *Client) notify(method string, params any) error {
+	return c.send(wireMsg{JSONRPC: "2.0", Method: method, Params: mustRaw(params)})
+}
+
+func (c *Client) respond(id json.RawMessage, result any, rpcErr *RPCError) {
+	_ = c.send(wireMsg{JSONRPC: "2.0", ID: id, Result: mustRaw(result), Error: rpcErr})
 }
 
 func (c *Client) send(m wireMsg) error {

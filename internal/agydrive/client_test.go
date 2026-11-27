@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/lprhodes/gravity/internal/model"
 )
 
 // fakeAgent plays agy over a pipe: it reads the client's JSON-RPC requests and
@@ -217,5 +219,207 @@ func TestPromptPropagatesRPCError(t *testing.T) {
 
 	if _, err := client.Initialize(ctx); err == nil {
 		t.Fatal("expected initialize to surface the agent's RPC error")
+	}
+}
+
+// agy 1.5.18 sends string JSON-RPC ids ("1", "2") and options [{optionId:"allow",
+// kind:"allow_once"}, {optionId:"deny", kind:"reject_once"}] on
+// session/request_permission. The client must decode string ids, echo them back
+// verbatim, and pick the agent's optionId ("deny" on rejection, "allow" on allow).
+func TestPermissionStringIDAndDynamicOptionID(t *testing.T) {
+	agentIn, clientOut := io.Pipe()
+	clientIn, agentOut := io.Pipe()
+
+	var gotIDs []string
+	var gotOpts []string
+	var mu sync.Mutex
+	go func() {
+		sc := bufio.NewScanner(agentIn)
+		write := func(v any) {
+			b, _ := json.Marshal(v)
+			_, _ = agentOut.Write(append(b, '\n'))
+		}
+		for sc.Scan() {
+			var m struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			if json.Unmarshal(sc.Bytes(), &m) != nil {
+				continue
+			}
+			switch m.Method {
+			case "initialize":
+				write(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{"protocolVersion": 1}})
+			case "session/new":
+				write(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{
+					"sessionId": "s-str",
+					"modes":     map[string]any{"currentModeId": "default"},
+				}})
+			case "session/prompt":
+				opts := []map[string]any{
+					{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+					{"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+				}
+				// 1) Gravity MCP tool -> allowed with string id "1"
+				write(map[string]any{"jsonrpc": "2.0", "id": "1", "method": "session/request_permission", "params": map[string]any{
+					"sessionId": "s-str",
+					"toolCall":  map[string]any{"name": "mcp_gravity_list_dir"},
+					"options":   opts,
+				}})
+				if sc.Scan() {
+					var r struct {
+						ID     json.RawMessage `json:"id"`
+						Result struct {
+							Outcome struct {
+								OptionID string `json:"optionId"`
+							} `json:"outcome"`
+						} `json:"result"`
+					}
+					_ = json.Unmarshal(sc.Bytes(), &r)
+					mu.Lock()
+					gotIDs = append(gotIDs, string(r.ID))
+					gotOpts = append(gotOpts, r.Result.Outcome.OptionID)
+					mu.Unlock()
+				}
+				// 2) Built-in write_file -> denied with string id "2" and optionId "deny"
+				write(map[string]any{"jsonrpc": "2.0", "id": "2", "method": "session/request_permission", "params": map[string]any{
+					"sessionId": "s-str",
+					"toolCall":  map[string]any{"name": "write_file"},
+					"options":   opts,
+				}})
+				if sc.Scan() {
+					var r struct {
+						ID     json.RawMessage `json:"id"`
+						Result struct {
+							Outcome struct {
+								OptionID string `json:"optionId"`
+							} `json:"outcome"`
+						} `json:"result"`
+					}
+					_ = json.Unmarshal(sc.Bytes(), &r)
+					mu.Lock()
+					gotIDs = append(gotIDs, string(r.ID))
+					gotOpts = append(gotOpts, r.Result.Outcome.OptionID)
+					mu.Unlock()
+				}
+				write(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{
+					"stopReason": "end_turn",
+					"usage":      map[string]any{"inputTokens": 100, "outputTokens": 20, "cachedReadTokens": 50, "thoughtTokens": 10, "totalTokens": 130},
+				}})
+			}
+		}
+	}()
+
+	client, rd := New(clientIn, clientOut)
+	client.OnPermission = AllowOnly("gravity", "list_dir")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() { _ = rd.Run(ctx) }()
+
+	if _, err := client.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sid, err := client.NewSession(ctx, "/work", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := client.PromptFull(ctx, sid, "check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Usage.InputTokens != 100 || res.Usage.CachedReadTokens != 50 || res.Usage.OutputTokens != 20 {
+		t.Errorf("usage = %+v, want 100/50/20", res.Usage)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotIDs) != 2 || gotIDs[0] != `"1"` || gotIDs[1] != `"2"` {
+		t.Fatalf("echoed string ids = %v, want [\"1\" \"2\"]", gotIDs)
+	}
+	if gotOpts[0] != "allow" || gotOpts[1] != "deny" {
+		t.Fatalf("optionIds = %v, want [allow deny]", gotOpts)
+	}
+}
+
+// If agy opens a session in a permissive mode (e.g. accept-edits from real
+// ~/.gemini), NewSession switches it to default ask mode via session/set_mode
+// and fails closed if that switch is refused.
+func TestNewSessionEnforcesDefaultAskMode(t *testing.T) {
+	run := func(setModeErr bool) (sawSetMode string, err error) {
+		agentIn, clientOut := io.Pipe()
+		clientIn, agentOut := io.Pipe()
+		var mu sync.Mutex
+		go func() {
+			sc := bufio.NewScanner(agentIn)
+			write := func(v any) {
+				b, _ := json.Marshal(v)
+				_, _ = agentOut.Write(append(b, '\n'))
+			}
+			for sc.Scan() {
+				var m struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+					Params struct {
+						ModeID string `json:"modeId"`
+					} `json:"params"`
+				}
+				if json.Unmarshal(sc.Bytes(), &m) != nil {
+					continue
+				}
+				switch m.Method {
+				case "session/new":
+					write(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{
+						"sessionId": "s-mode",
+						"modes":     map[string]any{"currentModeId": "accept-edits"},
+					}})
+				case "session/set_mode":
+					mu.Lock()
+					sawSetMode = m.Params.ModeID
+					mu.Unlock()
+					if setModeErr {
+						write(map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{"code": -32000, "message": "denied"}})
+					} else {
+						write(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{}})
+					}
+				}
+			}
+		}()
+		client, rd := New(clientIn, clientOut)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		go func() { _ = rd.Run(ctx) }()
+		_, err = client.NewSession(ctx, "/work", nil, "")
+		mu.Lock()
+		defer mu.Unlock()
+		return sawSetMode, err
+	}
+
+	mode, err := run(false)
+	if err != nil || mode != "default" {
+		t.Fatalf("expected session/set_mode=default to succeed, got mode=%q err=%v", mode, err)
+	}
+	if _, err := run(true); err == nil {
+		t.Fatal("expected NewSession to fail closed when switching off accept-edits fails")
+	}
+}
+
+func TestApprovalIPCRoundTrip(t *testing.T) {
+	srv, err := StartApprovalServer(func(c model.FunctionCall) bool {
+		return c.Name == "edit"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	approve := ApprovalClient(srv.SocketPath())
+	if !approve(context.Background(), model.FunctionCall{Name: "edit", Args: map[string]any{"path": "a.go"}}) {
+		t.Error("expected edit to be approved")
+	}
+	if approve(context.Background(), model.FunctionCall{Name: "run_command", Args: map[string]any{"command": "rm -rf /"}}) {
+		t.Error("expected run_command to be declined")
+	}
+	_ = srv.Close()
+	if approve(context.Background(), model.FunctionCall{Name: "edit"}) {
+		t.Error("closed socket must fail closed (false)")
 	}
 }
