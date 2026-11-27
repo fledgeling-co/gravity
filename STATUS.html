@@ -456,14 +456,14 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
 <script type="application/json" id="report-data">
 {
  "project": "gravity",
- "updated": "2026-11-27T16:40:00+11:00",
+ "updated": "2026-11-27T17:03:00+11:00",
  "verdict": {
   "token": "done",
-  "number": "13 of 13",
-  "unit": "buildable tasks finished; 40/40 TUI PTY scenarios, PERF-1/3/7 (33ms / 25 MiB / 17 MiB), and live MODEL-9 edit+/rewind verified",
-  "headline": "Every Gravity surface, CLI projection, performance budget, and interactive TUI flow is wired, live-verified on agy 1.5.18, and tested.",
-  "run_label": "final polish: CLI-3 formats, MODEL-9 /rewind, 33ms startup",
-  "head_sha": "48dc0b1"
+  "number": "16 of 16",
+  "unit": "buildable tasks finished; all 7 perf budgets, 40/40 PTY scenarios, notarized DMG, and diolog-swe-bench adapter verified",
+  "headline": "Every buildable Gravity surface, all 7 perf budgets, signed/notarized macOS DMG, and benchmark adapter are built and verified; 3 decision panels settled all open design questions.",
+  "run_label": "3 decision panels executed: 10 MiB binary, notarized DMG, bench adapter",
+  "head_sha": "8de0769"
  },
  "tasks": [
   {
@@ -567,12 +567,39 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
   },
   {
    "id": "Live perf gate",
-   "title": "Measure PERF-1/3/7 live and cut startup to 33 ms",
+   "title": "Meet all 7 perf budgets (replace Glamour with Goldmark)",
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "48dc0b1",
-   "note": "PERF-1 33.0 ms (budget 150 ms), PERF-3 25.0 MiB / 1 proc (budget 40 MiB), PERF-7 17 MiB (budget 60 MiB)"
+   "version": "4ab4481",
+   "note": "PERF-1 7.21ms/13.94MiB, PERF-2 27.0ms, PERF-3 17.3MiB/1 proc, PERF-4 11.53MiB, PERF-5 0MiB/0 procs, PERF-6 0.67ms p95, PERF-7 10MiB"
+  },
+  {
+   "id": "Notarized DMG",
+   "title": "Cut and Gatekeeper-verify local macOS pre-release DMG",
+   "origin": "planned",
+   "stage": "being checked",
+   "outcome": "done",
+   "version": "8de0769",
+   "note": "dist/gravity-0.1.0-rc1-darwin-arm64.dmg notarized Accepted (5319e94f), stapled, SPDX-2.3 SBOM (23 pkgs), release-check PASS"
+  },
+  {
+   "id": "Bench adapter",
+   "title": "Build and contract-test gravity diolog-swe-bench adapter",
+   "origin": "planned",
+   "stage": "being checked",
+   "outcome": "done",
+   "version": "0dad9a0",
+   "note": "implemented in independent clone diolog-swe-bench-gravity-adapter (feat/gravity-adapter from e1f4f4ad); tsgo + 6/6 tests pass"
+  },
+  {
+   "id": "Decision panels",
+   "title": "Settle trademark, DMG/M0, and PERF-1/Glamour via panels",
+   "origin": "planned",
+   "stage": "being checked",
+   "outcome": "done",
+   "version": "8de0769",
+   "note": "3 validated HTML decision pages + archived transcripts: trademark (3-0 C), DMG/M0 (2-0 N R2), PERF-1 (2-0 A)"
   },
   {
    "id": "Binary install",
@@ -580,8 +607,8 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "48dc0b1",
-   "note": "17 MB stripped binary (sha 8ea7ce70) installed identically in ~/.local/bin and ~/go/bin"
+   "version": "4ab4481",
+   "note": "10 MiB stripped binary (sha 0f9e2707) installed identically in ~/.local/bin and ~/go/bin"
   },
   {
    "id": "Metered evals",
@@ -645,17 +672,25 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
   },
   {
    "name": "Live performance budgets",
-   "command": "scripts/perf-check.sh",
+   "command": "scripts/perf-check.sh + TestPERF4/5/6",
    "exit_code": 0,
-   "counts": "33ms / 25MiB / 17MiB",
+   "counts": "7/7 budgets",
    "state": "done",
    "kind": "perf"
   },
   {
-   "name": "Live driven agy E2E runs",
-   "command": "text, json, stream-json, review, screen-reader, acp, eval, PTY TUI (approvals + edit/ctrl+o/rewind)",
+   "name": "Signed & notarized macOS DMG",
+   "command": "scripts/make-macos-dmg.sh && scripts/release-check.sh dist",
    "exit_code": 0,
-   "counts": "10/10",
+   "counts": "Accepted + stapled",
+   "state": "done",
+   "kind": "release"
+  },
+  {
+   "name": "Live driven agy E2E runs",
+   "command": "text, json, stream-json, review, screen-reader, acp, eval, --attempts=2, doctor --bundle, migrate, PTY TUI (approvals, edit/ctrl+o/rewind, /resume)",
+   "exit_code": 0,
+   "counts": "14/14",
    "state": "done",
    "kind": "security"
   }
@@ -709,21 +744,15 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
  ],
  "not_done": [
   {
-   "action": "Run live Deep Research, media tools, and paired benchmarks",
+   "action": "Run live Deep Research, media tools, and paired M0/§18.4 held-out benchmarks",
    "reason": "Needs a billing-enabled Gemini API key and Harbor CLI",
-   "what_would_unblock": "Enable billing on a Gemini API key and install Harbor",
+   "what_would_unblock": "Enable billing on a Gemini API key, merge feat/gravity-adapter once diolog-swe-bench is clean, and install Harbor",
    "size": "owner credential"
   },
   {
-   "action": "Cut a fresh signed and notarized macOS release DMG",
-   "reason": "Left until ready to ship the updated binary",
-   "what_would_unblock": "Run scripts/make-macos-dmg.sh when ready to release",
-   "size": "a few minutes"
-  },
-  {
-   "action": "Confirm the public Gravity name before open-sourcing",
-   "reason": "Needs a trademark decision against Antigravity",
-   "what_would_unblock": "Owner sign-off on the project name",
+   "action": "Run dated Nice Class 9/42 trademark clearance search before public release",
+   "reason": "Panel decision (2026-11-27-public-name-and-trademark.html, 3-0 Option C) gates public push/Homebrew on clearance or M6 rename",
+   "what_would_unblock": "Dated trademark search covering Gravity, gty, and a fallback name",
    "size": "owner decision"
   }
  ],
@@ -781,7 +810,7 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
  ],
  "git": {
   "branch": "main",
-  "commits_ahead": 12,
+  "commits_ahead": 15,
   "worktree_clean": false,
   "pushed": false
  }
