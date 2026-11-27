@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/lprhodes/gravity/internal/diag"
+	"github.com/lprhodes/gravity/internal/redact"
 )
 
 // The structured diagnostic log (LOG-1): JSON lines for debugging Gravity itself,
@@ -65,7 +66,8 @@ func initLogging(verbosity, logFile string) (func(), error) {
 	}
 	cwd, _ := os.Getwd()
 	currentLogFile = path
-	diagLog = diag.New(w, level, redactorFor(cwd)) // LOG-2: the same redaction as the session log
+	diagLog = diag.New(w, level, nil)
+	diagLog.SetRedactorFunc(func() *redact.Redactor { return redactorFor(cwd) }) // LOG-2 lazy: zero startup scan cost (PERF-1)
 	return func() { _ = w.Close() }, nil
 }
 

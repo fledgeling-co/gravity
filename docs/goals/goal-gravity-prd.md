@@ -22,13 +22,13 @@ milestone (PRD §23); mark each row `done`/`blocked` with evidence as it lands.
 
 | ID | Milestone | Requirement groups | Status |
 |---|---|---|---|
-| M0 | Baselines | repo, `gty eval` skeleton, diolog-swe-bench adapter, EVAL-1..8 (baselines need access) | in-progress |
-| M1 | Headless core | PROMPT-1..7, LOOP-1..10, MODEL-1..13, AUTH-1..18, CFG, SESS, LOG, ERR, TOOL, EDIT, SHELL, CLI | pending |
-| M2 | Tool/edit/loop tuning | EDIT-5..10, TOOL-6..7, WS-1..6, PLAN-2, LOOP-8/10 | pending |
-| M3 | Context & safety | CTX-1..9, SBX-1..6, POL-1..6, EVAL-4 | pending |
-| M4 | TUI | TUI-1..19, COPY-1..4, ERR-4, PERF-1..9 | in-progress (shell slice done) |
-| M5 | Extensions, accounts, Gemini tools | EXT-1..9, AGENT-1..5, MODEL-9..10, VER, GAPI-1..6, CLI | pending |
-| M6 | Public 1.0 | ENG-4..6, SEC-1..5, §18.4 gates, name review | pending (name review owner-gated) |
+| M0 | Baselines | repo, `gty eval` store + runner + paired CI, diolog-swe-bench adapter, EVAL-1..8 | wired (live metered baselines wait on billing + Harbor) |
+| M1 | Headless core | PROMPT-1..7, LOOP-1..10, MODEL-1..13, AUTH-1..18, CFG, SESS, LOG, ERR, TOOL, EDIT, SHELL, CLI | done & live-verified |
+| M2 | Tool/edit/loop tuning | EDIT-5..10, TOOL-6..7, WS-1..6, PLAN-2, LOOP-8/10 | done |
+| M3 | Context & safety | CTX-1..9, SBX-1..6, POL-1..6, EVAL-4 | done |
+| M4 | TUI | TUI-1..19, COPY-1..4, ERR-4, PERF-1..9 | done (40/40 PTY scenarios + live PTY verified) |
+| M5 | Extensions, accounts, Gemini tools | EXT-1..9, AGENT-1..5, MODEL-9..10, VER, GAPI-1..5, CLI | done & live-verified |
+| M6 | Public 1.0 | ENG-4..6, SEC-1..5, §18.4 gates, name review | code & gates done (fresh DMG + name review owner-gated) |
 
 Total: 211 requirements.
 

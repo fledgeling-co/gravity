@@ -65,6 +65,7 @@ type Logger struct {
 	w     io.Writer
 	level Level
 	red   *redact.Redactor
+	redFn func() *redact.Redactor
 	now   func() time.Time
 }
 
@@ -79,6 +80,16 @@ func New(w io.Writer, level Level, red *redact.Redactor) *Logger {
 	return &Logger{w: w, level: level, red: red, now: time.Now}
 }
 
+// SetRedactorFunc installs a lazy redactor builder invoked on the first emitted
+// log line, so CLI commands and TUI first-frame render pay zero secret-scan
+// startup cost while every emitted log line still gets the full workspace
+// redactor (LOG-2, PERF-1).
+func (l *Logger) SetRedactorFunc(fn func() *redact.Redactor) {
+	l.mu.Lock()
+	l.redFn = fn
+	l.mu.Unlock()
+}
+
 // SetNow overrides the clock (for tests).
 func (l *Logger) SetNow(f func() time.Time) { l.now = f }
 
@@ -89,13 +100,29 @@ func (l *Logger) log(level Level, msg string, fields map[string]string) {
 	if l.level == LevelNone || level < l.level {
 		return
 	}
+	l.mu.Lock()
+	fn := l.redFn
+	if fn != nil {
+		l.redFn = nil
+	}
+	l.mu.Unlock()
+	if fn != nil {
+		if r := fn(); r != nil {
+			l.mu.Lock()
+			l.red = r
+			l.mu.Unlock()
+		}
+	}
+	l.mu.Lock()
+	red := l.red
+	l.mu.Unlock()
 	rec := make(map[string]string, len(fields)+3)
 	for k, v := range fields {
-		rec[k] = l.red.Redact(v)
+		rec[k] = red.Redact(v)
 	}
 	rec["ts"] = l.now().UTC().Format(time.RFC3339Nano)
 	rec["level"] = level.String()
-	rec["msg"] = l.red.Redact(msg)
+	rec["msg"] = red.Redact(msg)
 
 	b, err := json.Marshal(rec)
 	if err != nil {

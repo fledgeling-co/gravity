@@ -36,7 +36,7 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | CFG-6 | done | WIRED: internal/config/migrate.go MigrateAgy + cmd/gty/more_cmds.go evalMigrateFrom reads real ~/.gemini (GEMINI.md, antigravity-cli/settings.json, config/mcp_config.json, skills, rules), dedups MCP against Gravity config, reports mapped vs unmapped without writing; TestEvalMigrateFromRealAgyLayout + live binary smoke on ~/.gemini |
 | CLI-1 | done | internal/cli Parse: GROUP COMMAND positionals, --flag=value, --no-flag bools; TestParse, TestParseShortFlagRejected |
 | CLI-2 | done | internal/cli GlobalFlags (format/quiet/verbosity/project/location/config) + IsGlobalFlag; TestGlobalFlags |
-| CLI-3 | done | internal/cli ParseFormat NAME[ATTR](PROJ) over json/yaml/table/value/csv/none; TestParseFormat |
+| CLI-3 | done | WIRED: internal/cli ParseFormat + cmd/gty/format.go formatSubcommand wired into dispatchSubcommand for --format=json|yaml|table|value|csv|none with (PROJECTION) support across read subcommands and plain fallback; TestParseFormat, TestCLI3GlobalFormatProjections |
 | CLI-4 | done | WIRED: all 26 CLI-4 command groups in internal/cli/commands.go are wired to real implementations in cmd/gty/dispatch.go (deferredGroups empty, leaf positional forwarding tested); TestEveryCommandReachable, TestAllGemapiGroupsHandled, TestWiredGroupsRun |
 | CLI-5 | done | internal/outcome ExitCode mapping surfaced by cmd/gty + internal/runtime RunHeadless (0 done, 1 error, 2 usage, 3 done_unverified, 6 budget, 7 stalled); TestHeadlessJSON exit codes |
 | CLI-6 | done | WIRED: stream-json emits turn_start per model call (1-based), model_delta, tool_call for every call, tool_result with artifact, plan_update, topic_update, usage per call with dollars, and outcome with reason (TestCLI6_StreamJSONEmitsEveryEvent, armed); schema in docs/protocol.md |
@@ -131,9 +131,9 @@ and test). Generated from docs/goals/requirements.tsv by scripts/gen-traceabilit
 | MODEL-7 | done | internal/model Usage+Price+Cost+CachedFraction; models registry ships §8.2 prices as data, overridable; TestCost |
 | MODEL-8 | done | WIRED: HTTPTransport and GatewayTransport retry 429/500/503/504 with full-jitter backoff, capped by model.retries (default 4), honouring Retry-After/RetryInfo under the cap; each retry is a model_retry session event, a diag-log line and a TUI note; no model failover (TestE2E_TransientOverloadIsRetried, TestE2E_BackendErrorEndsRun, TestRetryHonoursServerDelayAndCancellation; TUI scenario 33-retry) |
 | MODEL-9 | done | WIRED & LIVE-VERIFIED (2026-11-27): internal/agydrive + cmd/gty/drive_run.go drives real agy (1.5.18) over ACP against ~/.gemini with default ask mode enforced fail-closed, string/int JSON-RPC IDs, AllowOnly + gty __acp-tools + Unix-socket ApprovalServer, clean exit teardown (zero orphans), wired and live-verified across text/json/stream-json/--review/--screen-reader/gty acp/gty eval/interactive PTY TUI; subscription.present_as_agy defaults false; TestTUIDriveRunnerStreamsApprovesAndResetsOnModeChange + live smoke runs |
-| PERF-1 | done | internal/perf Budgets[1] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
+| PERF-1 | done | internal/perf Budgets[1] (150ms) + scripts/perf-check.sh MEASURED live startup-to-first-frame in PTY; TestBudgetsAndGates, perf-check.sh |
 | PERF-2 | done | internal/perf Budgets[2] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
-| PERF-3 | done | internal/perf Budgets[3] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
+| PERF-3 | done | internal/perf Budgets[3] (40 MiB, 1 proc) + scripts/perf-check.sh MEASURED live idle RSS and process count in PTY; TestBudgetsAndGates, perf-check.sh |
 | PERF-4 | done | internal/perf Budgets[4] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
 | PERF-5 | done | internal/perf Budgets[5] target + WithinBudget enforcement (§19); TestBudgetsAndGates |
 | PERF-6 | done | internal/perf Budgets[6] target + WithinBudget enforcement (§19); TestBudgetsAndGates |

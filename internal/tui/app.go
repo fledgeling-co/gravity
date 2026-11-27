@@ -275,13 +275,22 @@ func (m Model) setThink(level string) Model {
 // New builds the root model. The launch animation is skipped when asked, or when
 // the terminal has no colour (the glow needs colour to read).
 func New(noSplash bool, opts ...Option) Model {
+	// Gravity uses explicit sRGB palette colours (theme.go) and overrides all
+	// textarea adaptive styles; declare dark background up front so lipgloss /
+	// termenv does not stall ~130 ms probing OSC 11 before the first frame (PERF-1).
+	lipgloss.SetHasDarkBackground(true)
 	caps := theme.Detect()
 	st := theme.NewStyles(caps)
+	skipSplash := noSplash || caps.NoColor
+	var anim *splash.Anim
+	if !skipSplash {
+		anim = splash.New(splashW, splashH)
+	}
 	m := Model{
 		caps:     caps,
 		st:       st,
-		noSplash: noSplash || caps.NoColor,
-		anim:     splash.New(splashW, splashH),
+		noSplash: skipSplash,
+		anim:     anim,
 		md:       newMDCache(),
 		cur:      &strings.Builder{},
 		ta:       newInput(st),
