@@ -1,13 +1,13 @@
 {
   "project": "gravity",
-  "updated": "2026-11-27T15:37:00+11:00",
+  "updated": "2026-11-27T15:57:00+11:00",
   "verdict": {
     "token": "done",
     "number": "10 of 10",
-    "unit": "buildable tasks finished and live-verified; remaining items wait on billing and release choices",
-    "headline": "Every buildable Gravity surface is wired and live-verified on agy 1.5.18 with zero orphan processes.",
-    "run_label": "complete wiring + live E2E",
-    "head_sha": "d905cb6"
+    "unit": "buildable tasks finished; 40/40 TUI PTY scenarios and live MODEL-9 approvals verified",
+    "headline": "Every Gravity surface and interactive TUI flow is wired, live-verified on agy 1.5.18, and tested.",
+    "run_label": "full interactive TUI + research fix",
+    "head_sha": "0682b31"
   },
   "tasks": [
     {
@@ -43,8 +43,8 @@
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "7a3de11",
-      "note": "added --timeout, --status, and --resume with resume commands on timeout"
+      "version": "f6a4b24",
+      "note": "90m default, immediate id, --timeout/--status/--resume, SIGINT trap exits 130 with resume commands"
     },
     {
       "id": "Auto reviewer",
@@ -116,9 +116,9 @@
     { "name": "Full test suite passes", "command": "go test ./...", "exit_code": 0, "counts": "44/44", "state": "done", "kind": "tests" },
     { "name": "Data-race checks pass", "command": "go test -race (9 core packages)", "exit_code": 0, "counts": "9/9", "state": "done", "kind": "tests" },
     { "name": "Static analysis clean", "command": "go vet ./... && gofmt", "exit_code": 0, "counts": "45/45", "state": "done", "kind": "types" },
-    { "name": "TUI visual scenarios pass", "command": "scripts/tui-shots/run.sh", "exit_code": 0, "counts": "30/30", "state": "done", "kind": "design" },
+    { "name": "TUI visual scenarios pass", "command": "scripts/tui-shots/run.sh", "exit_code": 0, "counts": "40/40", "state": "done", "kind": "design" },
     { "name": "All requirements tracked", "command": "scripts/prd-gate.sh && scripts/docs-check.sh", "exit_code": 0, "counts": "211/211", "state": "done", "kind": "sign-off" },
-    { "name": "Live driven agy E2E runs", "command": "text, json, stream-json, review, screen-reader, acp, eval, PTY TUI", "exit_code": 0, "counts": "8/8", "state": "done", "kind": "security" }
+    { "name": "Live driven agy E2E runs", "command": "text, json, stream-json, review, screen-reader, acp, eval, PTY TUI (Yes/No approvals)", "exit_code": 0, "counts": "9/9", "state": "done", "kind": "security" }
   ],
   "armed": [
     { "check": "The tool service behaves to spec", "mutation": "ignored the caller's version, hid a tool error, named a tool wrong", "case_reddened": "the matching checks failed", "red": 3, "green": 10, "sha": "0de8f20", "armed": true },
@@ -181,7 +181,7 @@
   ],
   "git": {
     "branch": "main",
-    "commits_ahead": 7,
+    "commits_ahead": 9,
     "worktree_clean": false,
     "pushed": false
   }

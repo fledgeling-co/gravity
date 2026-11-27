@@ -456,14 +456,14 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
 <script type="application/json" id="report-data">
 {
  "project": "gravity",
- "updated": "2026-11-27T15:37:00+11:00",
+ "updated": "2026-11-27T15:57:00+11:00",
  "verdict": {
   "token": "done",
   "number": "10 of 10",
-  "unit": "buildable tasks finished and live-verified; remaining items wait on billing and release choices",
-  "headline": "Every buildable Gravity surface is wired and live-verified on agy 1.5.18 with zero orphan processes.",
-  "run_label": "complete wiring + live E2E",
-  "head_sha": "d905cb6"
+  "unit": "buildable tasks finished; 40/40 TUI PTY scenarios and live MODEL-9 approvals verified",
+  "headline": "Every Gravity surface and interactive TUI flow is wired, live-verified on agy 1.5.18, and tested.",
+  "run_label": "full interactive TUI + research fix",
+  "head_sha": "0682b31"
  },
  "tasks": [
   {
@@ -499,8 +499,8 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "7a3de11",
-   "note": "added --timeout, --status, and --resume with resume commands on timeout"
+   "version": "f6a4b24",
+   "note": "90m default, immediate id, --timeout/--status/--resume, SIGINT trap exits 130 with resume commands"
   },
   {
    "id": "Auto reviewer",
@@ -604,7 +604,7 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "name": "TUI visual scenarios pass",
    "command": "scripts/tui-shots/run.sh",
    "exit_code": 0,
-   "counts": "30/30",
+   "counts": "40/40",
    "state": "done",
    "kind": "design"
   },
@@ -618,9 +618,9 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
   },
   {
    "name": "Live driven agy E2E runs",
-   "command": "text, json, stream-json, review, screen-reader, acp, eval, PTY TUI",
+   "command": "text, json, stream-json, review, screen-reader, acp, eval, PTY TUI (Yes/No approvals)",
    "exit_code": 0,
-   "counts": "8/8",
+   "counts": "9/9",
    "state": "done",
    "kind": "security"
   }
@@ -746,7 +746,7 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
  ],
  "git": {
   "branch": "main",
-  "commits_ahead": 7,
+  "commits_ahead": 9,
   "worktree_clean": false,
   "pushed": false
  }
