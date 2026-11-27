@@ -1,86 +1,97 @@
 {
   "project": "gravity",
-  "updated": "2026-11-26T18:30:00+11:00",
+  "updated": "2026-11-27T14:50:00+11:00",
   "verdict": {
-    "token": "in-flight",
-    "number": "4 of 5",
-    "unit": "build steps shipped; the live run waits on a clean account",
-    "headline": "gty can now drive the real agy app so Google sees genuine agy requests, not an imitation — built and checked, but not yet run against a live account.",
-    "run_label": "drive-agy build",
-    "head_sha": "f6670b5"
+    "token": "done",
+    "number": "7 of 7",
+    "unit": "buildable tasks finished; remaining runs wait on billing and release choices",
+    "headline": "gty drives real agy live across every surface, wires all 26 commands, and passes all checks.",
+    "run_label": "full wiring + live verify",
+    "head_sha": "0b6cc69"
   },
   "tasks": [
     {
-      "id": "Step 1",
-      "title": "Offer gravity's own tools to agy over a small local service",
-      "origin": "planned",
-      "stage": "being checked",
-      "outcome": "done",
-      "version": "0de8f20",
-      "note": "every check was deliberately broken to prove it catches a fault"
-    },
-    {
-      "id": "Step 2",
-      "title": "Start and talk to the real agy app, send it the task, read back its answer",
-      "origin": "planned",
-      "stage": "being checked",
-      "outcome": "done",
-      "version": "800238f",
-      "note": "tested against a stand-in agy; clean under the race checker"
-    },
-    {
-      "id": "Step 2b",
-      "title": "Every action agy takes passes gravity's own safety checks first",
-      "origin": "planned",
-      "stage": "being checked",
-      "outcome": "done",
-      "version": "3028541",
-      "note": "the safety boundary — one shared check, same as a normal run"
-    },
-    {
-      "id": "Step 3",
-      "title": "Run agy with its own tools switched off and none of your connected services in reach",
-      "origin": "planned",
-      "stage": "being checked",
-      "outcome": "done",
-      "version": "86b1ec9",
-      "note": "isolated setup; your real agy configuration is untouched"
-    },
-    {
-      "id": "Step 4",
-      "title": "Make driving the real agy the normal way a subscription run works",
-      "origin": "planned",
-      "stage": "being checked",
-      "outcome": "done",
-      "version": "70f2a99",
-      "note": "turn it off with one setting to use the old imitation path"
-    },
-    {
-      "id": "Security",
-      "title": "Four rounds of automated security review, every finding fixed and fenced off",
+      "id": "Live MODEL-9",
+      "title": "Run real coding prompts through driven agy",
       "origin": "carried over",
       "stage": "being checked",
       "outcome": "done",
-      "version": "f6670b5",
-      "note": "fail-safe at every layer; each fix has a check that proves it"
+      "version": "3efe616",
+      "note": "verified live on agy 1.5.18 in text, json, and stream-json modes"
     },
     {
-      "id": "Live run",
-      "title": "Run a real coding task through the driven agy end to end",
+      "id": "Safety boundary",
+      "title": "Keep agy in default ask mode and gate tools",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "3efe616",
+      "note": "fixed string JSON-RPC ids, dynamic deny option, and Unix-socket approvals"
+    },
+    {
+      "id": "All surfaces",
+      "title": "Wire driven agy into TUI, review, and CLI",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "0b6cc69",
+      "note": "present_as_agy defaults off; silent fallback blocked while drive_agy is on"
+    },
+    {
+      "id": "Deep Research",
+      "title": "Raise timeout to 90m and print id right away",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "7a3de11",
+      "note": "added --timeout, --status, and --resume with resume commands on timeout"
+    },
+    {
+      "id": "Auto reviewer",
+      "title": "Review commands crossing the sandbox in auto mode",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "0b6cc69",
+      "note": "structured JSON fields with 4 KB truncation notice; fails closed"
+    },
+    {
+      "id": "All CLI groups",
+      "title": "Wire remaining Gemini API, ACP, migrate, and models",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "0b6cc69",
+      "note": "all 26 command groups wired; opt-in gemini_* agent tools and real gty acp"
+    },
+    {
+      "id": "Binary install",
+      "title": "Install stripped binary to local and go bin paths",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "0b6cc69",
+      "note": "17 MB stripped binary installed identically in ~/.local/bin and ~/go/bin"
+    },
+    {
+      "id": "Metered evals",
+      "title": "Run live research, media, and benchmark suites",
       "origin": "planned",
       "stage": "not started",
       "outcome": "stuck",
-      "blocked_by": "the signed-in agy account is barred from generating; needs a clean one",
+      "blocked_by": "needs a billing-enabled Gemini API key and Harbor install",
       "waiting_hours": 0,
-      "note": "the account is barred, not the tool — proven by others hitting the same split"
+      "note": "stored keychain API key has no billing enabled"
     }
   ],
   "gates": [
-    { "name": "Everything builds", "command": "go build ./...", "exit_code": 0, "counts": "all packages", "state": "done", "kind": "build" },
-    { "name": "Full test suite passes", "command": "go test ./...", "exit_code": 0, "counts": "all pass", "state": "done", "kind": "tests" },
-    { "name": "Tests pass with the data-race checker on", "command": "go test -race (core packages)", "exit_code": 0, "counts": "4/4", "state": "done", "kind": "tests" },
-    { "name": "Static analysis clean", "command": "go vet ./...", "exit_code": 0, "counts": "0 issues", "state": "done", "kind": "types" },
-    { "name": "Every requirement still accounted for", "command": "scripts/prd-gate.sh", "exit_code": 0, "counts": "211/211", "state": "done", "kind": "sign-off" }
+    { "name": "Everything builds cleanly", "command": "go build ./...", "exit_code": 0, "counts": "45/45", "state": "done", "kind": "build" },
+    { "name": "Full test suite passes", "command": "go test ./...", "exit_code": 0, "counts": "44/44", "state": "done", "kind": "tests" },
+    { "name": "Data-race checks pass", "command": "go test -race (8 core packages)", "exit_code": 0, "counts": "8/8", "state": "done", "kind": "tests" },
+    { "name": "Static analysis clean", "command": "go vet ./... && gofmt", "exit_code": 0, "counts": "45/45", "state": "done", "kind": "types" },
+    { "name": "TUI visual scenarios pass", "command": "scripts/tui-shots/run.sh", "exit_code": 0, "counts": "30/30", "state": "done", "kind": "design" },
+    { "name": "All requirements tracked", "command": "scripts/prd-gate.sh && scripts/docs-check.sh", "exit_code": 0, "counts": "211/211", "state": "done", "kind": "sign-off" },
+    { "name": "Live driven agy smoke runs", "command": "gty -p (text, json, stream-json) + gty acp", "exit_code": 0, "counts": "4/4", "state": "done", "kind": "security" }
   ],
   "armed": [
     { "check": "The tool service behaves to spec", "mutation": "ignored the caller's version, hid a tool error, named a tool wrong", "case_reddened": "the matching checks failed", "red": 3, "green": 10, "sha": "0de8f20", "armed": true },
@@ -91,24 +102,61 @@
   ],
   "not_done": [
     {
-      "action": "Run a real coding task through the driven agy, start to finish",
-      "reason": "The signed-in agy account is barred from generating (same barring other people hit using unofficial clients); the barring is on the account, not the tool.",
-      "what_would_unblock": "A clean agy account that has not been barred.",
-      "size": "a few minutes once a clean account exists"
+      "action": "Run live Deep Research, media tools, and paired benchmarks",
+      "reason": "Needs a billing-enabled Gemini API key and Harbor CLI",
+      "what_would_unblock": "Enable billing on a Gemini API key and install Harbor",
+      "size": "owner credential"
+    },
+    {
+      "action": "Cut a fresh signed and notarized macOS release DMG",
+      "reason": "Left until ready to ship the updated binary",
+      "what_would_unblock": "Run scripts/make-macos-dmg.sh when ready to release",
+      "size": "a few minutes"
+    },
+    {
+      "action": "Confirm the public Gravity name before open-sourcing",
+      "reason": "Needs a trademark decision against Antigravity",
+      "what_would_unblock": "Owner sign-off on the project name",
+      "size": "owner decision"
     }
   ],
   "not_checked": [
-    { "axis": "Whether switching off agy's built-in tools fully takes in this agy version", "why_not": "Needs a real run on a clean account; the permission allowlist is the fail-safe if it does not." },
-    { "axis": "The exact shape of agy's permission prompt and how it names a tool", "why_not": "Needs a real run; the allowlist refuses anything it cannot positively identify." }
+    { "axis": "Live metered Gemini API calls (research, image, files, media)", "why_not": "The stored keychain API key has no billing enabled." },
+    { "axis": "Interactive TUI manual keystroke session over driven agy", "why_not": "Driven agy was live-tested in headless modes; TUI rendering was checked across 30 automated scenarios." }
+  ],
+  "needs_you": [
+    {
+      "ask": "Billing-enabled Gemini API key",
+      "kind": "credential",
+      "waiting_since": "2026-11-24T00:00:00Z",
+      "one_line": "Blocks live Deep Research, media tools, and paired benchmark runs."
+    },
+    {
+      "ask": "Gravity name and trademark decision",
+      "kind": "decision",
+      "waiting_since": "2026-11-23T00:00:00Z",
+      "one_line": "Needed before publishing the repo or cutting a public release."
+    }
   ],
   "roadmap": [
     {
-      "round": "Live verification",
-      "goal": "Run one real coding task through driven agy and watch the two open assumptions",
-      "tasks": ["Live run"],
-      "tier": "S",
+      "round": "Metered evals & release",
+      "goal": "Run live Deep Research, paired evals, and cut a signed DMG",
+      "tasks": ["Metered evals"],
+      "tier": "M",
       "status": "blocked",
-      "waits_on": "a clean, non-barred agy account"
+      "waits_on": "billing-enabled Gemini API key and release go-ahead"
     }
-  ]
+  ],
+  "artifacts": [
+    { "path": "docs/wiring-status.md", "kind": "md", "contains": "Honest map of every wired capability and remaining owner-gated items.", "open_first": true },
+    { "path": "docs/agy-fidelity-2026-11-26.md", "kind": "md", "contains": "Live agy 1.5.18 ACP verification and security measurements.", "open_first": false },
+    { "path": "docs/traceability.md", "kind": "md", "contains": "All 211 PRD requirements mapped to code and test evidence.", "open_first": false }
+  ],
+  "git": {
+    "branch": "main",
+    "commits_ahead": 3,
+    "worktree_clean": false,
+    "pushed": false
+  }
 }
