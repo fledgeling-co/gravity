@@ -43,51 +43,83 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 		return false, 0
 	}
 
+	// Global --format=NAME[ATTRIBUTES](PROJECTION) (CLI-2, CLI-3).
+	var fmtSpec cli.Format
+	hasFmt := false
+	if rawFmt := strings.TrimSpace(inv.Flags["format"]); rawFmt != "" {
+		parsed, ferr := cli.ParseFormat(rawFmt)
+		if ferr != nil {
+			fmt.Fprintln(os.Stderr, "gty:", ferr)
+			return true, outcome.ExitUsage
+		}
+		fmtSpec, hasFmt = parsed, true
+		if fmtSpec.Name != "none" {
+			if done, fcode := formatSubcommand(inv, fmtSpec, w); done {
+				return true, fcode
+			}
+		}
+	}
+	targetW := w
+	var capBuf strings.Builder
+	if hasFmt {
+		if fmtSpec.Name == "none" {
+			targetW = io.Discard
+		} else {
+			targetW = &capBuf
+		}
+	}
+	finish := func(code int) (bool, int) {
+		if hasFmt && fmtSpec.Name != "none" && code == outcome.ExitDone {
+			formatPlainFallback(w, fmtSpec, capBuf.String())
+		}
+		return true, code
+	}
+
 	switch inv.Group {
 	case "info":
-		return true, cmdInfo(w)
+		return finish(cmdInfo(targetW))
 	case "doctor":
-		return true, cmdDoctor(inv, w)
+		return finish(cmdDoctor(inv, targetW))
 	case "tools":
-		return true, cmdToolsList(w)
+		return finish(cmdToolsList(targetW))
 	case "config":
-		return true, cmdConfig(inv, w)
+		return finish(cmdConfig(inv, targetW))
 	case "policy":
-		return true, cmdPolicyCheck(inv, w)
+		return finish(cmdPolicyCheck(inv, targetW))
 	case "sessions":
-		return true, cmdSessions(inv, w)
+		return finish(cmdSessions(inv, targetW))
 	case "auth":
-		return true, cmdAuth(inv, w)
+		return finish(cmdAuth(inv, targetW))
 	case "usage":
-		return true, cmdUsage(inv, w)
+		return finish(cmdUsage(inv, targetW))
 	case "models":
-		return true, cmdModels(inv, w)
+		return finish(cmdModels(inv, targetW))
 	case "research":
-		return true, cmdResearch(leafArgs(inv), inv.Flags, inv.Bools["max"], w)
+		return finish(cmdResearch(leafArgs(inv), inv.Flags, inv.Bools["max"], targetW))
 	case "analyze":
-		return true, cmdAnalyze(leafArgs(inv), inv.Flags, w)
+		return finish(cmdAnalyze(leafArgs(inv), inv.Flags, targetW))
 	case "image":
-		return true, cmdImage(leafArgs(inv), inv.Flags, w)
+		return finish(cmdImage(leafArgs(inv), inv.Flags, targetW))
 	case "files":
-		return true, cmdFiles(inv.Command, inv.Positionals, w)
+		return finish(cmdFiles(inv.Command, inv.Positionals, targetW))
 	case "agent":
-		return true, cmdAgent(inv.Command, inv.Positionals, inv.Flags, w)
+		return finish(cmdAgent(inv.Command, inv.Positionals, inv.Flags, targetW))
 	case "tts", "music", "video", "transcribe":
-		return true, cmdMedia(inv.Group, leafArgs(inv), w)
+		return finish(cmdMedia(inv.Group, leafArgs(inv), targetW))
 	case "mcp":
-		return true, cmdMCPManage(inv, w)
+		return finish(cmdMCPManage(inv, targetW))
 	case "migrate":
-		return true, cmdMigrate(inv, w)
+		return finish(cmdMigrate(inv, targetW))
 	case "acp":
 		return true, cmdACP(w)
 	case "eval":
-		return true, cmdEval(inv, w)
+		return finish(cmdEval(inv, targetW))
 	case "plugin":
-		return true, cmdPlugin(inv, w)
+		return finish(cmdPlugin(inv, targetW))
 	case "marketplace":
-		return true, cmdMarketplace(inv, w)
+		return finish(cmdMarketplace(inv, targetW))
 	case "skills":
-		return true, cmdSkills(inv, w)
+		return finish(cmdSkills(inv, targetW))
 	default:
 		// A known group that is not wired in this build must say WHY (a live
 		// credential or endpoint it needs), never a bare "not available". The
