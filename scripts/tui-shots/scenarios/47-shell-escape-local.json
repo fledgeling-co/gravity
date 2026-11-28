@@ -1,0 +1,94 @@
+{
+ "name": "47-shell-escape-local",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [
+  [
+   {
+    "text": "SHOULD NOT BE CALLED"
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 300
+    }
+   }
+  ]
+ ],
+ "steps": [
+  [
+   "type",
+   "!echo local-shell-escape-47"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "!echo local-shell-escape-47",
+    "exit 0",
+    "local-shell-escape-47"
+   ],
+   6.0
+  ],
+  [
+   "shot",
+   "echo-receipt"
+  ],
+  [
+   "type",
+   "!git status --short"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "!git status --short",
+    "exit 0"
+   ],
+   6.0
+  ],
+  [
+   "shot",
+   "git-receipt"
+  ]
+ ],
+ "expect": {
+  "echo-receipt": [
+   "!echo local-shell-escape-47",
+   "exit 0",
+   "local-shell-escape-47"
+  ],
+  "git-receipt": [
+   "!git status --short",
+   "exit 0"
+  ]
+ },
+ "reject": {
+  "echo-receipt": [
+   "SHOULD NOT BE CALLED"
+  ],
+  "git-receipt": [
+   "SHOULD NOT BE CALLED"
+  ]
+ },
+ "args": [
+  "--no-splash"
+ ],
+ "request_count": 0
+}

@@ -1,0 +1,149 @@
+{
+ "name": "49-mcp-modal-interactive",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "README.md": "# acme-api\n",
+   ".mcp.json": "{\"mcpServers\": {\"repo-tool\": {\"command\": \"echo\", \"args\": [\"project-mcp\"]}}}"
+  }
+ },
+ "model": [],
+ "steps": [
+  [
+   "type",
+   "/mcp"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "mcp servers",
+    "2 server(s)",
+    "docs-user",
+    "repo-tool"
+   ],
+   5.0
+  ],
+  [
+   "shot",
+   "open"
+  ],
+  [
+   "key",
+   "down"
+  ],
+  [
+   "shot",
+   "navigated"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "mcp \u00b7 repo-tool",
+    "pending project approval"
+   ],
+   4.0
+  ],
+  [
+   "shot",
+   "inspect"
+  ],
+  [
+   "key",
+   "esc"
+  ],
+  [
+   "wait_for",
+   "mcp servers",
+   4.0
+  ],
+  [
+   "type",
+   "a"
+  ],
+  [
+   "wait_for",
+   [
+    "project trust",
+    "Review project MCP server"
+   ],
+   4.0
+  ],
+  [
+   "shot",
+   "approve-prompt"
+  ],
+  [
+   "key",
+   "esc"
+  ],
+  [
+   "wait_for",
+   "mcp servers",
+   4.0
+  ],
+  [
+   "key",
+   "esc"
+  ],
+  [
+   "wait_for",
+   "tab accept",
+   4.0
+  ],
+  [
+   "shot",
+   "closed"
+  ]
+ ],
+ "expect": {
+  "open": [
+   "mcp servers",
+   "2 server(s)",
+   "docs-user",
+   "repo-tool",
+   "idle",
+   "pending"
+  ],
+  "navigated": [
+   "\u276f",
+   "repo-tool"
+  ],
+  "inspect": [
+   "mcp \u00b7 repo-tool",
+   "scope:",
+   "project",
+   "pending project approval",
+   "esc back"
+  ],
+  "approve-prompt": [
+   "project trust",
+   "repo-tool",
+   "SHA-256"
+  ],
+  "closed": [
+   "tab accept"
+  ]
+ },
+ "reject": {
+  "closed": [
+   "mcp servers"
+  ]
+ },
+ "args": [
+  "--no-splash"
+ ],
+ "home_files": {
+  ".config/gravity/mcp.json": "{\"servers\": [{\"name\": \"docs-user\", \"transport\": \"stdio\", \"command\": \"echo\", \"args\": [\"docs\"], \"scope\": \"user\"}]}"
+ }
+}

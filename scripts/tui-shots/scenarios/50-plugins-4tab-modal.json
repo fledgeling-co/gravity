@@ -1,0 +1,175 @@
+{
+ "name": "50-plugins-4tab-modal",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [],
+ "steps": [
+  [
+   "type",
+   "/plugins"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "[1 Explore]",
+    "alpha-tools@demo-mkt",
+    "beta-lint@demo-mkt"
+   ],
+   5.0
+  ],
+  [
+   "shot",
+   "tab1-explore"
+  ],
+  [
+   "type",
+   "/beta"
+  ],
+  [
+   "wait_for",
+   "beta-lint@demo-mkt",
+   4.0
+  ],
+  [
+   "shot",
+   "filtered"
+  ],
+  [
+   "key",
+   "esc"
+  ],
+  [
+   "type",
+   "2"
+  ],
+  [
+   "wait_for",
+   [
+    "[2 Marketplaces]",
+    "demo-mkt"
+   ],
+   4.0
+  ],
+  [
+   "shot",
+   "tab2-marketplaces"
+  ],
+  [
+   "type",
+   "3"
+  ],
+  [
+   "wait_for",
+   [
+    "[3 Installed]",
+    "alpha-tools@demo-mkt"
+   ],
+   4.0
+  ],
+  [
+   "shot",
+   "tab3-installed"
+  ],
+  [
+   "type",
+   "4"
+  ],
+  [
+   "wait_for",
+   "[4 Doctor]",
+   4.0
+  ],
+  [
+   "shot",
+   "tab4-doctor"
+  ],
+  [
+   "key",
+   "esc"
+  ],
+  [
+   "wait_for",
+   "tab accept",
+   4.0
+  ],
+  [
+   "shot",
+   "closed"
+  ]
+ ],
+ "expect": {
+  "tab1-explore": [
+   "[1 Explore]",
+   "alpha-tools@demo-mkt",
+   "beta-lint@demo-mkt"
+  ],
+  "filtered": [
+   "beta-lint@demo-mkt"
+  ],
+  "tab2-marketplaces": [
+   "[2 Marketplaces]",
+   "demo-mkt"
+  ],
+  "tab3-installed": [
+   "[3 Installed]",
+   "alpha-tools@demo-mkt",
+   "alpha-skill"
+  ],
+  "tab4-doctor": [
+   "[4 Doctor]",
+   "ok"
+  ],
+  "closed": [
+   "tab accept"
+  ]
+ },
+ "reject": {
+  "filtered": [
+   "alpha-tools@demo-mkt"
+  ],
+  "closed": [
+   "[4 Doctor]"
+  ]
+ },
+ "args": [
+  "--no-splash"
+ ],
+ "seed_marketplaces": [
+  {
+   "name": "demo-mkt",
+   "description": "Local demo marketplace",
+   "plugins": [
+    {
+     "name": "alpha-tools",
+     "version": "1.2.0",
+     "description": "Alpha refactoring toolkit",
+     "installed": true,
+     "enabled": true,
+     "skills": {
+      "alpha-skill": "---\nname: alpha-skill\ndescription: Alpha skill helper\n---\nHelp with alpha.\n"
+     }
+    },
+    {
+     "name": "beta-lint",
+     "version": "0.9.0",
+     "description": "Beta static lint checks",
+     "installed": false
+    }
+   ]
+  }
+ ]
+}

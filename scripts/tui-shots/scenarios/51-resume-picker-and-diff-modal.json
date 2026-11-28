@@ -1,0 +1,228 @@
+{
+ "name": "51-resume-picker-and-diff-modal",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "README.md": "# acme-api\n"
+  },
+  "dirty_files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nconst limiter = rateLimit({ max: 5 })\nr.post('/login', limiter, loginHandler)\n\nexport default r\n"
+  }
+ },
+ "model": [],
+ "steps": [
+  [
+   "type",
+   "/resume"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "resume session",
+    "Auth rate limiter",
+    "Billing webhook fix"
+   ],
+   5.0
+  ],
+  [
+   "shot",
+   "resume-open"
+  ],
+  [
+   "type",
+   "a"
+  ],
+  [
+   "wait_for",
+   [
+    "all workspaces",
+    "Other repo cleanup"
+   ],
+   4.0
+  ],
+  [
+   "shot",
+   "resume-all"
+  ],
+  [
+   "type",
+   "a"
+  ],
+  [
+   "wait_for",
+   "this workspace",
+   4.0
+  ],
+  [
+   "type",
+   "/billing"
+  ],
+  [
+   "wait_for",
+   [
+    "search:",
+    "Billing webhook fix"
+   ],
+   4.0
+  ],
+  [
+   "shot",
+   "resume-filtered"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   "resumed",
+   5.0
+  ],
+  [
+   "shot",
+   "resumed"
+  ],
+  [
+   "type",
+   "/diff"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "diff",
+    "routes/auth.ts",
+    "rateLimit"
+   ],
+   5.0
+  ],
+  [
+   "shot",
+   "diff-open"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   "\u25b8",
+   4.0
+  ],
+  [
+   "shot",
+   "diff-folded"
+  ],
+  [
+   "key",
+   "esc"
+  ],
+  [
+   "wait_for",
+   "tab accept",
+   4.0
+  ],
+  [
+   "shot",
+   "diff-closed"
+  ]
+ ],
+ "expect": {
+  "resume-open": [
+   "resume session",
+   "this workspace",
+   "Auth rate limiter",
+   "Billing webhook fix"
+  ],
+  "resume-all": [
+   "all workspaces",
+   "Other repo cleanup"
+  ],
+  "resume-filtered": [
+   "Billing webhook fix"
+  ],
+  "resumed": [
+   "resumed",
+   "sess-billing"
+  ],
+  "diff-open": [
+   "diff",
+   "1 file",
+   "routes/auth.ts",
+   "[unstaged]",
+   "@@",
+   "rateLimit"
+  ],
+  "diff-folded": [
+   "\u25b8",
+   "routes/auth.ts"
+  ],
+  "diff-closed": [
+   "tab accept"
+  ]
+ },
+ "reject": {
+  "resume-open": [
+   "Other repo cleanup"
+  ],
+  "resume-filtered": [
+   "Auth rate limiter"
+  ],
+  "diff-folded": [
+   "rateLimit"
+  ],
+  "diff-closed": [
+   "j/k scroll"
+  ]
+ },
+ "args": [
+  "--no-splash"
+ ],
+ "seed_sessions": [
+  {
+   "id": "sess-auth",
+   "meta": {
+    "id": "sess-auth",
+    "schema": 2,
+    "title": "Auth rate limiter",
+    "git_branch": "feat/auth"
+   },
+   "history": "[{\"role\":\"user\",\"parts\":[{\"text\":\"add auth rate limiter\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"Added auth limiter.\"}]}]",
+   "events": "{\"seq\":1,\"type\":\"session_start\"}\n{\"seq\":2,\"type\":\"outcome\",\"data\":{\"outcome\":\"done\"}}\n"
+  },
+  {
+   "id": "sess-billing",
+   "meta": {
+    "id": "sess-billing",
+    "schema": 2,
+    "title": "Billing webhook fix",
+    "git_branch": "feat/billing"
+   },
+   "history": "[{\"role\":\"user\",\"parts\":[{\"text\":\"fix billing webhook retries\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"Fixed webhook retries.\"}]}]",
+   "events": "{\"seq\":1,\"type\":\"session_start\"}\n{\"seq\":2,\"type\":\"outcome\",\"data\":{\"outcome\":\"done\"}}\n"
+  },
+  {
+   "id": "sess-other",
+   "other_workdir": "other-repo",
+   "meta": {
+    "id": "sess-other",
+    "schema": 2,
+    "title": "Other repo cleanup",
+    "git_branch": "main"
+   },
+   "history": "[{\"role\":\"user\",\"parts\":[{\"text\":\"clean up docs\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"Cleaned docs.\"}]}]",
+   "events": "{\"seq\":1,\"type\":\"session_start\"}\n{\"seq\":2,\"type\":\"outcome\",\"data\":{\"outcome\":\"done\"}}\n"
+  }
+ ]
+}
