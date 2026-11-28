@@ -466,16 +466,16 @@ func summarizeTurnsFromHistory(histPath string) []TurnSummary {
 			continue
 		}
 		var texts []string
-		hasNonResp := false
+		hasToolResp := false
 		for _, p := range c.Parts {
-			if len(p.FunctionResponse) == 0 || string(p.FunctionResponse) == "null" {
-				hasNonResp = true
+			if len(p.FunctionResponse) > 0 && string(p.FunctionResponse) != "null" {
+				hasToolResp = true
 			}
 			if p.Text != "" {
 				texts = append(texts, p.Text)
 			}
 		}
-		if !hasNonResp {
+		if hasToolResp || len(c.Parts) == 0 {
 			continue
 		}
 		turn++
@@ -590,12 +590,15 @@ func scanHistory(histPath string, collectAll bool) (turns int, firstPrompt strin
 	}
 	var buf strings.Builder
 	for _, c := range items {
-		isUserPrompt := c.Role == "user"
-		hasNonResp := false
+		isUser := c.Role == "user"
+		hasToolResp := false
 		for _, p := range c.Parts {
-			if len(p.FunctionResponse) == 0 || string(p.FunctionResponse) == "null" {
-				hasNonResp = true
+			if len(p.FunctionResponse) > 0 && string(p.FunctionResponse) != "null" {
+				hasToolResp = true
 			}
+		}
+		isUserPrompt := isUser && !hasToolResp && len(c.Parts) > 0
+		for _, p := range c.Parts {
 			if p.Text != "" {
 				if isUserPrompt && firstPrompt == "" {
 					firstPrompt = p.Text
@@ -608,7 +611,7 @@ func scanHistory(histPath string, collectAll bool) (turns int, firstPrompt strin
 				}
 			}
 		}
-		if isUserPrompt && hasNonResp {
+		if isUserPrompt {
 			turns++
 		}
 	}

@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -346,5 +348,54 @@ func TestWindowTitleCmdToggle(t *testing.T) {
 	}
 	if cmd := ClearWindowTitleCmd(true); cmd == nil {
 		t.Fatal("enabled ClearWindowTitleCmd should return a tea.Cmd")
+	}
+}
+
+// SESS-9: symlinked workspace paths (e.g. macOS /tmp -> /private/tmp) match
+// canonicalized session WorkDirs in both current-workspace filtering and
+// all-workspaces current-first sorting.
+func TestResumePickerMatchesSymlinkedWorkspace(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real-repo")
+	linkDir := filepath.Join(base, "link-repo")
+	otherDir := filepath.Join(base, "other-repo")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(otherDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	canonReal, err := filepath.EvalSymlinks(realDir)
+	if err != nil {
+		canonReal = realDir
+	}
+
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	sessions := []SessionSummary{
+		{ID: "sess-real", Title: "Current repo work", WorkDir: canonReal, UpdatedAt: now.Add(-10 * time.Minute)},
+		{ID: "sess-other", Title: "Other repo work", WorkDir: otherDir, UpdatedAt: now.Add(-1 * time.Minute)},
+	}
+
+	p := NewResumePicker(nil,
+		WithPickerSessions(sessions),
+		WithPickerWorkspace(linkDir),
+		WithPickerTheme(theme.Caps{NoColor: true}, theme.ModeDark),
+		WithPickerNow(func() time.Time { return now }),
+	)
+
+	// Default cwd-only view must match sess-real through linkDir.
+	items := p.Items()
+	if len(items) != 1 || items[0].ID != "sess-real" {
+		t.Fatalf("cwd-only symlink match = %+v, want [sess-real]", items)
+	}
+
+	// All-workspaces view must sort sess-real first even though sess-other is newer.
+	p.ToggleAllWorkspaces()
+	all := p.Items()
+	if len(all) != 2 || all[0].ID != "sess-real" || all[1].ID != "sess-other" {
+		t.Fatalf("all-workspaces symlink sort = %+v, want [sess-real, sess-other]", all)
 	}
 }

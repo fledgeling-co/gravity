@@ -352,3 +352,58 @@ func TestSessionManagerAdapterStandalone(t *testing.T) {
 		t.Fatalf("Clear did not rotate session/reset history: id=%q hist=%d", mgr.CurrentID(), len(convo.history))
 	}
 }
+
+// WS-6 / SEC-2: sessionManagerAdapter.Export scrubs literal secret values from
+// workspace .env files via redactorFor(cwd) + rescanSecrets, and MODEL-2
+// computeHistoryMarks treats [FunctionResponse, Text("<user_steering>")] as a
+// tool-response continuation rather than a new top-level user turn.
+func TestSessionManagerAdapterEnvSecretRedactionAndSteeringTurns(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	root := t.TempDir()
+	ws := t.TempDir()
+	envSecret := "WORKSPACE_DOTENV_LITERAL_SECRET_991122"
+	if err := os.WriteFile(filepath.Join(ws, ".env"), []byte("APP_TOKEN="+envSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	convo := newTuiConvo(ws)
+	t.Cleanup(convo.closeSession)
+	s, err := session.Create(root, "env-red-sess")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.RecordWorkDir(ws)
+	_ = s.Append(session.Event{Type: session.EventUserTurn, Turn: 1, Data: map[string]any{"text": "debug token " + envSecret}})
+	convo.setSession(s)
+
+	mgr := newSessionManagerAdapter(root, ws, convo)
+	mdPath, err := mgr.Export("md", filepath.Join(t.TempDir(), "env.md"))
+	if err != nil {
+		t.Fatalf("Export(md): %v", err)
+	}
+	md, err := os.ReadFile(mdPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(md), envSecret) || !strings.Contains(string(md), "[redacted]") {
+		t.Fatalf("workspace .env secret leaked into Export(md):\n%s", md)
+	}
+
+	// Verify computeHistoryMarks / countUserTurns with mixed [FunctionResponse, Text] steering turn.
+	hist := []model.Content{
+		{Role: model.RoleUser, Parts: []model.Part{{Text: "turn 1"}}},
+		{Role: model.RoleModel, Parts: []model.Part{{FunctionCall: &model.FunctionCall{Name: "view_file"}}}},
+		{Role: model.RoleUser, Parts: []model.Part{
+			{FunctionResponse: &model.FunctionResponse{Name: "view_file", Response: map[string]any{"ok": true}}},
+			{Text: "<user_steering>check edge case</user_steering>"},
+		}},
+		{Role: model.RoleModel, Parts: []model.Part{{Text: "turn 1 reply"}}},
+		{Role: model.RoleUser, Parts: []model.Part{{Text: "turn 2"}}},
+	}
+	marks := computeHistoryMarks(hist)
+	if len(marks) != 2 || marks[0] != 0 || marks[1] != 4 {
+		t.Fatalf("computeHistoryMarks = %v, want [0 4] (steering tool-response must not start a new turn)", marks)
+	}
+}

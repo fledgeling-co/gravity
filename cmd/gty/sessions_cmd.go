@@ -351,6 +351,7 @@ func cmdSessionsV2Export(root, cwd string, inv cli.Invocation, w, errW io.Writer
 	red := redact.New()
 	if cwd != "" {
 		red = redactorFor(cwd)
+		rescanSecrets(cwd, red)
 	}
 
 	var written string
@@ -598,6 +599,11 @@ func newSessionManagerAdapter(root, cwd string, convo *tuiConvo) *sessionManager
 func (a *sessionManagerAdapter) effectiveRedactor() session.Redactor {
 	if a.redactor != nil {
 		return a.redactor
+	}
+	if a.cwd != "" {
+		r := redactorFor(a.cwd)
+		rescanSecrets(a.cwd, r)
+		return r
 	}
 	return redact.New()
 }
@@ -900,16 +906,17 @@ func countUserTurns(hist []model.Content) int {
 	return len(computeHistoryMarks(hist))
 }
 
+// isFunctionResponseContent reports whether any part in c carries a
+// FunctionResponse. A tool-response turn carrying trailing mid-turn steering
+// text (e.g. [FunctionResponse, Text("<user_steering>")]) is still a tool
+// response continuation rather than a new top-level user turn (MODEL-2).
 func isFunctionResponseContent(c model.Content) bool {
-	if len(c.Parts) == 0 {
-		return false
-	}
 	for _, p := range c.Parts {
-		if p.FunctionResponse == nil {
-			return false
+		if p.FunctionResponse != nil {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func estimateTokens(s string) int {

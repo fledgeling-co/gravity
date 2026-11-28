@@ -599,15 +599,31 @@ func (p *ResumePicker) reload() {
 	p.clampIndex()
 }
 
+// canonicalPickerDir resolves symlinks (falling back to filepath.Clean) so
+// workspace comparisons match across macOS /tmp -> /private/tmp or symlinked repos.
+func canonicalPickerDir(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		return filepath.Clean(real)
+	}
+	return filepath.Clean(dir)
+}
+
 func (p ResumePicker) filterLocal(src []SessionSummary) []SessionSummary {
 	words := strings.Fields(strings.ToLower(p.filter))
-	cwdClean := filepath.Clean(p.cwd)
+	cwdClean := canonicalPickerDir(p.cwd)
 	out := make([]SessionSummary, 0, len(src))
 	for _, s := range src {
 		if s.Archived {
 			continue
 		}
-		if !p.allWorkspaces && p.cwd != "" && filepath.Clean(s.WorkDir) != cwdClean {
+		if !p.allWorkspaces && cwdClean != "" && canonicalPickerDir(s.WorkDir) != cwdClean {
 			continue
 		}
 		if len(words) > 0 {
@@ -633,14 +649,11 @@ func (p ResumePicker) filterLocal(src []SessionSummary) []SessionSummary {
 func (p ResumePicker) orderCurrentFirst(src []SessionSummary) []SessionSummary {
 	out := make([]SessionSummary, len(src))
 	copy(out, src)
-	cwdClean := ""
-	if p.cwd != "" {
-		cwdClean = filepath.Clean(p.cwd)
-	}
+	cwdClean := canonicalPickerDir(p.cwd)
 	sort.SliceStable(out, func(i, j int) bool {
 		if cwdClean != "" {
-			inI := out[i].WorkDir != "" && filepath.Clean(out[i].WorkDir) == cwdClean
-			inJ := out[j].WorkDir != "" && filepath.Clean(out[j].WorkDir) == cwdClean
+			inI := out[i].WorkDir != "" && canonicalPickerDir(out[i].WorkDir) == cwdClean
+			inJ := out[j].WorkDir != "" && canonicalPickerDir(out[j].WorkDir) == cwdClean
 			if inI != inJ {
 				return inI
 			}

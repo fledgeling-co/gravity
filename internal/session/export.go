@@ -226,13 +226,16 @@ func renderHistoryMarkdown(b *strings.Builder, histPath string, red Redactor) {
 	for _, c := range items {
 		isUser := c.Role == "user"
 		hasText := false
+		hasToolResp := false
 		for _, p := range c.Parts {
+			if p.FunctionResponse != nil {
+				hasToolResp = true
+			}
 			if p.Text != "" && !p.Thought {
 				hasText = true
-				break
 			}
 		}
-		if isUser && hasText {
+		if isUser && hasText && !hasToolResp {
 			turn++
 			fmt.Fprintf(b, "## Turn %d\n\n### User\n\n", turn)
 			for _, p := range c.Parts {

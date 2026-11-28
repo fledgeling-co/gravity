@@ -2,7 +2,9 @@ package session
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
 	"github.com/fledgeling-co/gravity/internal/redact"
@@ -19,7 +21,7 @@ var migrations = map[int]migration{
 // migrateV1ToV2 upgrades a schema v1 session directory to schema v2 (SESS-8).
 // It preserves existing metadata fields, derives a redacted/sanitized default
 // title from the first recorded user turn (or saved history) when none is set,
-// and detects the workspace's git branch when available.
+// and backfills git_branch from the recorded workdir's `.git/HEAD` when available.
 func migrateV1ToV2(dir string) error {
 	m, err := readMeta(dir)
 	if err != nil {
@@ -45,6 +47,17 @@ func migrateV1ToV2(dir string) error {
 		}
 	} else {
 		m.Title = SanitizeWindowTitle(redact.Redact(m.Title))
+	}
+	if m.GitBranch == "" {
+		if wdBytes, werr := os.ReadFile(filepath.Join(dir, workdirName)); werr == nil {
+			if wd := strings.TrimSpace(string(wdBytes)); wd != "" {
+				if br := DetectGitBranch(wd); br != "" {
+					m.GitBranch = br
+				}
+			}
+		}
+	} else {
+		m.GitBranch = SanitizeWindowTitle(redact.Redact(m.GitBranch))
 	}
 	m.Schema = 2
 	return writeMeta(dir, m)

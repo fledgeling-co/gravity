@@ -113,8 +113,15 @@ func TestSchemaV2CreateAndMutators(t *testing.T) {
 
 func TestMigrateV1ToV2AndRefuseV3(t *testing.T) {
 	root := t.TempDir()
+	v1Repo := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(v1Repo, ".git"), 0o755)
+	_ = os.WriteFile(filepath.Join(v1Repo, ".git", "HEAD"), []byte("ref: refs/heads/legacy-branch\n"), 0o644)
+
 	v1Dir := filepath.Join(root, "legacy-v1")
 	if err := os.MkdirAll(v1Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(v1Dir, workdirName), []byte(v1Repo), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(v1Dir, metaName), []byte(`{"id":"legacy-v1","schema":1}`), 0o600); err != nil {
@@ -134,6 +141,9 @@ func TestMigrateV1ToV2AndRefuseV3(t *testing.T) {
 
 	if s.Meta().Schema != 2 {
 		t.Fatalf("migrated schema = %d, want 2", s.Meta().Schema)
+	}
+	if s.GitBranch() != "legacy-branch" {
+		t.Fatalf("migrated git_branch = %q, want legacy-branch", s.GitBranch())
 	}
 	if strings.Contains(s.Title(), "AIzaSy") || strings.ContainsAny(s.Title(), "\x1b\x07") || strings.Contains(s.Title(), "evil") {
 		t.Fatalf("migrated auto-title leaked secret or escape: %q", s.Title())
@@ -491,6 +501,67 @@ func TestForkAtTurnPreservesHistoryAndMetadata(t *testing.T) {
 	allTurns, _ := forkAll.Turns()
 	if len(allTurns) != 2 {
 		t.Fatalf("fork(atTurn=0) turns = %d, want 2", len(allTurns))
+	}
+}
+
+// MODEL-2 / Wave 1C steering compatibility: a tool-response user turn that also
+// carries trailing steering/context text ([FunctionResponse, Text("<user_steering>")])
+// must NOT be treated as a new top-level user turn when counting turns or slicing
+// history on Fork(atTurn), so FunctionCall/FunctionResponse pairing stays intact.
+func TestForkAtTurnPreservesSteeringToolResponsePair(t *testing.T) {
+	root := t.TempDir()
+	s, err := Create(root, "steer-src")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hist := `[
+		{"role":"user","parts":[{"text":"turn one request"}]},
+		{"role":"model","parts":[{"functionCall":{"name":"view_file","args":{"path":"a.go"}}}]},
+		{"role":"user","parts":[
+			{"functionResponse":{"name":"view_file","response":{"output":"package a"}}},
+			{"text":"<user_steering>focus on error handling</user_steering>"}
+		]},
+		{"role":"model","parts":[{"text":"turn one answer with steering"}]},
+		{"role":"user","parts":[{"text":"turn two request"}]},
+		{"role":"model","parts":[{"text":"turn two answer"}]}
+	]`
+	if err := s.SaveHistory([]byte(hist)); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+
+	// Both List() and ListTurns() must count 2 turns (not 3).
+	sum, err := Inspect(root, "steer-src")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Turns != 2 {
+		t.Fatalf("Inspect turns = %d, want 2 (steering tool-response must not count as extra turn)", sum.Turns)
+	}
+	turns, err := ListTurns(root, "steer-src")
+	if err != nil || len(turns) != 2 {
+		t.Fatalf("ListTurns = %+v (err=%v), want 2 turns", turns, err)
+	}
+
+	// Fork at turn 1 must keep all 4 entries of turn 1 (including [FunctionResponse, Text]).
+	forked, err := Fork(root, "steer-src", "steer-fork-t1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer forked.Close()
+	hBytes, ok := HistoryBytes(root, "steer-fork-t1")
+	if !ok {
+		t.Fatal("forked session missing history.json")
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(hBytes, &items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 4 {
+		t.Fatalf("fork(atTurn=1) kept %d history items, want 4 (must not split FunctionCall/FunctionResponse+steering): %s", len(items), hBytes)
+	}
+	if !strings.Contains(string(hBytes), "focus on error handling") || strings.Contains(string(hBytes), "turn two request") {
+		t.Fatalf("unexpected forked history: %s", hBytes)
 	}
 }
 

@@ -120,7 +120,7 @@ func sliceHistoryToTurn(raw []byte, atTurn int) ([]byte, error) {
 		if err := json.Unmarshal(item, &c); err != nil {
 			continue
 		}
-		if c.Role == "user" && !isToolResponseOnly(c.Parts) {
+		if c.Role == "user" && !hasToolResponse(c.Parts) {
 			userTurns++
 			if userTurns > atTurn {
 				cut = i
@@ -131,16 +131,18 @@ func sliceHistoryToTurn(raw []byte, atTurn int) ([]byte, error) {
 	return json.Marshal(items[:cut])
 }
 
-func isToolResponseOnly(parts []historyPartProbe) bool {
-	if len(parts) == 0 {
-		return false
-	}
+// hasToolResponse reports whether any part in a user-role Content carries a
+// functionResponse. A tool-response turn carrying trailing steering or context
+// text (e.g. [FunctionResponse, Text("<user_steering>")]) is still a tool
+// response continuation and must never be split from its preceding FunctionCall
+// (MODEL-2).
+func hasToolResponse(parts []historyPartProbe) bool {
 	for _, p := range parts {
-		if len(p.FunctionResponse) == 0 || string(p.FunctionResponse) == "null" {
-			return false
+		if len(p.FunctionResponse) > 0 && string(p.FunctionResponse) != "null" {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // Search scans the session log for events whose text contains the query (SESS-4).
