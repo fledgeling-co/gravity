@@ -162,10 +162,10 @@ Requires **Go 1.26+** (macOS Apple Silicon or Linux; Windows via WSL2).
 # Install directly via Go
 go install github.com/fledgeling-co/gravity/cmd/gty@latest
 
-# Or clone and build a stripped 10 MiB binary locally
+# Or clone and build a stripped 14 MiB binary locally
 git clone https://github.com/fledgeling-co/gravity.git
 cd gravity
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=0.1.0-rc2" -o ~/.local/bin/gty ./cmd/gty
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=0.2.0-rc1" -o ~/.local/bin/gty ./cmd/gty
 gty --version
 ```
 
@@ -227,14 +227,14 @@ Run `gty help` for 6-section man-page help across all **35 subcommand groups** (
 | Document | What it covers |
 |---|---|
 | **[`docs/architecture.md`](docs/architecture.md)** | Single-process Go design, agent loop, context masking/compaction, edit engine, session durability, Mermaid flows |
-| **[`docs/comparisons.md`](docs/comparisons.md)** | Measured comparisons vs `agy`, Claude Code, Codex, Grok Build, Cursor Agent & Gemini CLI + 28 Nov 2026 API test plan |
+| **[`docs/comparisons.md`](docs/comparisons.md)** | Measured `v0.2.0-rc1` comparisons vs `agy`, Claude Code, Codex CLI, Grok Build, OpenCode CLI & T3 Code + API test plan |
 | **[`docs/security-model.md`](docs/security-model.md)** | Kernel sandboxing (Seatbelt/bwrap), loopback allowlist proxy, `.env` redaction, policy engine, injection provenance |
 | **[`docs/gravity-vs-agy-improvements.md`](docs/gravity-vs-agy-improvements.md)** | 28 prioritized, AI-effort-sized improvements over `agy` |
 | **[`docs/privacy.md`](docs/privacy.md)** | Every network destination, local state file/permission, and full purge instructions |
 | **[`docs/protocol.md`](docs/protocol.md)** | Frozen `json`, `stream-json`, ACP, and lifecycle hook schemas |
 | **[`docs/config.md`](docs/config.md)** & **[`docs/errors.md`](docs/errors.md)** | Settings precedence, named configurations, and CI-audited AIP-193 error catalogue |
 | **[`docs/credits.md`](docs/credits.md)** | Gemini API billing, AI Pro/Ultra monthly credits, and quota visibility |
-| **[`docs/prd.md`](docs/prd.md)** & **[`docs/traceability.md`](docs/traceability.md)** | Full technical PRD and 211/211 requirement-to-test traceability |
+| **[`docs/prd.md`](docs/prd.md)**, **[`docs/PRD-v2.md`](docs/PRD-v2.md)** & **[`docs/traceability.md`](docs/traceability.md)** | Full v1.0 & v2.0 technical PRDs and 255/255 (211 v1.0 + 44 v2.0) requirement-to-test traceability |
 | **[`docs/visualizations/`](docs/visualizations/)** | Single-file editorial HTML/SVG charts: [Idle Memory](docs/visualizations/cli-idle-memory.html) · [Binary & Startup](docs/visualizations/cli-binary-startup.html) · [Architecture](docs/visualizations/gravity-architecture.html) |
 | **[`SECURITY.md`](SECURITY.md)** & **[`CONTRIBUTING.md`](CONTRIBUTING.md)** | Vulnerability reporting and contributor verification gates (`go test -race`, `staticcheck`, `perf-check.sh`) |
 

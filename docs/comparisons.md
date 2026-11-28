@@ -125,8 +125,8 @@ Google's current enforcement policies against third-party harnesses carry a real
 
 ### What is verified today (`v0.2.0-rc1`) vs upcoming live API benchmarks
 - **Verified today (`v0.2.0-rc1`):**
-  - Full automated suite across **`49/49` Go packages under `-race`**, `0` `staticcheck` warnings, `0` `go vet` findings, and **`255/255` PRD requirements** (`211/211` v1.0 + `44/44` v2.0 tracked in [`docs/traceability.md`](traceability.md)).
-  - Live macOS `sandbox-exec` kernel escape tests (`SBX-1..6`, `--add-dir`, `code_mode_exec`, sandboxed LSP/MCP/hooks/`!cmd`), interactive PTY visual scenarios (`scripts/tui-shots/run.sh`), and all performance budgets (`14 MiB` binary, `~20 MiB` idle RSS / `1` proc, `~7 ms` startup, `~40–45 ms` frame 1, `202 µs` p95 completion).
+  - Full canonical gate (`./scripts/gate.sh`) across **`49/49` Go packages under `-race`** (including **`12/12` compiled-binary E2E tests** in `TestBinaryV2_*`), `0` `staticcheck` warnings, `0` `go vet` findings, **`0` `govulncheck` vulnerabilities** (Go `1.26.11`), and **`255/255` PRD requirements** (`211/211` v1.0 via `scripts/prd-gate.sh` + `44/44` v2.0 file-and-test verified via `scripts/prd-v2-gate.sh`, tracked in [`docs/traceability.md`](traceability.md)).
+  - Live macOS `sandbox-exec` kernel escape tests (`SBX-1..6`, `--add-dir`, `code_mode_exec`, sandboxed LSP/MCP/hooks/`!cmd`), **`50/50` interactive real-PTY visual scenarios** (`scripts/tui-shots/run.sh`), and all performance budgets (`14 MiB` binary, `~20 MiB` idle RSS / `1` proc, `~7 ms` startup, `~40–45 ms` frame 1, `202 µs` p95 completion).
   - Bounded live smoke tests on direct Gemini API (`--backend=api-key`) across coding/Seatbelt edits, stateful multi-turn `gty acp`, stateful `--screen-reader`, `--attempts`, `--review`, `gty analyze`, `gty image`, `gty files`, and Deep Research Interactions API job creation.
 - **Upcoming on direct Gemini API (`--backend=api-key` / `--backend=gateway`):**
   - Sustained day-to-day engineering use on direct Gemini API billing (zero subscription ToS risk).

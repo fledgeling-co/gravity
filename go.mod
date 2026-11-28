@@ -1,6 +1,6 @@
 module github.com/fledgeling-co/gravity
 
-go 1.26.0
+go 1.26.11
 
 require (
 	github.com/charmbracelet/bubbles v0.21.0
