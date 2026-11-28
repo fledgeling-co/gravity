@@ -29,8 +29,8 @@ go test -race -count=1 -p 4 ./...
 Release binary & macOS DMG builds:
 
 ```bash
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=0.1.0-rc2" -o ~/.local/bin/gty ./cmd/gty
-./scripts/make-macos-dmg.sh ~/.local/bin/gty dist/gravity-0.1.0-rc2-darwin-arm64.dmg
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=0.2.0-rc1" -o ~/.local/bin/gty ./cmd/gty
+./scripts/make-macos-dmg.sh ~/.local/bin/gty dist/gravity-0.2.0-rc1-darwin-arm64.dmg
 ./scripts/release-check.sh dist
 ```
 

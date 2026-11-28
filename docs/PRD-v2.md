@@ -1,6 +1,7 @@
 # Gravity (`gty`) — Comprehensive Technical PRD (v2.0)
 
-**Status:** Draft · **Date:** 2026-11-29 · **Owner:** Luke Rhodes · **Baseline:** `v0.1.0-rc2` (`docs/prd.md`, 211 shipped v1.0 requirements)  
+**Status:** Implemented & Verified (`v0.2.0-rc1`) · **Date:** 2026-11-29 · **Owner:** Luke Rhodes · **Baseline:** `v0.1.0-rc2` (`docs/prd.md`, 211 shipped v1.0 requirements)  
+**Verification Ledger:** 44/44 PRD v2.0 requirements verified in [`docs/goals/requirements-v2.tsv`](goals/requirements-v2.tsv) · Combined v1.0 + v2.0 traceability (255/255 requirements): [`docs/traceability.md`](traceability.md)  
 **Target:** Elevate Gravity from a lightweight Gemini harness replacing `agy` into a **full daily-driver terminal coding agent** rivaling **Claude Code, Codex CLI, Grok Build, Antigravity CLI (`agy`), OpenCode CLI, T3 Code (`t3code`)**, and **`agy-plugins`**, while strictly preserving Gravity's signature advantages: single static Go binary, 1 OS process at idle, kernel sandboxing, fail-closed security, and zero telemetry.
 
 ---
