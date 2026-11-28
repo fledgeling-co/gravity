@@ -217,6 +217,21 @@ func (s *SteerController) Drain() []string {
 	return out
 }
 
+// DrainOrDeactivate atomically drains pending steering messages if any exist;
+// when none are pending, it marks the controller inactive under the same lock
+// so no concurrent Steer call can slip in between turn completion and exit.
+func (s *SteerController) DrainOrDeactivate() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.pending) == 0 {
+		s.active = false
+		return nil
+	}
+	out := s.pending
+	s.pending = nil
+	return out
+}
+
 // Pending returns how many steering messages are waiting to be injected.
 func (s *SteerController) Pending() int {
 	s.mu.Lock()
@@ -362,6 +377,7 @@ type SteeringTransport struct {
 
 	mu       sync.Mutex
 	injected map[int][]model.Part // content turn index -> injected steering parts
+	lastLen  int                  // previous req.Contents len; shrink indicates compaction
 }
 
 // Stream replays any steering parts already injected into earlier steps of this
@@ -374,6 +390,12 @@ func (t *SteeringTransport) Stream(ctx context.Context, req model.Request) (<-ch
 	contents := CloneHistory(req.Contents)
 
 	t.mu.Lock()
+	// If compaction shrank req.Contents since the prior step, drop stale
+	// pre-compaction indices so old steering parts are never replayed onto a
+	// different RoleUser turn.
+	if t.lastLen > 0 && len(contents) < t.lastLen {
+		t.injected = nil
+	}
 	for idx, parts := range t.injected {
 		if idx >= 0 && idx < len(contents) && contents[idx].Role == model.RoleUser {
 			for _, p := range parts {
@@ -383,6 +405,7 @@ func (t *SteeringTransport) Stream(ctx context.Context, req model.Request) (<-ch
 			}
 		}
 	}
+	t.lastLen = len(contents)
 	t.mu.Unlock()
 
 	if t.Steer != nil {
@@ -455,7 +478,9 @@ func RunWithSteer(ctx context.Context, l *Loop, prompt string, steer *SteerContr
 	l.Transport = st
 	steer.SetActive(true)
 	defer func() {
-		steer.SetActive(false)
+		// Reset drops any unconsumed steering messages on cancel/error so stale
+		// redirections never leak into a subsequent unrelated turn.
+		steer.Reset()
 		l.Transport = origTransport
 	}()
 
@@ -471,7 +496,7 @@ func RunWithSteer(ctx context.Context, l *Loop, prompt string, steer *SteerContr
 	totalUsage := res.Usage
 	totalTurns := res.Turns
 	for hops := 0; hops < maxPostTurnSteerHops && ctx.Err() == nil; hops++ {
-		msgs := steer.Drain()
+		msgs := steer.DrainOrDeactivate()
 		if len(msgs) == 0 {
 			break
 		}

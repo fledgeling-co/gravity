@@ -265,9 +265,11 @@ func defaultNotifyTitle(kind NotifyKind) string {
 	}
 }
 
-// SanitizeNotificationText strips all C0/C1 control characters (including ESC,
-// BEL, and NUL), collapses whitespace/newlines to single spaces, and caps length.
+// SanitizeNotificationText strips ANSI CSI/OSC sequences and all remaining
+// C0/C1 control characters (including ESC, BEL, and NUL), collapses whitespace
+// and newlines to single spaces, and caps length.
 func SanitizeNotificationText(s string, max int) string {
+	s = stripTerminalSequences(s)
 	var b strings.Builder
 	prevSpace := false
 	for _, r := range s {

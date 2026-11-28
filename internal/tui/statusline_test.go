@@ -159,4 +159,20 @@ func TestRunStatuslineCommandSandboxedJSONTimeoutAndSanitize(t *testing.T) {
 	if elapsed > 1500*time.Millisecond {
 		t.Fatalf("statusline timeout took %s, expected <= 1.5s", elapsed)
 	}
+
+	// 4. Process-group SIGKILL terminates children even when SIGTERM is ignored.
+	start2 := time.Now()
+	_, termIgnoreErr := RunStatuslineCommand(context.Background(), StatuslineExecConfig{
+		Command:      "trap '' TERM; sleep 5",
+		WorkDir:      dir,
+		Home:         dir,
+		SandboxState: sandbox.StateBwrap,
+	}, StatuslineState{Model: "gemini-4"})
+	elapsed2 := time.Since(start2)
+	if termIgnoreErr == nil || !strings.Contains(termIgnoreErr.Error(), "timed out") {
+		t.Fatalf("expected timeout error for SIGTERM-ignoring child, got %v", termIgnoreErr)
+	}
+	if elapsed2 > 1500*time.Millisecond {
+		t.Fatalf("SIGTERM-ignoring child took %s, expected <= 1.5s", elapsed2)
+	}
 }

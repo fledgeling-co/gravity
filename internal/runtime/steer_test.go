@@ -281,3 +281,107 @@ func TestRunWithSteerContinuesAfterTextOnlyTurn(t *testing.T) {
 		t.Fatal("steer controller still marked active after RunWithSteer returned")
 	}
 }
+
+// Regression: a steering message queued on a turn that is then canceled or
+// errors must NOT leak into the next unrelated turn on the shared controller.
+func TestRunWithSteerCanceledTurnDoesNotLeakPendingSteer(t *testing.T) {
+	dir := t.TempDir()
+	steer := NewSteerController()
+
+	// Turn 1: cancel mid-turn after queuing a steer.
+	rctx, cancel := context.WithCancel(context.Background())
+	tr1 := &modeltest.Scripted{
+		Turns: []modeltest.Turn{{Err: context.Canceled}},
+	}
+	l1, err := AssembleLoop(dir, tr1, "SYS", "gemini-test", loop.Budget{MaxTurns: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l1.OnTurnStart = func(int) {
+		_ = steer.Steer("stale steer from canceled turn")
+		cancel()
+	}
+	_, _ = RunWithSteer(rctx, l1, "first canceled prompt", steer)
+	if steer.Active() || steer.Pending() != 0 {
+		t.Fatalf("after canceled turn: active=%v pending=%d, want false/0", steer.Active(), steer.Pending())
+	}
+
+	// Turn 2: fresh unrelated turn must NOT see the stale steering message.
+	tr2 := &modeltest.Scripted{Turns: []modeltest.Turn{modeltest.Text("clean second reply")}}
+	l2, err := AssembleLoop(dir, tr2, "SYS", "gemini-test", loop.Budget{MaxTurns: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := RunWithSteer(context.Background(), l2, "fresh unrelated prompt", steer)
+	if err != nil || res.Text != "clean second reply" {
+		t.Fatalf("second turn: res=%+v err=%v", res, err)
+	}
+	for _, c := range tr2.Seen[0].Contents {
+		for _, p := range c.Parts {
+			if strings.Contains(p.Text, "stale steer") {
+				t.Fatalf("stale steering message leaked into turn 2: %q", p.Text)
+			}
+		}
+	}
+
+	// DrainOrDeactivate atomically deactivates when empty.
+	steer.SetActive(true)
+	if err := steer.Steer("one"); err != nil {
+		t.Fatal(err)
+	}
+	if got := steer.DrainOrDeactivate(); len(got) != 1 || !steer.Active() {
+		t.Fatalf("DrainOrDeactivate(non-empty) = (%v, active=%v)", got, steer.Active())
+	}
+	if got := steer.DrainOrDeactivate(); len(got) != 0 || steer.Active() {
+		t.Fatalf("DrainOrDeactivate(empty) = (%v, active=%v), want empty & inactive", got, steer.Active())
+	}
+	if err := steer.Steer("too late"); err == nil {
+		t.Fatal("Steer succeeded after DrainOrDeactivate deactivated controller")
+	}
+}
+
+// SteeringTransport drops stale pre-compaction indices when req.Contents shrinks.
+func TestSteeringTransportDropsIndicesOnCompactionShrink(t *testing.T) {
+	base := &modeltest.Scripted{Turns: []modeltest.Turn{modeltest.Text("a"), modeltest.Text("b")}}
+	steer := NewSteerController()
+	steer.SetActive(true)
+	_ = steer.Steer("old steer at index 2")
+
+	st := &SteeringTransport{Base: base, Steer: steer}
+	req1 := model.Request{
+		Model: "m",
+		Contents: []model.Content{
+			{Role: model.RoleUser, Parts: []model.Part{{Text: "u0"}}},
+			{Role: model.RoleModel, Parts: []model.Part{{Text: "m1"}}},
+			{Role: model.RoleUser, Parts: []model.Part{{Text: "u2"}}},
+		},
+	}
+	ch1, err := st.Stream(context.Background(), req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range ch1 {
+	}
+
+	// Simulate compaction shrinking Contents from 3 turns down to 2 turns (different turn at index 2 absent, index 0..1 compacted).
+	req2 := model.Request{
+		Model: "m",
+		Contents: []model.Content{
+			{Role: model.RoleUser, Parts: []model.Part{{Text: "compacted summary"}}},
+		},
+	}
+	ch2, err := st.Stream(context.Background(), req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range ch2 {
+	}
+	if len(base.Seen) != 2 {
+		t.Fatalf("expected 2 base calls, got %d", len(base.Seen))
+	}
+	for _, p := range base.Seen[1].Contents[0].Parts {
+		if strings.Contains(p.Text, "old steer") {
+			t.Fatalf("stale pre-compaction steer replayed onto compacted turn: %q", p.Text)
+		}
+	}
+}

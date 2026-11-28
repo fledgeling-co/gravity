@@ -197,6 +197,11 @@ func RunStatuslineCommand(ctx context.Context, cfg StatuslineExecConfig, state S
 	cmd.Stderr = nil // drop stderr so noisy commands cannot pollute the chrome
 
 	runErr := cmd.Run()
+	if cctx.Err() != nil && cmd.Process != nil {
+		// Ensure any grandchild ignoring SIGTERM is force-killed with the whole
+		// process group (preserving PERF-3 1-process idle budget).
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	if cctx.Err() == context.DeadlineExceeded {
 		return "", fmt.Errorf("statusline command timed out after %s", timeout)
 	}

@@ -142,6 +142,9 @@ func TestAlertNotifierOSC777AndInjectionSanitization(t *testing.T) {
 	if strings.ContainsAny(inner, "\x1b\x07\x00\n\r") {
 		t.Fatalf("OSC 777 payload leaked control characters: %q", inner)
 	}
+	if strings.Contains(inner, "pwn") || strings.Contains(inner, "[2J") {
+		t.Fatalf("OSC 777 payload leaked stripped CSI/OSC sequence text: %q", inner)
+	}
 	if strings.Count(inner, ";") != 1 {
 		t.Fatalf("OSC 777 payload allowed semicolon injection: %q", inner)
 	}
