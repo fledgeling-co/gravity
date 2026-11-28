@@ -86,16 +86,7 @@ func structuredRecords(inv cli.Invocation) ([]map[string]any, bool, error) {
 		if inv.Command != "" && inv.Command != "list" {
 			return nil, false, nil
 		}
-		var out []map[string]any
-		for _, t := range tools.Core().All() {
-			out = append(out, map[string]any{
-				"name":        t.Name,
-				"gating":      string(t.Gating),
-				"source":      string(t.Source),
-				"description": t.Description,
-			})
-		}
-		return out, true, nil
+		return toolRecords(configuredTools()), true, nil
 	case "config":
 		if inv.Command != "" && inv.Command != "list" && inv.Command != "get" {
 			return nil, false, nil
@@ -182,6 +173,19 @@ func structuredRecords(inv cli.Invocation) ([]map[string]any, bool, error) {
 		return out, true, nil
 	}
 	return nil, false, nil
+}
+
+func toolRecords(list []tools.Tool) []map[string]any {
+	out := make([]map[string]any, 0, len(list))
+	for _, t := range list {
+		out = append(out, map[string]any{
+			"name":        t.Name,
+			"gating":      string(t.Gating),
+			"source":      string(t.Source),
+			"description": t.Description,
+		})
+	}
+	return out
 }
 
 func configDirPath() string {

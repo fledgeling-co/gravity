@@ -29,6 +29,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	gctx "github.com/fledgeling-co/gravity/internal/ctx"
+	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/runtime"
 	"github.com/fledgeling-co/gravity/internal/theme"
@@ -95,6 +96,13 @@ type tickMsg struct{}
 
 // secTickMsg drives the running status line's clock.
 type secTickMsg struct{}
+
+// retryWaitDoneMsg fires when a model retry's backoff delay elapses so the
+// running status transitions from "waiting to retry" back to "thinking" while
+// the retry request is in flight (MODEL-8). seq guards against stale timers.
+type retryWaitDoneMsg struct {
+	seq int
+}
 
 // turnClosedMsg fires if a runner closes its event channel without emitting a
 // terminal EvDone or EvErr, so the TUI ends the turn instead of wedging.
@@ -240,10 +248,14 @@ type Model struct {
 	autoApprove bool
 
 	// usage shelves (TUI-7)
-	sessionTokens int
-	sessionCost   float64
-	priced        bool
-	contextPct    int
+	sessionTokens    int
+	sessionCost      float64
+	priced           bool
+	fast             bool
+	contextPct       int
+	lastInputTokens  int
+	lastCachedTokens int
+	retrySeq         int
 
 	// extension, MCP, diff & Wave 3 surfaces (§15.2, MCP-4, EXT-10, GIT-6, MM-1, TUI-30..32)
 	ext               ExtensionManager
@@ -351,9 +363,27 @@ func WithSessionManager(mgr SessionManager) Option {
 	return func(m *Model) {
 		m.sessions = mgr
 		if mgr != nil {
-			m.sessionTitle = mgr.Title()
+			if t := strings.TrimSpace(mgr.Title()); t != "" {
+				m.sessionTitle = t
+			}
 		}
 	}
+}
+
+// WithSessionTitle pre-populates the active session title on launch (e.g., when
+// resuming a named session via `gty -r` or `gty -c`, SESS-8/SESS-9).
+func WithSessionTitle(title string) Option {
+	return func(m *Model) {
+		if t := strings.TrimSpace(title); t != "" {
+			m.sessionTitle = t
+		}
+	}
+}
+
+// WithFastRouting sets the initial `/fast` low-latency routing toggle so `/cost`
+// pricing status matches the effective routed model from startup (MODEL-14).
+func WithFastRouting(enabled bool) Option {
+	return func(m *Model) { m.fast = enabled }
 }
 
 // WithWindowTitle enables OSC 0/2 terminal window title updates on launch,
@@ -564,8 +594,25 @@ func WithThinkControl(levels func(model string) []string, set func(string)) Opti
 	return func(m *Model) { m.thinkLevels, m.thinkSet = levels, set }
 }
 
+func isModelPriced(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	_, ok := model.NewRegistry().Get(id)
+	return ok
+}
+
+func (m Model) activeModelForPricing() string {
+	if m.fast {
+		return model.SelectFastModel(m.model, model.NewRegistry())
+	}
+	return m.model
+}
+
 func (m Model) setModel(id string) Model {
 	m.model = id
+	m.priced = isModelPriced(m.activeModelForPricing())
 	if m.modelSet != nil {
 		m.modelSet(id)
 	}
@@ -619,6 +666,7 @@ func New(noSplash bool, opts ...Option) Model {
 	for _, o := range opts {
 		o(&m)
 	}
+	m.priced = isModelPriced(m.activeModelForPricing())
 	if m.cwd != "" {
 		if m.repoName == "" {
 			m.repoName = filepath.Base(m.cwd)
@@ -808,12 +856,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, c)
 			}
 		}
+		var reflowCmd tea.Cmd
 		if widthChanged && m.headerPrinted {
-			if c := m.reflow(); c != nil {
-				cmds = append(cmds, c)
-			}
+			reflowCmd = m.reflow()
 		}
-		return m.flush(batchNonNil(cmds...))
+		m, flushPrint := m.flushEntries()
+		if reflowCmd != nil && flushPrint != nil {
+			cmds = append(cmds, tea.Sequence(reflowCmd, flushPrint))
+		} else {
+			cmds = append(cmds, reflowCmd, flushPrint)
+		}
+		return m, batchNonNil(cmds...)
 	case tea.FocusMsg:
 		if m.notifier != nil {
 			m.notifier.SetFocused(true)
@@ -898,6 +951,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.flush(nil)
 		}
 		m.sessionTitle = m.sessions.Title()
+		m.lastInputTokens = 0
+		m.lastCachedTokens = 0
 		m.note(note)
 		return m.flush(WindowTitleCmd(m.setWindowTitle, m.sessionTitle, m.repoName))
 	case ResumeCancelledMsg:
@@ -963,6 +1018,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m.flush(nil)
 			}
 			m.sessionTitle = m.sessions.Title()
+			m.lastInputTokens = 0
+			m.lastCachedTokens = 0
 			m.note(note)
 			return m.flush(WindowTitleCmd(m.setWindowTitle, m.sessionTitle, m.repoName))
 		}
@@ -1063,6 +1120,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case secTickMsg:
 		if m.running {
 			return m, secTick()
+		}
+		return m, nil
+	case retryWaitDoneMsg:
+		if m.running && m.step == "waiting to retry" && msg.seq == m.retrySeq {
+			m.step = "thinking"
 		}
 		return m, nil
 	case SessionEvent:
@@ -2030,7 +2092,7 @@ func (m Model) runPromptWithMedia(text string, pastes []string, attachments []Me
 		m.pendingShellNotes = nil
 	}
 
-	commit := m.commitThrough(len(m.entries)) // the previous turn goes to scrollback
+	prevEnd := len(m.entries)
 	displayPrompt := text
 	if len(attachments) > 0 {
 		labels := make([]string, 0, len(attachments))
@@ -2053,8 +2115,10 @@ func (m Model) runPromptWithMedia(text string, pastes []string, attachments []Me
 		if m.popup != nil {
 			m.popup.Close()
 		}
+		m.layoutInput()
 	}
 	m.running = true
+	m.retrySeq++
 	m.turnUsage = false
 	m.lastUserPrompt = text
 	m.lastAssistantText = ""
@@ -2064,6 +2128,13 @@ func (m Model) runPromptWithMedia(text string, pastes []string, attachments []Me
 	m.cur.Reset()
 	m.turnStart = time.Now()
 	m.step = "thinking"
+	// Commit the previous turn (and the new prompt itself if it already exceeds
+	// the viewport) in a single tea.Println so scrollback stays strictly ordered.
+	commitTarget := prevEnd
+	if m.h > 0 {
+		commitTarget = m.flushTarget(prevEnd, true)
+	}
+	commit := m.commitThrough(commitTarget)
 	// CTX-9: pasted text reaches the model inside <pasted_content id="…"> with a
 	// random id, so a pasted document cannot pose as the user's own instruction.
 	forModel := text
@@ -2097,7 +2168,7 @@ func (m Model) runPromptWithMedia(text string, pastes []string, attachments []Me
 	} else {
 		m.evCh = m.runner(runCtx, forModel)
 	}
-	return m, tea.Batch(commit, waitForEvent(m.evCh), secTick())
+	return m, batchNonNil(commit, waitForEvent(m.evCh), secTick())
 }
 
 // finishText moves the streamed reply into the transcript as a text entry.
@@ -2171,6 +2242,10 @@ func (m Model) handleEvent(ev SessionEvent) (Model, tea.Cmd) {
 		m.turnUsage = true
 		m.sessionTokens += e.Tokens
 		m.contextPct = e.ContextPct
+		if e.InputTokens > 0 {
+			m.lastInputTokens = e.InputTokens
+			m.lastCachedTokens = e.CachedInputTokens
+		}
 		if e.Priced {
 			m.sessionCost += e.Cost
 			m.priced = true
@@ -2184,9 +2259,14 @@ func (m Model) handleEvent(ev SessionEvent) (Model, tea.Cmd) {
 		if e.Status == 429 {
 			what = "rate limited"
 		}
-		note := fmt.Sprintf("%s (%d) — retry %d of %d in %s", what, e.Status, e.Attempt, e.Max, e.Delay.Round(100*time.Millisecond))
+		note := fmt.Sprintf("%s (%d) — retry %d of %d in %s", what, e.Status, e.Attempt, e.Max, formatRetryDelay(e.Delay))
 		m.note(note)
-		m.step = "waiting to retry"
+		m.retrySeq++
+		if e.Delay > 0 {
+			m.step = "waiting to retry"
+			return m, batchNonNil(waitForEvent(m.evCh), retryWaitCmd(e.Delay, m.retrySeq))
+		}
+		m.step = "thinking"
 		return m, waitForEvent(m.evCh)
 	case EvApproval:
 		if m.autoApprove && !e.Destructive {
@@ -2288,10 +2368,27 @@ func (m Model) handleEvent(ev SessionEvent) (Model, tea.Cmd) {
 
 func (m *Model) endTurn() {
 	m.running = false
+	m.retrySeq++
 	m.cancel = nil
 	m.evCh = nil
 	m.approval = nil
 	m.step = ""
+}
+
+// formatRetryDelay renders a retry wait cleanly so small positive jittered
+// delays never round down to "0s".
+func formatRetryDelay(d time.Duration) string {
+	if d <= 0 || d < time.Millisecond {
+		return "<1ms"
+	}
+	if d < 100*time.Millisecond {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+	return d.Round(100 * time.Millisecond).String()
+}
+
+func retryWaitCmd(d time.Duration, seq int) tea.Cmd {
+	return tea.Tick(d, func(time.Time) tea.Msg { return retryWaitDoneMsg{seq: seq} })
 }
 
 // turnHasText reports whether this turn already rendered model text.
@@ -2520,23 +2617,53 @@ func (m *Model) reflow() tea.Cmd {
 	return tea.Sequence(tea.ClearScreen, tea.Println(strings.Join(all, "\n")))
 }
 
+// flushTarget computes the highest finished entry index >= start that must be
+// committed to scrollback so the remaining live view + footer fit within m.h.
+func (m Model) flushTarget(start int, headerPrinted bool) int {
+	if m.h <= 0 {
+		return start
+	}
+	if start < m.committed {
+		start = m.committed
+	}
+	if start > len(m.entries) {
+		start = len(m.entries)
+	}
+	footerLen := len(m.footerLines())
+	probe := m
+	probe.committed = start
+	probe.headerPrinted = headerPrinted || start > m.committed
+	target := start
+	for target < len(m.entries) {
+		if len(probe.liveLines())+footerLen <= m.h {
+			break
+		}
+		if e := m.entries[target]; e.kind == entTool && e.tool.running {
+			break
+		}
+		target++
+		probe.committed = target
+		probe.headerPrinted = true
+	}
+	return target
+}
+
+func (m Model) flushEntries() (Model, tea.Cmd) {
+	target := m.flushTarget(m.committed, m.headerPrinted)
+	if target <= m.committed {
+		return m, nil
+	}
+	return m, m.commitThrough(target)
+}
+
 // flush prints finished entries to scrollback when the live view would no
 // longer fit the screen, so nothing is cropped away. A tool call still running
-// stays live so its result can land on it.
+// stays live so its result can land on it. All overflowing entries in one
+// update are emitted via a single commitThrough call so scrollback stays
+// strictly chronological.
 func (m Model) flush(cmd tea.Cmd) (Model, tea.Cmd) {
-	if m.h <= 0 {
-		return m, cmd
-	}
-	for m.committed < len(m.entries) {
-		if len(m.liveLines())+len(m.footerLines()) <= m.h {
-			break
-		}
-		if e := m.entries[m.committed]; e.kind == entTool && e.tool.running {
-			break
-		}
-		cmd = tea.Batch(cmd, m.commitThrough(m.committed+1))
-	}
-	return m, cmd
+	m, printCmd := m.flushEntries()
+	return m, batchNonNil(cmd, printCmd)
 }
 
 // liveLines renders what is above the footer and not yet in scrollback: the

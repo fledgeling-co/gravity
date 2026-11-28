@@ -73,7 +73,7 @@ func ExportMarkdown(root, id string, w io.Writer, r Redactor) error {
 	fmt.Fprintf(&b, "- **Session ID:** `%s`\n", id)
 	fmt.Fprintf(&b, "- **Schema:** v%d\n", SchemaVersion)
 	if sum.WorkDir != "" {
-		fmt.Fprintf(&b, "- **Workspace:** `%s`\n", red.Redact(SanitizeWindowTitle(sum.WorkDir)))
+		fmt.Fprintf(&b, "- **Workspace:** `%s`\n", red.Redact(SanitizePath(sum.WorkDir)))
 	}
 	if sum.GitBranch != "" {
 		fmt.Fprintf(&b, "- **Git Branch:** `%s`\n", red.Redact(SanitizeWindowTitle(sum.GitBranch)))
@@ -781,7 +781,7 @@ func validateStrictEventsJSONL(p string) error {
 func unsafeImportErr(msg, entry string) error {
 	md := map[string]string{}
 	if entry != "" {
-		md["entry"] = redact.Redact(SanitizeWindowTitle(entry))
+		md["entry"] = redact.Redact(SanitizePath(entry))
 	}
 	return errs.New(errs.ReasonSessionImportUnsafe, msg, md)
 }

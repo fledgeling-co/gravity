@@ -169,7 +169,13 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 			tr.note(c, res)
 		}
 		l.OnUsage = func(u model.Usage) {
-			ev := tui.EvUsage{Tokens: u.Total(), ContextPct: u.InputTokens * 100 / budget}
+			convo.recordUsage(u.InputTokens, u.CachedInputTokens)
+			ev := tui.EvUsage{
+				Tokens:            u.Total(),
+				InputTokens:       u.InputTokens,
+				CachedInputTokens: u.CachedInputTokens,
+				ContextPct:        u.InputTokens * 100 / budget,
+			}
 			if priced {
 				ev.Cost, ev.Priced = u.Cost(price), true
 			}

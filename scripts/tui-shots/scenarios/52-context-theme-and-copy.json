@@ -115,6 +115,8 @@
  "expect": {
   "context": [
    "context breakdown",
+   "1,800 / 128,000 tokens (1%)",
+   "1% context",
    "system prompt",
    "core tools",
    "mcp schemas",
@@ -134,7 +136,13 @@
    "bytes via"
   ]
  },
- "reject": {},
+ "reject": {
+  "context": [
+   "[0m",
+   "[1;38;2;",
+   "[38;2;"
+  ]
+ },
  "args": [
   "--no-splash"
  ],

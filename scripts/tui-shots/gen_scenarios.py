@@ -708,10 +708,12 @@ scenario("52-context-theme-and-copy", [
 ], args=["--no-splash"], model=[
     [{"text": "Auth exposes a single POST /login endpoint."}, usage(1800, 120)],
 ], expect={
-    "context": ["context breakdown", "system prompt", "core tools", "mcp schemas", "skills", "instructions", "conversation", "auto-compact:"],
+    "context": ["context breakdown", "1,800 / 128,000 tokens (1%)", "1% context", "system prompt", "core tools", "mcp schemas", "skills", "instructions", "conversation", "auto-compact:"],
     "theme-light": ["theme: light"],
     "theme-dark": ["theme: dark"],
     "copied": ["copied last reply", "bytes via"],
+}, reject={
+    "context": ["[0m", "[1;38;2;", "[38;2;"],
 }, expect_fg={
     "theme-light": ["1967d2"],
     "theme-dark": ["8ab3f8"],
@@ -813,6 +815,30 @@ scenario("54-memory-init-schedule-and-agents-dash", [
         "agents-closed-2": ["agents inbox"],
     },
     workspace_reject_files=["AGENTS.md", "GEMINI.md"])
+
+# 55. Startup resume (`gty --resume=<title>`) restores title, emits OSC window
+#     title, prints startup resumed notice, and `/cost` shows `$0.00` at 0 tok.
+scenario("55-startup-resume-and-cost", [
+    ["wait_for", ["resumed", "resume-target"], 5.0],
+    ["shot", "resumed-startup"],
+    ["type", "/cost"], ["key", "enter"],
+    ["wait_for", ["this session", "0 tokens"], 5.0],
+    ["shot", "cost-zero"],
+], args=["--no-splash", "--resume=resume-target"], size=[120, 32],
+    seed_session={
+        "id": "sess-resume-target",
+        "meta": {"id": "sess-resume-target", "schema": 2, "title": "resume-target", "git_branch": "main"},
+        "history": '[{"role":"user","parts":[{"text":"remember RESUME-KITE-55"}]},{"role":"model","parts":[{"text":"Remembered RESUME-KITE-55."}]}]',
+        "events": '{"seq":1,"type":"session_start"}\n{"seq":2,"type":"outcome","data":{"outcome":"done"}}\n',
+    },
+    expect={
+        "resumed-startup": ["resumed", "resume-target", "1 turns restored"],
+        "cost-zero": ["0 tokens · $0.00"],
+    },
+    reject={
+        "cost-zero": ["price unknown"],
+    },
+    raw_expect=["\x1b]2;gty — resume-target"])
 
 os.makedirs(OUT, exist_ok=True)
 for f in os.listdir(OUT):

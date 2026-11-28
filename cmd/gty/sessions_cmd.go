@@ -22,7 +22,6 @@ import (
 	"github.com/fledgeling-co/gravity/internal/prompt"
 	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/session"
-	"github.com/fledgeling-co/gravity/internal/tools"
 	"github.com/fledgeling-co/gravity/internal/tui"
 )
 
@@ -124,7 +123,7 @@ func cmdSessionsV2List(root, cwd string, inv cli.Invocation, w, errW io.Writer) 
 			flags = " [archived]"
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%dt\t%s\t%s%s\n",
-			s.ID, title, branch, s.Turns, out, session.SanitizeWindowTitle(s.WorkDir), flags)
+			s.ID, title, branch, s.Turns, out, session.SanitizePath(s.WorkDir), flags)
 	}
 	return outcome.ExitDone
 }
@@ -145,7 +144,7 @@ func cmdSessionsV2Describe(root, cwd string, inv cli.Invocation, w, errW io.Writ
 		fmt.Fprintf(w, "title:    %s\n", session.SanitizeWindowTitle(sum.Title))
 	}
 	if sum.WorkDir != "" {
-		fmt.Fprintf(w, "workdir:  %s\n", session.SanitizeWindowTitle(sum.WorkDir))
+		fmt.Fprintf(w, "workdir:  %s\n", session.SanitizePath(sum.WorkDir))
 	}
 	if sum.GitBranch != "" {
 		fmt.Fprintf(w, "branch:   %s\n", session.SanitizeWindowTitle(sum.GitBranch))
@@ -430,7 +429,7 @@ func launchResumedSessionTUIWithSplash(root, cwd string, target session.Summary,
 		_ = json.Unmarshal(data, &restored)
 	}
 
-	opts, cleanup := buildTUIOptions(workDir, opened, restored)
+	opts, cleanup := buildTUIOptionsResumed(workDir, opened, target.Title, restored)
 	defer cleanup()
 
 	p := tea.NewProgram(tui.New(noSplash, opts...), tea.WithReportFocus())
@@ -692,7 +691,7 @@ func (a *sessionManagerAdapter) ContextBreakdown() tui.ContextStats {
 	}
 
 	var coreToolJSON []string
-	for _, decl := range tools.FunctionDeclarations() {
+	for _, decl := range runSurface(nil, defaultModelID()).Declarations() {
 		if b, err := json.Marshal(decl); err == nil {
 			coreToolJSON = append(coreToolJSON, string(b))
 		}
@@ -705,6 +704,8 @@ func (a *sessionManagerAdapter) ContextBreakdown() tui.ContextStats {
 		histCopy := append([]model.Content(nil), a.convo.history...)
 		mcpToolJSON = append([]string(nil), a.convo.mcpToolJSON...)
 		skillsText = a.convo.skillsText
+		lastPrompt := a.convo.lastPromptTokens
+		lastCached := a.convo.lastCachedTokens
 		a.convo.mu.Unlock()
 
 		home, _ := os.UserHomeDir()
@@ -718,6 +719,8 @@ func (a *sessionManagerAdapter) ContextBreakdown() tui.ContextStats {
 			SkillsText:   skillsText,
 			Instructions: instr,
 			History:      histCopy,
+			PromptTokens: lastPrompt,
+			CachedTokens: lastCached,
 			Options:      compactOptions(),
 		})
 		return tui.ContextStats{
@@ -728,6 +731,7 @@ func (a *sessionManagerAdapter) ContextBreakdown() tui.ContextStats {
 			InstructionTokens:   bd.InstructionTokens,
 			HistoryTokens:       bd.HistoryTokens,
 			TotalTokens:         bd.TotalTokens,
+			ActualPromptTokens:  lastPrompt,
 			BudgetTokens:        bd.BudgetTokens,
 			CachedPct:           bd.CachedPct,
 			AutoCompact:         bd.AutoCompact,
@@ -778,6 +782,8 @@ func applyRestoredHistory(c *tuiConvo, hist []model.Content) {
 	c.history = append([]model.Content(nil), hist...)
 	c.marks = marks
 	c.turn = len(marks)
+	c.lastPromptTokens = 0
+	c.lastCachedTokens = 0
 	c.editHist = edit.NewHistory()
 	c.tracker = edit.NewTracker()
 	c.resumeID = ""

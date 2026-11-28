@@ -250,6 +250,46 @@ func TestSanitizeAndFormatWindowTitle(t *testing.T) {
 	}
 }
 
+func TestSanitizePathLongSpacesAndEscapeDefense(t *testing.T) {
+	// Bug #3: paths > 150 chars with legitimate (including consecutive) spaces
+	// must NOT be truncated or space-collapsed.
+	longPath := "/private/var/folders/b3/hwz3nk4d1kz8x6mzk7qrbpsc0000gn/T/gty-live-p1-6-full-bv_ijaaa/My  Workspaces/nested-project-dir/state/gravity/worktrees/repo-live-wt-extra-long-suffix"
+	if len([]rune(longPath)) <= 150 {
+		t.Fatalf("test setup path too short: %d", len([]rune(longPath)))
+	}
+	if got := SanitizePath(longPath); got != longPath {
+		t.Fatalf("SanitizePath truncated or altered long path:\ngot:  %q (len=%d)\nwant: %q (len=%d)", got, len(got), longPath, len(longPath))
+	}
+
+	// Hostile escape sequences, C0/C1 controls, tabs/newlines, and bidi overrides must be stripped.
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"osc_bel", "/tmp/dir\x1b]0;pwned\x07/sub", "/tmp/dir/sub"},
+		{"osc_52_st", "/tmp/\x1b]52;c;ZGF0YQ==\x1b\\repo", "/tmp/repo"},
+		{"csi_sgr", "/tmp/\x1b[31mred\x1b[0m/file", "/tmp/red/file"},
+		{"c1_8bit_and_utf8", "/tmp/a\x9b2Jb\u009d0;evil\u009cc", "/tmp/abc"},
+		{"c0_controls_and_tab_nl", "/tmp/ok\r\n\t\x00\x07\x7fdir", "/tmp/okdir"},
+		{"bidi_and_line_sep", "/tmp/my  dir/\u202eevil\u2028\u2029\ufeffname", "/tmp/my  dir/evilname"},
+		{"preserves_spaces", "/Users/alice/My  Projects/worktree 1", "/Users/alice/My  Projects/worktree 1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SanitizePath(tc.in)
+			if got != tc.want {
+				t.Errorf("SanitizePath(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			for _, r := range got {
+				if r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == 0x2028 || r == 0x2029 {
+					t.Errorf("control rune 0x%x remained in %q", r, got)
+				}
+			}
+		})
+	}
+}
+
 func TestDetectGitBranch(t *testing.T) {
 	// Standard repo with .git/HEAD
 	repo := t.TempDir()

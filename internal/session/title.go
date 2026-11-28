@@ -64,6 +64,46 @@ func SanitizeWindowTitle(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
+// SanitizePath removes all 7-bit and 8-bit (raw or UTF-8) ANSI/CSI/OSC/DCS/
+// SOS/PM/APC escape sequences, C0/C1 control characters (including BEL, CR, LF,
+// TAB, and NUL), DEL, Unicode line/paragraph separators, and bidi/invisible
+// format runes from a filesystem path without truncating length or collapsing
+// legitimate spaces (SEC-3).
+func SanitizePath(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			i = skip7BitEscape(s, i)
+			continue
+		}
+		if c1, w, ok := peekC1Control(s, i); ok {
+			i = skip8BitEscape(s, i, c1, w)
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		i += sz
+		if r == utf8.RuneError && sz == 1 {
+			continue
+		}
+		switch {
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			continue
+		case r == 0x2028 || r == 0x2029: // Unicode line / paragraph separators
+			continue
+		case isBidiOrFormatControl(r):
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // peekC1Control detects either a raw 8-bit C1 byte (0x80..0x9f, which is never
 // a valid UTF-8 leading byte) or a UTF-8 encoded C1 rune (U+0080..U+009F = 0xc2 0x80..0x9f).
 func peekC1Control(s string, i int) (code byte, width int, ok bool) {

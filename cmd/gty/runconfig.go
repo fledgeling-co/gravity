@@ -105,6 +105,123 @@ func runSurface(env *runtime.Environment, modelID string) runtime.ToolSurface {
 	return s
 }
 
+// configuredTools returns the active tool surface for the current configuration
+// and CLI tool filters without spawning background LSP or MCP subprocesses
+// (CLI-4, TOOL-1/7, EDIT-12, MEM-1, EXT-14, GAPI-1).
+func configuredTools() []tools.Tool {
+	r := configResolver()
+	bashOnly := false
+	if v, err := r.Get("tools.surface"); err == nil && v == "bash-only" {
+		bashOnly = true
+	}
+	hidePlan := !planOffering().Offer(defaultModelID())
+	allowSet := make(map[string]bool, len(runAllowedTools))
+	for _, n := range runAllowedTools {
+		if n = strings.TrimSpace(n); n != "" {
+			allowSet[n] = true
+		}
+	}
+	denySet := make(map[string]bool, len(runDisallowedTools))
+	for _, n := range runDisallowedTools {
+		if n = strings.TrimSpace(n); n != "" {
+			denySet[n] = true
+		}
+	}
+	permitted := func(name string) bool {
+		if len(allowSet) > 0 && !allowSet[name] {
+			return false
+		}
+		if len(denySet) > 0 && denySet[name] {
+			return false
+		}
+		return true
+	}
+	isBashOnlyTool := func(name string) bool {
+		for _, n := range tools.BashOnlyTools {
+			if n == name {
+				return true
+			}
+		}
+		return false
+	}
+	oneLine := func(s string) string {
+		return strings.Join(strings.Fields(s), " ")
+	}
+
+	var out []tools.Tool
+	delOn := delegationEnabled()
+	webOn := webSearchEnabled()
+	for _, t := range tools.Core().All() {
+		if bashOnly && !isBashOnlyTool(t.Name) {
+			continue
+		}
+		if hidePlan && t.Name == "update_plan" {
+			continue
+		}
+		if !webOn && t.Source == tools.SourceGeminiBuiltin {
+			continue
+		}
+		if t.Name == "delegate" && delOn {
+			t.Gating = tools.GatingPolicy
+		}
+		if !permitted(t.Name) {
+			continue
+		}
+		out = append(out, t)
+	}
+	if bashOnly {
+		return out
+	}
+	appendIfPermitted := func(t tools.Tool) {
+		if permitted(t.Name) {
+			out = append(out, t)
+		}
+	}
+	if lspEnabled() {
+		decl := edit.LSPQueryDeclaration()
+		appendIfPermitted(tools.Tool{
+			Name:        decl.Name,
+			Description: oneLine(decl.Description),
+			Gating:      tools.GatingAlways,
+			Source:      tools.SourceCore,
+		})
+	}
+	if memoryEnabled() {
+		for _, decl := range memory.MemoryToolDeclarations() {
+			gating := tools.GatingAlways
+			if decl.Name == "save_memory" {
+				gating = tools.GatingPolicy
+			}
+			appendIfPermitted(tools.Tool{
+				Name:        decl.Name,
+				Description: oneLine(decl.Description),
+				Gating:      gating,
+				Source:      tools.SourceCore,
+			})
+		}
+	}
+	if decl, ok := CodeModeToolDeclaration(codemodeEnabled()); ok {
+		appendIfPermitted(tools.Tool{
+			Name:        decl.Name,
+			Description: oneLine(decl.Description),
+			Gating:      tools.GatingPolicy,
+			Source:      tools.SourceCore,
+		})
+	}
+	if geminiAPIToolsEnabled() {
+		_, cliAvail := gemapi.CLIAvailable(os.Getenv("GEMINI_API_BIN"))
+		for _, decl := range tools.GemAPIDeclarations(cliAvail) {
+			appendIfPermitted(tools.Tool{
+				Name:        decl.Name,
+				Description: oneLine(decl.Description),
+				Gating:      tools.GatingPolicy,
+				Source:      tools.SourceGeminiAPI,
+			})
+		}
+	}
+	return out
+}
+
 // planOffering is the per-model update_plan policy (PLAN-2): plan.offer is the
 // default and plan.offer_models overrides it per model id.
 func planOffering() *plan.Offering {

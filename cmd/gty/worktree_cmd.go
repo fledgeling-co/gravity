@@ -68,7 +68,7 @@ func cmdWorktreeList(ctx context.Context, repoDir, baseDir string, w, errW io.Wr
 			session.SanitizeWindowTitle(wt.Name),
 			branch,
 			state,
-			session.SanitizeWindowTitle(wt.Path))
+			session.SanitizePath(wt.Path))
 	}
 	return outcome.ExitDone
 }
@@ -84,7 +84,7 @@ func cmdWorktreeRemove(ctx context.Context, repoDir, baseDir string, inv cli.Inv
 		fmt.Fprintln(errW, "gty worktree:", err)
 		return outcome.ExitError
 	}
-	fmt.Fprintf(w, "removed worktree %s\n", session.SanitizeWindowTitle(target))
+	fmt.Fprintf(w, "removed worktree %s\n", session.SanitizePath(target))
 	return outcome.ExitDone
 }
 
@@ -98,6 +98,10 @@ func cmdWorktreePrune(ctx context.Context, repoDir, baseDir string, w, errW io.W
 		fmt.Fprintln(w, "nothing to prune")
 		return outcome.ExitDone
 	}
-	fmt.Fprintf(w, "pruned %d worktree(s): %s\n", len(pruned), session.SanitizeWindowTitle(strings.Join(pruned, ", ")))
+	sanitized := make([]string, len(pruned))
+	for i, name := range pruned {
+		sanitized[i] = session.SanitizePath(name)
+	}
+	fmt.Fprintf(w, "pruned %d worktree(s): %s\n", len(pruned), strings.Join(sanitized, ", "))
 	return outcome.ExitDone
 }

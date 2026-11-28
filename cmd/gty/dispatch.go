@@ -13,7 +13,6 @@ import (
 	"github.com/fledgeling-co/gravity/internal/policy"
 	"github.com/fledgeling-co/gravity/internal/session"
 	"github.com/fledgeling-co/gravity/internal/theme"
-	"github.com/fledgeling-co/gravity/internal/tools"
 )
 
 // dispatchSubcommand routes a `gty <group> <command>` invocation to its package
@@ -87,7 +86,7 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 	case "doctor":
 		return finish(cmdDoctor(inv, targetW))
 	case "tools":
-		return finish(cmdToolsList(targetW))
+		return finish(cmdToolsList(inv, targetW))
 	case "config":
 		return finish(cmdConfig(inv, targetW))
 	case "policy":
@@ -234,8 +233,16 @@ func cmdInfo(w io.Writer) int {
 	return outcome.ExitDone
 }
 
-func cmdToolsList(w io.Writer) int {
-	for _, t := range tools.Core().All() {
+func cmdToolsList(inv cli.Invocation, w io.Writer) int {
+	active := configuredTools()
+	if inv.Bools["json"] {
+		if err := writeFormatted(w, cli.Format{Name: "json"}, toolRecords(active)); err != nil {
+			fmt.Fprintln(os.Stderr, "gty:", err)
+			return outcome.ExitError
+		}
+		return outcome.ExitDone
+	}
+	for _, t := range active {
 		fmt.Fprintf(w, "%-20s %-8s %-14s %s\n", t.Name, t.Gating, t.Source, t.Description)
 	}
 	return outcome.ExitDone

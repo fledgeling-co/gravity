@@ -28,15 +28,20 @@ func RenderContextBreakdown(st theme.Styles, stats ContextStats, width int) stri
 	if width < 40 {
 		width = 80
 	}
-	total := stats.TotalTokens
-	if total <= 0 {
-		total = stats.SystemTokens + stats.CoreToolTokens + stats.MCPToolTokens +
+	estTotal := stats.TotalTokens
+	if estTotal <= 0 {
+		estTotal = stats.SystemTokens + stats.CoreToolTokens + stats.MCPToolTokens +
 			stats.SkillTokens + stats.InstructionTokens + stats.HistoryTokens
+	}
+	displayTotal := estTotal
+	hasMeasured := stats.ActualPromptTokens > 0
+	if hasMeasured {
+		displayTotal = stats.ActualPromptTokens
 	}
 	budget := stats.BudgetTokens
 	pct := 0
 	if budget > 0 {
-		pct = total * 100 / budget
+		pct = displayTotal * 100 / budget
 	}
 
 	barWidth := 24
@@ -45,7 +50,7 @@ func RenderContextBreakdown(st theme.Styles, stats ContextStats, width int) stri
 	}
 	filled := 0
 	if budget > 0 {
-		filled = total * barWidth / budget
+		filled = displayTotal * barWidth / budget
 		if filled > barWidth {
 			filled = barWidth
 		}
@@ -57,7 +62,7 @@ func RenderContextBreakdown(st theme.Styles, stats ContextStats, width int) stri
 
 	var lines []string
 	header := fmt.Sprintf("context breakdown · %s / %s tokens (%d%%)",
-		formatIntComma(total), formatIntComma(budget), pct)
+		formatIntComma(displayTotal), formatIntComma(budget), pct)
 	lines = append(lines, st.Strong.Render(header))
 	lines = append(lines, fmt.Sprintf("  %s  %d%%  ·  cached %d%%",
 		st.Accent.Render(bar), pct, stats.CachedPct))
@@ -71,6 +76,10 @@ func RenderContextBreakdown(st theme.Styles, stats ContextStats, width int) stri
 		autoState = fmt.Sprintf("on at %d%%", thresh)
 	}
 	lines = append(lines, st.Dim.Render("  auto-compact: "+autoState))
+	if hasMeasured && estTotal > 0 {
+		lines = append(lines, st.Dim.Render(fmt.Sprintf("  measured: %s tok (last request) · local estimate: %s tok",
+			formatIntComma(stats.ActualPromptTokens), formatIntComma(estTotal))))
+	}
 	lines = append(lines, "")
 
 	type bucket struct {
@@ -87,8 +96,8 @@ func RenderContextBreakdown(st theme.Styles, stats ContextStats, width int) stri
 	}
 	for _, b := range buckets {
 		share := 0
-		if total > 0 {
-			share = b.tokens * 100 / total
+		if estTotal > 0 {
+			share = b.tokens * 100 / estTotal
 		}
 		row := fmt.Sprintf("  %-15s %9s tok  (%2d%%)", b.label, formatIntComma(b.tokens), share)
 		lines = append(lines, st.Text.Render(row))

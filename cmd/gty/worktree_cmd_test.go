@@ -133,3 +133,40 @@ func TestCmdWorktreeLifecycle(t *testing.T) {
 		t.Fatalf("cmdWorktree(list): code=%d out=%q", got, directOut.String())
 	}
 }
+
+// Bug #3: gty worktree list must never truncate managed worktree paths > 120
+// runes (or collapse spaces in parent directories).
+func TestCmdWorktreeListLongPathNotTruncated(t *testing.T) {
+	repo := initCLIWorktreeRepo(t)
+	longBase := filepath.Join(
+		t.TempDir(),
+		"My  Workspaces",
+		strings.Repeat("nested-segment-", 7),
+		"state", "gravity", "worktrees",
+	)
+	if err := os.MkdirAll(longBase, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wt, err := git.CreateSessionWorktreeIn(context.Background(), repo, longBase, "live-wt-long", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len([]rune(wt.Path)) <= 150 {
+		t.Fatalf("expected worktree path > 150 runes, got %d (%q)", len([]rune(wt.Path)), wt.Path)
+	}
+
+	code, out, errOut := runWorktreeCLI(t, repo, longBase, []string{"list"})
+	if code != outcome.ExitDone {
+		t.Fatalf("worktree list failed: code=%d err=%q", code, errOut)
+	}
+	fields := strings.Split(strings.TrimSpace(out), "\t")
+	if len(fields) < 4 {
+		t.Fatalf("expected 4 tab-separated columns, got %q", out)
+	}
+	if fields[3] != wt.Path {
+		t.Fatalf("worktree list truncated/altered path:\ngot:  %q (len=%d)\nwant: %q (len=%d)", fields[3], len(fields[3]), wt.Path, len(wt.Path))
+	}
+	if _, err := os.Stat(fields[3]); err != nil {
+		t.Fatalf("printed worktree path does not exist on disk: %v", err)
+	}
+}

@@ -51,10 +51,10 @@ import (
 // version is a var (not const) so release builds can stamp it with -ldflags "-X main.version=...".
 var version = "0.2.0-rc1"
 
-// defaultModel is the model id used when none is configured (MODEL-11). The
-// backend's own default applies server-side; this names a priced Gemini 4 model
-// for direct api-key runs.
-const defaultModel = "gemini-4-hydrogen"
+// defaultModel is the model id used when none is configured (MODEL-11). It
+// aliases model.DefaultModelID so cmd/gty and internal/model share one single
+// source of truth for the built-in main-loop default.
+const defaultModel = model.DefaultModelID
 
 func main() {
 	// bound GC headroom, the one memory cost inherent to Go (PERF-8)
@@ -323,6 +323,10 @@ func tuiOptions() ([]tui.Option, func()) {
 // interactive `/mcp` modal, 4-tab `/plugins` modal) for fresh or resumed TUI
 // sessions while keeping startup lazy (PERF-2/PERF-3).
 func buildTUIOptions(workDir string, resumed *session.Session, restored []model.Content) ([]tui.Option, func()) {
+	return buildTUIOptionsResumed(workDir, resumed, "", restored)
+}
+
+func buildTUIOptionsResumed(workDir string, resumed *session.Session, resumedTitle string, restored []model.Content) ([]tui.Option, func()) {
 	cfgRes := configResolver()
 	getSetting := func(key string) string {
 		if cfgRes == nil {
@@ -470,8 +474,10 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 		mcpEnv.Close()
 	}
 
-	// A resumable session with saved conversation history for this directory (TUI-15).
+	// A resumable session with saved conversation history for this directory (TUI-15),
+	// or a startup notice when launched directly into a resumed session (`gty -r`/`-c`).
 	var resumeNote string
+	var activeResumedTitle string
 	if resumed == nil {
 		if cand, ok := session.FindResumeCandidateWithHistory(session.DefaultRoot(), workDir); ok {
 			if data, has := session.HistoryBytes(session.DefaultRoot(), cand.ID); has {
@@ -483,6 +489,15 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 					resumeNote = fmt.Sprintf("Found a previous session here (%d turns). Type /resume to continue it, or just start a new one.", len(hist))
 				}
 			}
+		}
+	} else {
+		activeResumedTitle = firstNonEmpty(resumed.Title(), resumedTitle)
+		turns := countUserTurns(restored)
+		label := displaySessionLabel(session.Summary{ID: resumed.ID, Title: activeResumedTitle})
+		if turns > 0 {
+			resumeNote = fmt.Sprintf("resumed %s — %d turns restored", label, turns)
+		} else {
+			resumeNote = fmt.Sprintf("resumed %s", label)
 		}
 	}
 
@@ -536,7 +551,11 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 	})
 	notifier.SetFocused(true)
 
-	sessMgr := newSessionManagerAdapter(session.DefaultRoot(), workDir, convo)
+	sessRoot := session.DefaultRoot()
+	if resumed != nil && resumed.Dir != "" {
+		sessRoot = filepath.Dir(resumed.Dir)
+	}
+	sessMgr := newSessionManagerAdapter(sessRoot, workDir, convo)
 	compProvider := newCompletionProvider(compCtx, workDir, mcpEnv, pluginStore)
 	gitBranch := readGitBranch(workDir)
 
@@ -546,9 +565,11 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 			return config.WriteUser(selectedConfig, "theme", mode)
 		}),
 		tui.WithContext(modelID, modeOf(), workDir),
+		tui.WithFastRouting(fastOf()),
 		tui.WithGitBranch(gitBranch),
 		tui.WithWindowTitle(getSetting("ui.set_window_title") != "false", filepath.Base(workDir)),
 		tui.WithSessionManager(sessMgr),
+		tui.WithSessionTitle(activeResumedTitle),
 		tui.WithCompletionProvider(compProvider),
 		tui.WithPromptHistory(tui.DefaultHistoryPath(), red),
 		tui.WithShellEscape(tui.ShellEscapeConfig{
@@ -1064,12 +1085,24 @@ type tuiConvo struct {
 	resumeTurns int              // how many turns it holds, for the offer
 
 	// Wave 2 per-session state shared across TUI turns (EDIT-11, CTX-10/11, WS-7).
-	extraDirs     []string
-	multiWS       *workspace.MultiWorkspace
-	lspPool       *edit.LSPPool
-	nestedTracker *gctx.NestedInstructionTracker
-	mcpToolJSON   []string
-	skillsText    string
+	extraDirs        []string
+	multiWS          *workspace.MultiWorkspace
+	lspPool          *edit.LSPPool
+	nestedTracker    *gctx.NestedInstructionTracker
+	mcpToolJSON      []string
+	skillsText       string
+	lastPromptTokens int
+	lastCachedTokens int
+}
+
+func (c *tuiConvo) recordUsage(promptTokens, cachedTokens int) {
+	if c == nil || promptTokens <= 0 {
+		return
+	}
+	c.mu.Lock()
+	c.lastPromptTokens = promptTokens
+	c.lastCachedTokens = cachedTokens
+	c.mu.Unlock()
 }
 
 func (c *tuiConvo) setContextMeta(env *runtime.Environment) {
@@ -1335,6 +1368,8 @@ func (c *tuiConvo) clear() error {
 	}
 	c.resumeID = ""
 	c.resumeTurns = 0
+	c.lastPromptTokens = 0
+	c.lastCachedTokens = 0
 	c.gen++
 	c.sess = nil
 	c.mu.Unlock()
@@ -1488,6 +1523,8 @@ func (c *tuiConvo) rewind() (string, error) {
 	}
 	c.marks = c.marks[:len(c.marks)-1]
 	c.turn--
+	c.lastPromptTokens = 0
+	c.lastCachedTokens = 0
 	if c.sess != nil {
 		if data, err := json.Marshal(c.history); err == nil {
 			_ = c.sess.SaveHistory(data)

@@ -237,7 +237,13 @@ func (tc *tuiTurnController) StartWithMedia(rctx context.Context, promptText str
 		tr.note(c, res)
 	}
 	l.OnUsage = func(u model.Usage) {
-		ev := tui.EvUsage{Tokens: u.Total(), ContextPct: u.InputTokens * 100 / budget}
+		tc.convo.recordUsage(u.InputTokens, u.CachedInputTokens)
+		ev := tui.EvUsage{
+			Tokens:            u.Total(),
+			InputTokens:       u.InputTokens,
+			CachedInputTokens: u.CachedInputTokens,
+			ContextPct:        u.InputTokens * 100 / budget,
+		}
 		if priced {
 			ev.Cost, ev.Priced = u.Cost(price), true
 		}

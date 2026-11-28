@@ -341,6 +341,8 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				m.sessionTitle = m.sessions.Title()
+				m.lastInputTokens = 0
+				m.lastCachedTokens = 0
 				m.note(msg)
 				return m, WindowTitleCmd(m.setWindowTitle, m.sessionTitle, m.repoName)
 			}
@@ -423,7 +425,14 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 	case "/context":
 		if m.sessions != nil {
 			stats := m.sessions.ContextBreakdown()
-			m.note(RenderContextBreakdown(m.st, stats, m.width()))
+			if stats.ActualPromptTokens == 0 && m.lastInputTokens > 0 {
+				stats.ActualPromptTokens = m.lastInputTokens
+				if stats.CachedPct == 0 && m.lastCachedTokens > 0 {
+					stats.CachedPct = min(100, m.lastCachedTokens*100/m.lastInputTokens)
+				}
+			}
+			s := stats
+			m.entries = append(m.entries, entry{kind: entContext, ctxStats: &s})
 			return m, nil
 		}
 		m.note(fmt.Sprintf("context %d%% of the working-view budget (%d tokens this session)", m.contextPct, m.sessionTokens))
@@ -516,8 +525,10 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 		m.sessionTitle = ""
 		m.sessionTokens = 0
 		m.sessionCost = 0
-		m.priced = false
+		m.priced = isModelPriced(m.activeModelForPricing())
 		m.contextPct = 0
+		m.lastInputTokens = 0
+		m.lastCachedTokens = 0
 		m.autoApprove = false
 		m.turnUsage = false
 		m.note("cleared — conversation reset; scrollback above stays intact")
@@ -559,14 +570,23 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 		return m.openPicker(m.thinkPicker()), nil
 	case "/cost":
 		// The session's own measured use (TUI-7), not an account balance.
-		cost := "price unknown for " + m.model
+		activeModel := m.activeModelForPricing()
+		cost := "price unknown for " + activeModel
 		if m.priced {
-			cost = fmt.Sprintf("$%.4f", m.sessionCost)
+			if m.sessionTokens == 0 && m.sessionCost == 0 {
+				cost = "$0.00"
+			} else {
+				cost = fmt.Sprintf("$%.4f", m.sessionCost)
+			}
 		}
 		m.note(fmt.Sprintf("this session\n  %d tokens · %s\n  context %d%% of the working-view budget (last request)",
 			m.sessionTokens, cost, m.contextPct))
 		return m, nil
 	case "/rewind":
+		if m.running {
+			m.note("cannot rewind while a turn is running — press esc to stop it first")
+			return m, nil
+		}
 		if m.rewind == nil {
 			m.note("rewind is not available in this session")
 			return m, nil
@@ -575,6 +595,8 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 		if err != nil {
 			m.note("rewind failed: " + err.Error())
 		} else {
+			m.lastInputTokens = 0
+			m.lastCachedTokens = 0
 			m.note(msg)
 		}
 		return m, nil
@@ -584,6 +606,15 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 	// shown as a transcript note (so it reads with the conversation).
 	if m.info != nil {
 		if text, ok := m.info(name, arg); ok {
+			if name == "/fast" {
+				if strings.HasPrefix(text, "fast routing: on") {
+					m.fast = true
+					m.priced = isModelPriced(m.activeModelForPricing())
+				} else if strings.HasPrefix(text, "fast routing: off") {
+					m.fast = false
+					m.priced = isModelPriced(m.activeModelForPricing())
+				}
+			}
 			m.note(text)
 			return m, nil
 		}

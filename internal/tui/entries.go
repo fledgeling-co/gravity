@@ -25,6 +25,7 @@ const (
 	entTool
 	entTopic
 	entNote
+	entContext
 	entOutcome
 	entError
 	entInterrupted
@@ -32,13 +33,14 @@ const (
 )
 
 type entry struct {
-	kind  entryKind
-	text  string // user prompt, model markdown, note text, topic title
-	sub   string // topic summary
-	tool  *toolEntry
-	out   *EvDone
-	errv  errView
-	block bool // a note that is a multi-line block (rendered dim, no bullet)
+	kind     entryKind
+	text     string // user prompt, model markdown, note text, topic title
+	sub      string // topic summary
+	tool     *toolEntry
+	out      *EvDone
+	ctxStats *ContextStats
+	errv     errView
+	block    bool // a note that is a multi-line block (rendered dim, no bullet)
 }
 
 // toolEntry is one tool call's receipt.
@@ -477,6 +479,11 @@ func (m Model) renderEntry(e entry, w int) []string {
 			}
 		}
 		return lines
+	case entContext:
+		if e.ctxStats == nil {
+			return nil
+		}
+		return strings.Split(RenderContextBreakdown(m.st, *e.ctxStats, w), "\n")
 	default: // note
 		if e.block {
 			var out []string

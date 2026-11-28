@@ -34,10 +34,12 @@ type EvTool struct {
 // ContextPct is the request's input against the working-view budget; Cost is
 // the call's dollars when the model's price is known (Priced).
 type EvUsage struct {
-	Tokens     int
-	ContextPct int
-	Cost       float64
-	Priced     bool
+	Tokens            int
+	InputTokens       int
+	CachedInputTokens int
+	ContextPct        int
+	Cost              float64
+	Priced            bool
 }
 
 // EvRetry is a model call being retried after a retryable status (MODEL-8):

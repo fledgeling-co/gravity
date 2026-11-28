@@ -37,6 +37,7 @@ type ContextStats struct {
 	InstructionTokens   int
 	HistoryTokens       int
 	TotalTokens         int
+	ActualPromptTokens  int
 	BudgetTokens        int
 	CachedPct           int
 	AutoCompact         bool
