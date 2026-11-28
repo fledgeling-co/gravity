@@ -180,6 +180,64 @@ func TestParseTopFlagsSubcommandPassthrough(t *testing.T) {
 	}
 }
 
+func TestParseTopFlagsSubcommandHelpPreserved(t *testing.T) {
+	cases := []struct {
+		name      string
+		args      []string
+		wantHelp  bool
+		wantGroup string
+		wantRest  []string
+	}{
+		{
+			name:      "group followed by --help",
+			args:      []string{"sessions", "--help"},
+			wantHelp:  true,
+			wantGroup: "sessions",
+		},
+		{
+			name:      "group followed by -h",
+			args:      []string{"mcp", "-h"},
+			wantHelp:  true,
+			wantGroup: "mcp",
+		},
+		{
+			name:      "global flag before --help and group",
+			args:      []string{"--model", "gemini-4-hydrogen", "--help", "sessions"},
+			wantHelp:  true,
+			wantGroup: "sessions",
+		},
+		{
+			name:      "global flag before group and --help",
+			args:      []string{"--model=gemini-4-hydrogen", "sessions", "--help"},
+			wantHelp:  true,
+			wantGroup: "sessions",
+		},
+		{
+			name:     "--help after -- stays in subcommand Rest",
+			args:     []string{"sessions", "list", "--", "--help"},
+			wantHelp: false,
+			wantRest: []string{"sessions", "list", "--", "--help"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseTopFlags(tc.args)
+			if err != nil {
+				t.Fatalf("ParseTopFlags(%v): %v", tc.args, err)
+			}
+			if got.Help != tc.wantHelp {
+				t.Errorf("Help=%v, want %v", got.Help, tc.wantHelp)
+			}
+			if tc.wantHelp && got.HelpGroup != tc.wantGroup {
+				t.Errorf("HelpGroup=%q, want %q", got.HelpGroup, tc.wantGroup)
+			}
+			if tc.wantRest != nil && !reflect.DeepEqual(got.Rest, tc.wantRest) {
+				t.Errorf("Rest=%v, want %v", got.Rest, tc.wantRest)
+			}
+		})
+	}
+}
+
 func TestParseTopFlagsStrictValidationRejections(t *testing.T) {
 	cases := []struct {
 		name    string

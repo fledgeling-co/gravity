@@ -156,13 +156,24 @@ func ParseTopFlags(args []string) (TopFlags, error) {
 
 	var positionals []string
 	endOfFlags := false
+	subEndOfFlags := false
 
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 
 		// Once a known subcommand group has been recognised, forward all remaining
-		// tokens directly to Rest (except global flags already parsed before it).
+		// tokens directly to Rest, while still honoring -h/--help before `--` so
+		// `gty <group> --help` and `gty <group> -h` show group help.
 		if f.IsSubcommand {
+			if !subEndOfFlags && a == "--" {
+				subEndOfFlags = true
+				f.Rest = append(f.Rest, a)
+				continue
+			}
+			if !subEndOfFlags && (a == "-h" || a == "--help") {
+				f.Help = true
+				continue
+			}
 			f.Rest = append(f.Rest, a)
 			continue
 		}
@@ -452,9 +463,13 @@ func ParseTopFlags(args []string) (TopFlags, error) {
 	}
 
 	if f.Help {
-		if len(f.Rest) > 0 && !strings.HasPrefix(f.Rest[0], "-") {
-			f.HelpGroup = f.Rest[0]
-		} else if len(positionals) > 0 {
+		for _, tok := range f.Rest {
+			if !strings.HasPrefix(tok, "-") {
+				f.HelpGroup = tok
+				break
+			}
+		}
+		if f.HelpGroup == "" && len(positionals) > 0 {
 			f.HelpGroup = positionals[0]
 		}
 		return f, nil

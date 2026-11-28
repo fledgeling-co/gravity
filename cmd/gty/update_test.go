@@ -22,22 +22,25 @@ import (
 	"github.com/fledgeling-co/gravity/internal/outcome"
 )
 
-func buildTestTarGz(t *testing.T, entries map[string]struct {
+type tarTestEntry struct {
+	name     string
 	body     []byte
 	typeflag byte
 	linkname string
-}) []byte {
+}
+
+func buildTestTarGz(t *testing.T, entries []tarTestEntry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	for name, e := range entries {
+	for _, e := range entries {
 		tf := e.typeflag
 		if tf == 0 {
 			tf = tar.TypeReg
 		}
 		hdr := &tar.Header{
-			Name:     name,
+			Name:     e.name,
 			Mode:     0o755,
 			Size:     int64(len(e.body)),
 			Typeflag: tf,
@@ -117,13 +120,9 @@ func TestIsHomebrewManaged(t *testing.T) {
 
 func TestRunUpdateVerifiedAtomicInstallAndCheckOnly(t *testing.T) {
 	newBin := []byte("#!/bin/sh\necho gty-0.2.0\n")
-	archive := buildTestTarGz(t, map[string]struct {
-		body     []byte
-		typeflag byte
-		linkname string
-	}{
-		"gty_0.2.0_darwin_arm64/README.md": {body: []byte("readme")},
-		"gty_0.2.0_darwin_arm64/gty":       {body: newBin},
+	archive := buildTestTarGz(t, []tarTestEntry{
+		{name: "gty_0.2.0_darwin_arm64/README.md", body: []byte("readme")},
+		{name: "gty_0.2.0_darwin_arm64/gty", body: newBin},
 	})
 	assetName := "gty_0.2.0_darwin_arm64.tar.gz"
 	archiveHash := sha256Hex(archive)
@@ -254,11 +253,7 @@ func TestRunUpdateVerifiedAtomicInstallAndCheckOnly(t *testing.T) {
 func TestRunUpdateSecurityFailsClosed(t *testing.T) {
 	t.Run("checksum mismatch leaves existing binary untouched and returns UPDATE_CHECKSUM_MISMATCH", func(t *testing.T) {
 		assetName := "gty_0.2.0_linux_amd64.tar.gz"
-		archive := buildTestTarGz(t, map[string]struct {
-			body     []byte
-			typeflag byte
-			linkname string
-		}{"gty": {body: []byte("tampered")}})
+		archive := buildTestTarGz(t, []tarTestEntry{{name: "gty", body: []byte("tampered")}})
 		wrongHash := strings.Repeat("a", 64)
 
 		var srvURL string
@@ -352,48 +347,128 @@ func TestRunUpdateSecurityFailsClosed(t *testing.T) {
 		}
 	})
 
-	t.Run("zip-slip path traversal inside tar.gz refused", func(t *testing.T) {
-		assetName := "gty_0.2.0_linux_amd64.tar.gz"
-		badArchive := buildTestTarGz(t, map[string]struct {
-			body     []byte
-			typeflag byte
-			linkname string
+	t.Run("zip-slip, escaping symlink, and duplicate gty inside tar.gz refused regardless of entry order", func(t *testing.T) {
+		badArchives := []struct {
+			name    string
+			entries []tarTestEntry
+			wantSub string
 		}{
-			"../../evil": {body: []byte("pwn")},
-			"gty":        {body: []byte("bin")},
-		})
-		badHash := sha256Hex(badArchive)
+			{
+				name: "evil before gty",
+				entries: []tarTestEntry{
+					{name: "../../evil", body: []byte("pwn")},
+					{name: "gty", body: []byte("bin")},
+				},
+				wantSub: "unsafe archive entry",
+			},
+			{
+				name: "gty before evil",
+				entries: []tarTestEntry{
+					{name: "gty", body: []byte("bin")},
+					{name: "../../evil", body: []byte("pwn")},
+				},
+				wantSub: "unsafe archive entry",
+			},
+			{
+				name: "escaping symlink after gty",
+				entries: []tarTestEntry{
+					{name: "gty", body: []byte("bin")},
+					{name: "link", typeflag: tar.TypeSymlink, linkname: "../../etc/passwd"},
+				},
+				wantSub: "unsafe archive link",
+			},
+			{
+				name: "duplicate gty binary",
+				entries: []tarTestEntry{
+					{name: "a/gty", body: []byte("bin1")},
+					{name: "b/gty", body: []byte("bin2")},
+				},
+				wantSub: "duplicate gty binary",
+			},
+		}
 
-		var srvURL string
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/repos/fledgeling-co/gravity/releases/latest":
-				_ = json.NewEncoder(w).Encode(githubRelease{
-					TagName: "v0.2.0",
-					Assets: []githubAsset{
-						{Name: assetName, BrowserDownloadURL: srvURL + "/asset"},
-						{Name: "checksums.txt", BrowserDownloadURL: srvURL + "/checksums.txt"},
-					},
+		for _, tc := range badArchives {
+			t.Run(tc.name, func(t *testing.T) {
+				assetName := "gty_0.2.0_linux_amd64.tar.gz"
+				badArchive := buildTestTarGz(t, tc.entries)
+				badHash := sha256Hex(badArchive)
+
+				var srvURL string
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/repos/fledgeling-co/gravity/releases/latest":
+						_ = json.NewEncoder(w).Encode(githubRelease{
+							TagName: "v0.2.0",
+							Assets: []githubAsset{
+								{Name: assetName, BrowserDownloadURL: srvURL + "/asset"},
+								{Name: "checksums.txt", BrowserDownloadURL: srvURL + "/checksums.txt"},
+							},
+						})
+					case "/checksums.txt":
+						_, _ = fmt.Fprintf(w, "%s  %s\n", badHash, assetName)
+					case "/asset":
+						_, _ = w.Write(badArchive)
+					}
+				}))
+				defer srv.Close()
+				srvURL = srv.URL
+
+				bin := filepath.Join(t.TempDir(), "gty")
+				if err := os.WriteFile(bin, []byte("original-safe-binary"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				_, err := RunUpdate(context.Background(), UpdateConfig{
+					CurrentVersion:    "0.1.0",
+					APIBaseURL:        srv.URL,
+					AllowInsecureHTTP: true,
+					GOOS:              "linux",
+					GOARCH:            "amd64",
+					ExecutablePath:    bin,
 				})
-			case "/checksums.txt":
-				_, _ = fmt.Fprintf(w, "%s  %s\n", badHash, assetName)
-			case "/asset":
-				_, _ = w.Write(badArchive)
-			}
-		}))
-		defer srv.Close()
-		srvURL = srv.URL
+				if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+					t.Fatalf("expected error containing %q, got %v", tc.wantSub, err)
+				}
+				if b, _ := os.ReadFile(bin); string(b) != "original-safe-binary" {
+					t.Fatalf("binary modified despite archive validation failure: %q", string(b))
+				}
+			})
+		}
+	})
 
-		_, err := RunUpdate(context.Background(), UpdateConfig{
-			CurrentVersion:    "0.1.0",
-			APIBaseURL:        srv.URL,
-			AllowInsecureHTTP: true,
-			GOOS:              "linux",
-			GOARCH:            "amd64",
-			ExecutablePath:    filepath.Join(t.TempDir(), "gty"),
-		})
-		if err == nil || !strings.Contains(err.Error(), "unsafe archive entry") {
-			t.Fatalf("expected zip-slip rejection, got %v", err)
+	t.Run("selectReleaseAsset refuses installers and signatures (.dmg/.pkg/.deb/.zip/.asc/.sbom)", func(t *testing.T) {
+		nonBinaries := []githubAsset{
+			{Name: "gravity-0.2.0-darwin-arm64.dmg"},
+			{Name: "gravity-0.2.0-darwin-arm64.pkg"},
+			{Name: "gravity-0.2.0-darwin-arm64.zip"},
+			{Name: "gravity-0.2.0-darwin-arm64.tar.xz"},
+			{Name: "gravity-0.2.0-darwin-arm64.tar.gz.asc"},
+			{Name: "gravity-0.2.0-darwin-arm64.tar.gz.sbom.json"},
+			{Name: "gravity-0.2.0-darwin-arm64.minisig"},
+		}
+		if a, ok := selectReleaseAsset(nonBinaries, "v0.2.0", "darwin", "arm64"); ok {
+			t.Fatalf("selectReleaseAsset matched non-binary installer/metadata asset %q", a.Name)
+		}
+
+		// When a .dmg appears before a valid .tar.gz, .tar.gz must be chosen.
+		mixed := append(append([]githubAsset(nil), nonBinaries...), githubAsset{Name: "gravity-0.2.0-darwin-arm64.tar.gz"})
+		a, ok := selectReleaseAsset(mixed, "v0.2.0", "darwin", "arm64")
+		if !ok || a.Name != "gravity-0.2.0-darwin-arm64.tar.gz" {
+			t.Fatalf("selectReleaseAsset(mixed) = (%q, %v), want gravity-0.2.0-darwin-arm64.tar.gz", a.Name, ok)
+		}
+
+		// Bare semver-tagged executable without file extension is still accepted when no tarball exists.
+		bareOnly := []githubAsset{{Name: "gravity_0.2.0_darwin_arm64"}}
+		if a, ok := selectReleaseAsset(bareOnly, "v0.2.0", "darwin", "arm64"); !ok || a.Name != "gravity_0.2.0_darwin_arm64" {
+			t.Fatalf("selectReleaseAsset(bareOnly) = (%q, %v), want bare binary", a.Name, ok)
+		}
+	})
+
+	t.Run("isLoopbackHost handles uppercase LOCALHOST", func(t *testing.T) {
+		if !isLoopbackHost("LOCALHOST") || !isLoopbackHost("LocalHost") || !isLoopbackHost("127.0.0.1") || !isLoopbackHost("::1") {
+			t.Error("expected loopback hosts to be accepted")
+		}
+		if isLoopbackHost("example.com") {
+			t.Error("example.com must not be treated as loopback")
 		}
 	})
 

@@ -70,6 +70,7 @@ func TestLoadJSONSchemaRejectsInvalid(t *testing.T) {
 		{"bad items", `{"items":42}`},
 		{"empty enum", `{"enum":[]}`},
 		{"negative minLength", `{"minLength":-1}`},
+		{"overflow minLength above MaxInt64", `{"minLength":9223372036854775808}`},
 		{"fractional maxItems", `{"maxItems":1.5}`},
 		{"non-number minimum", `{"minimum":"10"}`},
 		{"invalid regex pattern", `{"pattern":"[unclosed"}`},
@@ -186,6 +187,17 @@ func TestValidateStructuredOutputDisallowedItems(t *testing.T) {
 	}
 	if _, err := ValidateStructuredOutput(schema, `[1]`); err == nil {
 		t.Fatal("non-empty array should fail items:false")
+	}
+}
+
+func TestJSONNonNegIntMaxInt64NoOverflow(t *testing.T) {
+	// math.MaxInt64 must not round up to 2^63 via float64 and wrap negative.
+	s, err := LoadJSONSchema(`{"type":"string","minLength":9223372036854775807}`)
+	if err != nil {
+		t.Fatalf("LoadJSONSchema(MaxInt64 minLength): %v", err)
+	}
+	if _, err := ValidateStructuredOutput(s, `"short"`); err == nil {
+		t.Fatal("short string must fail MaxInt64 minLength (would pass if int overflowed negative)")
 	}
 }
 

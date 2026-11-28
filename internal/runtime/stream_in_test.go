@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -187,6 +189,112 @@ func TestRunStreamJSONInputMidTurnCancelAndContinue(t *testing.T) {
 	}
 	if len(outcomes) != 2 || outcomes[0] != "error" || outcomes[1] != "done" {
 		t.Errorf("outcomes = %v, want [error done]", outcomes)
+	}
+}
+
+// multiStepCancelTransport executes a tool call on step 1, then blocks on step 2
+// until ctx cancels, then serves a normal reply on step 3.
+type multiStepCancelTransport struct {
+	mu           sync.Mutex
+	calls        int
+	step2Started chan struct{}
+	seen         []model.Request
+}
+
+func (m *multiStepCancelTransport) Stream(ctx context.Context, req model.Request) (<-chan model.StreamEvent, error) {
+	m.mu.Lock()
+	m.calls++
+	n := m.calls
+	m.seen = append(m.seen, req)
+	m.mu.Unlock()
+
+	out := make(chan model.StreamEvent, 1)
+	switch n {
+	case 1:
+		go func() {
+			defer close(out)
+			out <- model.StreamEvent{
+				Parts: []model.Part{{
+					FunctionCall:     &model.FunctionCall{Name: "view_file", Args: map[string]any{"path": "note.txt"}},
+					ThoughtSignature: "sig-view",
+				}},
+			}
+		}()
+	case 2:
+		close(m.step2Started)
+		go func() {
+			defer close(out)
+			<-ctx.Done()
+			out <- model.StreamEvent{Err: ctx.Err()}
+		}()
+	default:
+		go func() {
+			defer close(out)
+			out <- model.StreamEvent{
+				Parts:        []model.Part{{Text: "turn 2 clean"}},
+				FinishReason: "STOP",
+			}
+		}()
+	}
+	return out, nil
+}
+
+func TestRunStreamJSONInputMultiStepCancelRollsBackToolTurn(t *testing.T) {
+	tr := &multiStepCancelTransport{step2Started: make(chan struct{})}
+	l, dir := newLoop(t, nil)
+	if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.Transport = tr
+
+	pr, pw := io.Pipe()
+	var outBuf bytes.Buffer
+	done := make(chan int, 1)
+
+	go func() {
+		done <- RunStreamJSONInput(context.Background(), l, pr, &outBuf, StreamInputOptions{})
+	}()
+
+	if _, err := io.WriteString(pw, `{"type":"user","content":"inspect note.txt"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-tr.step2Started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for step 2 after tool call")
+	}
+
+	// Cancel on step 2 (after [User, Model(FunctionCall), User(FunctionResponse)] was appended).
+	if _, err := io.WriteString(pw, `{"type":"cancel"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(pw, `{"type":"user","content":"fresh turn"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = pw.Close()
+
+	var code int
+	select {
+	case code = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for RunStreamJSONInput to finish")
+	}
+	if code != outcome.ExitDone {
+		t.Fatalf("exit=%d, want 0 after multi-step cancel + recovery\noutput:\n%s", code, outBuf.String())
+	}
+
+	// Turn 2's request (call #3) must start with a single clean RoleUser message (no dangling RoleUser from turn 1).
+	tr.mu.Lock()
+	seen := append([]model.Request(nil), tr.seen...)
+	tr.mu.Unlock()
+	if len(seen) != 3 {
+		t.Fatalf("expected 3 model calls, got %d", len(seen))
+	}
+	if len(seen[2].Contents) != 1 || seen[2].Contents[0].Role != model.RoleUser {
+		t.Errorf("turn 2 saw broken history after multi-step cancel: %+v", seen[2].Contents)
+	}
+	if len(l.History) != 2 || l.History[0].Role != model.RoleUser || l.History[1].Role != model.RoleModel {
+		t.Errorf("post-recovery History must be alternating [user, model], got len=%d: %+v", len(l.History), l.History)
 	}
 }
 

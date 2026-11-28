@@ -362,7 +362,7 @@ func validateUpdateURL(raw string, allowInsecureLoopback bool) error {
 }
 
 func isLoopbackHost(host string) bool {
-	if host == "localhost" {
+	if strings.EqualFold(host, "localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)
@@ -454,19 +454,49 @@ func selectReleaseAsset(assets []githubAsset, tag, goos, goarch string) (githubA
 			}
 		}
 	}
-	// Fallback match on goos+goarch substring (skipping checksums/signature files).
+	// Fallback match on goos+goarch substring, strictly restricted to tarballs
+	// (preferred) or bare executables so installers/signatures (.dmg, .pkg, .deb,
+	// .rpm, .zip, .asc, .sbom, etc.) can never be installed raw over the binary.
 	needle1 := strings.ToLower(goos + "_" + goarch)
 	needle2 := strings.ToLower(goos + "-" + goarch)
-	for _, a := range assets {
-		low := strings.ToLower(a.Name)
-		if strings.HasSuffix(low, ".sha256") || strings.HasSuffix(low, ".sig") || strings.Contains(low, "checksum") {
-			continue
+	matchesArch := func(name string) bool {
+		low := strings.ToLower(name)
+		if strings.Contains(low, "checksum") {
+			return false
 		}
-		if strings.Contains(low, needle1) || strings.Contains(low, needle2) {
+		return strings.Contains(low, needle1) || strings.Contains(low, needle2)
+	}
+	for _, a := range assets {
+		if matchesArch(a.Name) && isTarGzAsset(a.Name) {
+			return a, true
+		}
+	}
+	for _, a := range assets {
+		if matchesArch(a.Name) && isBareExecutableAsset(a.Name, goos) {
 			return a, true
 		}
 	}
 	return githubAsset{}, false
+}
+
+func isTarGzAsset(name string) bool {
+	low := strings.ToLower(name)
+	return strings.HasSuffix(low, ".tar.gz") || strings.HasSuffix(low, ".tgz")
+}
+
+func isBareExecutableAsset(name, goos string) bool {
+	low := strings.ToLower(name)
+	if goos == "windows" {
+		return strings.HasSuffix(low, ".exe")
+	}
+	// Reject any asset whose final path/token segment carries a file extension
+	// (e.g. .dmg, .pkg, .deb, .rpm, .zip, .tar.xz, .asc, .sig, .sha256, .json),
+	// while permitting semver dots inside earlier segments like gty_0.2.0_darwin_arm64.
+	ext := filepath.Ext(low)
+	if ext == "" {
+		return true
+	}
+	return strings.ContainsAny(ext, "_-")
 }
 
 func findChecksumsAsset(assets []githubAsset, assetName string) (githubAsset, bool) {
@@ -568,8 +598,9 @@ func downloadAndHashFile(ctx context.Context, client *http.Client, rawURL, dstPa
 }
 
 // extractBinaryFromTarGz extracts the regular `gty` binary file from a tar.gz
-// archive with strict zip-slip/symlink/size guards.
-func extractBinaryFromTarGz(archivePath, dstPath string) error {
+// archive with strict zip-slip/symlink/size guards, scanning the entire archive
+// before succeeding so malicious entries after `gty` can never slip past.
+func extractBinaryFromTarGz(archivePath, dstPath string) (retErr error) {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return err
@@ -580,7 +611,15 @@ func extractBinaryFromTarGz(archivePath, dstPath string) error {
 		return err
 	}
 	defer gz.Close()
+
+	defer func() {
+		if retErr != nil {
+			_ = os.Remove(dstPath)
+		}
+	}()
+
 	tr := tar.NewReader(gz)
+	found := false
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -597,6 +636,9 @@ func extractBinaryFromTarGz(archivePath, dstPath string) error {
 			return fmt.Errorf("unsafe archive entry path %q", hdr.Name)
 		}
 		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
+			if strings.Contains(hdr.Linkname, "\\") {
+				return fmt.Errorf("unsafe archive link %q -> %q", hdr.Name, hdr.Linkname)
+			}
 			linkClean := filepath.Clean(hdr.Linkname)
 			if filepath.IsAbs(linkClean) || linkClean == ".." || strings.HasPrefix(linkClean, ".."+string(filepath.Separator)) {
 				return fmt.Errorf("unsafe archive link %q -> %q", hdr.Name, hdr.Linkname)
@@ -610,6 +652,9 @@ func extractBinaryFromTarGz(archivePath, dstPath string) error {
 		if base != "gty" && base != "gty.exe" {
 			continue
 		}
+		if found {
+			return fmt.Errorf("archive contains duplicate gty binary entry %q", hdr.Name)
+		}
 		out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
 		if err != nil {
 			return err
@@ -617,20 +662,20 @@ func extractBinaryFromTarGz(archivePath, dstPath string) error {
 		n, copyErr := io.Copy(out, io.LimitReader(tr, maxExtractedBinBytes+1))
 		closeErr := out.Close()
 		if copyErr != nil {
-			_ = os.Remove(dstPath)
 			return copyErr
 		}
 		if closeErr != nil {
-			_ = os.Remove(dstPath)
 			return closeErr
 		}
 		if n > maxExtractedBinBytes {
-			_ = os.Remove(dstPath)
 			return fmt.Errorf("extracted binary exceeds %d bytes", maxExtractedBinBytes)
 		}
-		return nil
+		found = true
 	}
-	return errors.New("archive did not contain a gty binary")
+	if !found {
+		return errors.New("archive did not contain a gty binary")
+	}
+	return nil
 }
 
 // atomicReplaceExecutable replaces targetPath (after resolving symlinks) using

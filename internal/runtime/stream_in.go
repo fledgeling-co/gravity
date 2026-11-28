@@ -184,9 +184,14 @@ func RunStreamJSONInput(ctx context.Context, l *Loop, r io.Reader, w io.Writer, 
 				setActiveCancel(nil)
 				turnCancel()
 
-				// Roll back an unanswered user turn if cancelled mid-flight so the next
-				// user frame preserves valid alternating user/model history.
-				if canceledByFrame && len(l.History) == prevHistLen+1 && l.History[prevHistLen].Role == model.RoleUser {
+				// Roll back interrupted or failed turns that would leave History ending on a
+				// RoleUser turn or unanswered FunctionCall so subsequent user frames preserve
+				// valid alternating user/model turns.
+				if canceledByFrame {
+					if len(l.History) > prevHistLen {
+						l.History = l.History[:prevHistLen]
+					}
+				} else if (runErr != nil || res.Outcome == outcome.Error) && len(l.History) > prevHistLen && !historyEndsCleanly(l.History) {
 					l.History = l.History[:prevHistLen]
 				}
 
@@ -216,6 +221,22 @@ func RunStreamJSONInput(ctx context.Context, l *Loop, r io.Reader, w io.Writer, 
 			}
 		}
 	}
+}
+
+func historyEndsCleanly(h []model.Content) bool {
+	if len(h) == 0 {
+		return true
+	}
+	last := h[len(h)-1]
+	if last.Role != model.RoleModel {
+		return false
+	}
+	for _, p := range last.Parts {
+		if p.FunctionCall != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func dispatchReadLine(ctx context.Context, line string, out chan<- parsedStreamMsg, cancelActive func()) bool {

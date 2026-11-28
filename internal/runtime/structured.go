@@ -665,11 +665,32 @@ func isJSONInteger(val any) bool {
 }
 
 func jsonNonNegInt(val any) (int, bool) {
+	switch v := val.(type) {
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			if n < 0 || uint64(n) > uint64(math.MaxInt) {
+				return 0, false
+			}
+			return int(n), true
+		}
+	case int:
+		if v < 0 {
+			return 0, false
+		}
+		return v, true
+	case int64:
+		if v < 0 || uint64(v) > uint64(math.MaxInt) {
+			return 0, false
+		}
+		return int(v), true
+	}
 	if !isJSONInteger(val) {
 		return 0, false
 	}
 	f, ok := jsonFloat(val)
-	if !ok || f < 0 || f > float64(math.MaxInt) {
+	// Use strict `<` because float64(math.MaxInt) rounds up to 2^63 on 64-bit,
+	// where int(f) would overflow to math.MinInt.
+	if !ok || f < 0 || f >= float64(math.MaxInt) {
 		return 0, false
 	}
 	return int(f), true
