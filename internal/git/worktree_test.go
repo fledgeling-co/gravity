@@ -127,9 +127,11 @@ func TestSessionWorktreeLifecycleAndConflicts(t *testing.T) {
 	if err := os.RemoveAll(wtAuto.Path); err != nil {
 		t.Fatal(err)
 	}
-	// Also place an orphaned directory for this repo under baseDir.
+	// Also place an orphaned directory owned by this repo (`.git` pointing to
+	// this repo's `.git/worktrees/orphan`) under baseDir.
 	orphanDir := filepath.Join(baseDir, "sample-repo-orphan")
 	_ = os.MkdirAll(orphanDir, 0o700)
+	_ = os.WriteFile(filepath.Join(orphanDir, ".git"), []byte("gitdir: "+filepath.Join(repo, ".git", "worktrees", "orphan")+"\n"), 0o600)
 
 	pruned, err := PruneSessionWorktreesIn(ctx, repo, baseDir)
 	if err != nil {
@@ -140,6 +142,87 @@ func TestSessionWorktreeLifecycleAndConflicts(t *testing.T) {
 	}
 	if _, err := os.Stat(orphanDir); !os.IsNotExist(err) {
 		t.Fatal("orphan worktree dir was not pruned")
+	}
+}
+
+// Regression test: PruneSessionWorktreesIn must NEVER delete another repo's
+// active worktree when repo basenames share a prefix (`my` vs `my-app`) or are
+// identical (`/a/app` vs `/b/app`), nor delete unrelated dirs without a `.git`
+// file pointing inside this repo's `.git/worktrees/`.
+func TestPruneDoesNotDeleteOtherReposWorktrees(t *testing.T) {
+	ctx := context.Background()
+	initNamedRepo := func(parent, name string) string {
+		t.Helper()
+		dir := filepath.Join(parent, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		run := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=Test",
+				"GIT_AUTHOR_EMAIL=test@example.com",
+				"GIT_COMMITTER_NAME=Test",
+				"GIT_COMMITTER_EMAIL=test@example.com",
+				"GIT_TERMINAL_PROMPT=0",
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		run("init", "-b", "main")
+		_ = os.WriteFile(filepath.Join(dir, "README.md"), []byte(name+"\n"), 0o644)
+		run("add", "README.md")
+		run("commit", "-m", "init")
+		return dir
+	}
+
+	tmp := t.TempDir()
+	baseDir := filepath.Join(tmp, "worktrees")
+
+	// Case 1: prefix-colliding repo names (`my` vs `my-app`).
+	repoMy := initNamedRepo(tmp, "my")
+	repoMyApp := initNamedRepo(tmp, "my-app")
+	wtMyApp, err := CreateSessionWorktreeIn(ctx, repoMyApp, baseDir, "feat", "")
+	if err != nil {
+		t.Fatalf("CreateSessionWorktreeIn(my-app): %v", err)
+	}
+	uncommittedB := filepath.Join(wtMyApp.Path, "uncommitted.txt")
+	_ = os.WriteFile(uncommittedB, []byte("precious work\n"), 0o644)
+
+	// Unrelated non-worktree directory matching `my-*`.
+	unrelated := filepath.Join(baseDir, "my-notes")
+	_ = os.MkdirAll(unrelated, 0o700)
+	_ = os.WriteFile(filepath.Join(unrelated, "keep.txt"), []byte("keep\n"), 0o600)
+
+	// Case 2: two distinct repos with identical basename `app`.
+	repoAppA := initNamedRepo(filepath.Join(tmp, "org-a"), "app")
+	repoAppB := initNamedRepo(filepath.Join(tmp, "org-b"), "app")
+	wtAppB, err := CreateSessionWorktreeIn(ctx, repoAppB, baseDir, "live", "")
+	if err != nil {
+		t.Fatalf("CreateSessionWorktreeIn(org-b/app): %v", err)
+	}
+	uncommittedAppB := filepath.Join(wtAppB.Path, "work.txt")
+	_ = os.WriteFile(uncommittedAppB, []byte("do not delete\n"), 0o644)
+
+	// Prune from `my` must leave `my-app-feat` and `my-notes` intact!
+	if _, err := PruneSessionWorktreesIn(ctx, repoMy, baseDir); err != nil {
+		t.Fatalf("PruneSessionWorktreesIn(my): %v", err)
+	}
+	if _, err := os.Stat(uncommittedB); err != nil {
+		t.Fatalf("DATA LOSS: pruning repo `my` deleted `my-app` active worktree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(unrelated, "keep.txt")); err != nil {
+		t.Fatalf("DATA LOSS: pruning repo `my` deleted unrelated directory: %v", err)
+	}
+
+	// Prune from `org-a/app` must leave `org-b/app`'s active worktree intact!
+	if _, err := PruneSessionWorktreesIn(ctx, repoAppA, baseDir); err != nil {
+		t.Fatalf("PruneSessionWorktreesIn(org-a/app): %v", err)
+	}
+	if _, err := os.Stat(uncommittedAppB); err != nil {
+		t.Fatalf("DATA LOSS: pruning `org-a/app` deleted `org-b/app` active worktree: %v", err)
 	}
 }
 

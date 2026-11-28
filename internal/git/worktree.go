@@ -385,20 +385,30 @@ func PruneSessionWorktreesIn(ctx context.Context, repoRoot, baseDir string) ([]s
 		return nil, fmt.Errorf("git worktree prune: %s: %w", strings.TrimSpace(out), err)
 	}
 
-	// Also clean any leftover orphaned directories for this repo under baseDir
-	// that are no longer registered in `git worktree list`.
-	if canonBase, berr := canonicalExistingDir(baseDir); berr == nil {
-		slugPrefix := sanitizeRepoSlug(filepath.Base(top)) + "-"
-		if ents, rerr := os.ReadDir(canonBase); rerr == nil {
-			for _, e := range ents {
-				if !e.IsDir() || !strings.HasPrefix(e.Name(), slugPrefix) {
-					continue
-				}
-				full := filepath.Join(canonBase, e.Name())
-				if fi, lerr := os.Lstat(full); lerr != nil || fi.Mode()&os.ModeSymlink != 0 {
-					continue
-				}
-				if !activePaths[full] && isStrictlyContained(canonBase, full) {
+	// Clean any leftover orphaned worktree directories under baseDir ONLY when
+	// their `.git` file proves they belonged to THIS repository's worktree
+	// admin dir (<git-common-dir>/worktrees/...). Never delete directories
+	// belonging to another repository (e.g. `my` vs `my-app`, or two repos both
+	// named `app`) or directories without a `.git` file pointing to this repo.
+	if commonGitDir, cerr := resolveRepoCommonGitDir(ctx, top); cerr == nil {
+		worktreesAdminDir := filepath.Join(commonGitDir, "worktrees")
+		if canonBase, berr := canonicalExistingDir(baseDir); berr == nil {
+			slugPrefix := sanitizeRepoSlug(filepath.Base(top)) + "-"
+			if ents, rerr := os.ReadDir(canonBase); rerr == nil {
+				for _, e := range ents {
+					if !e.IsDir() || !strings.HasPrefix(e.Name(), slugPrefix) {
+						continue
+					}
+					full := filepath.Join(canonBase, e.Name())
+					if fi, lerr := os.Lstat(full); lerr != nil || fi.Mode()&os.ModeSymlink != 0 {
+						continue
+					}
+					if activePaths[full] || !isStrictlyContained(canonBase, full) {
+						continue
+					}
+					if !dirOwnedByRepoWorktrees(full, worktreesAdminDir) {
+						continue
+					}
 					if rerr := os.RemoveAll(full); rerr == nil {
 						pruned = append(pruned, strings.TrimPrefix(e.Name(), slugPrefix))
 					}
@@ -408,6 +418,53 @@ func PruneSessionWorktreesIn(ctx context.Context, repoRoot, baseDir string) ([]s
 	}
 	sort.Strings(pruned)
 	return pruned, nil
+}
+
+func resolveRepoCommonGitDir(ctx context.Context, top string) (string, error) {
+	out, err := runGit(ctx, top, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	p := strings.TrimSpace(out)
+	if p == "" {
+		return "", errors.New("empty git-common-dir")
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(top, p)
+	}
+	return canonicalExistingDir(p)
+}
+
+// dirOwnedByRepoWorktrees verifies that dir contains a regular `.git` file
+// whose `gitdir:` target resolves strictly inside worktreesAdminDir
+// (`<repo>/.git/worktrees/`).
+func dirOwnedByRepoWorktrees(dir, worktreesAdminDir string) bool {
+	dotGit := filepath.Join(dir, ".git")
+	fi, err := os.Lstat(dotGit)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	raw, err := os.ReadFile(dotGit)
+	if err != nil {
+		return false
+	}
+	line := strings.TrimSpace(string(raw))
+	gd, ok := strings.CutPrefix(line, "gitdir:")
+	if !ok {
+		return false
+	}
+	gd = strings.TrimSpace(gd)
+	if gd == "" {
+		return false
+	}
+	if !filepath.IsAbs(gd) {
+		gd = filepath.Join(dir, gd)
+	}
+	canonGD, err := canonicalMaybeMissing(gd)
+	if err != nil {
+		return false
+	}
+	return isStrictlyContained(worktreesAdminDir, canonGD)
 }
 
 // WorktreeStatus inspects wtPath using read-only `git status --porcelain=v1 -z`

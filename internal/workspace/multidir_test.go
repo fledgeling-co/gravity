@@ -115,3 +115,49 @@ func TestMultiWorkspaceResolveAndEscapes(t *testing.T) {
 		t.Fatalf("ResolveMulti = (%q, %v)", got, err)
 	}
 }
+
+// Security regression test: broken/dangling symlinks pointing into ~/.ssh or
+// outside authorized roots must fail closed with PATH_OUTSIDE_WORKSPACE so a
+// write can never create a file outside the workspace or inside ~/.ssh.
+func TestMultiWorkspaceRejectsBrokenSymlinkEscapes(t *testing.T) {
+	base := t.TempDir()
+	primary := filepath.Join(base, "repo")
+	outside := filepath.Join(base, "outside")
+	fakeHome := filepath.Join(base, "home")
+	for _, d := range []string{primary, outside, filepath.Join(fakeHome, ".ssh")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Broken file symlink -> ~/.ssh/newkey (target does NOT exist yet).
+	if err := os.Symlink(filepath.Join(fakeHome, ".ssh", "newkey"), filepath.Join(primary, "badssh")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	// 2. Broken relative symlink -> ../outside/nonexistent/newfile.
+	_ = os.Symlink(filepath.Join("..", "outside", "nonexistent", "newfile"), filepath.Join(primary, "escape"))
+	// 3. Broken directory symlink -> ../outside/missingdir, traversed via sub/file.
+	_ = os.Symlink(filepath.Join(outside, "missingdir"), filepath.Join(primary, "escapedir"))
+	// 4. Symlink loop: loopA -> loopB -> loopA.
+	_ = os.Symlink("loopB", filepath.Join(primary, "loopA"))
+	_ = os.Symlink("loopA", filepath.Join(primary, "loopB"))
+	// 5. Contained broken symlink pointing inside primary -> allowed.
+	_ = os.Symlink(filepath.Join("subdir", "future.txt"), filepath.Join(primary, "goodlink"))
+
+	mw, err := NewMultiWithHome(primary, fakeHome, fakeHome) // even with fakeHome added!
+	if err != nil {
+		t.Fatalf("NewMultiWithHome: %v", err)
+	}
+
+	for _, bad := range []string{"badssh", "escape", "escapedir/newfile.txt", "loopA"} {
+		if got, err := mw.Resolve(bad); err == nil {
+			t.Fatalf("SECURITY ESCAPE: broken symlink %q resolved to %q, want PATH_OUTSIDE_WORKSPACE", bad, got)
+		} else {
+			assertReason(t, err, errs.ReasonPathOutsideWorkspace)
+		}
+	}
+
+	if got, err := mw.Resolve("goodlink"); err != nil || filepath.Base(got) != "future.txt" {
+		t.Fatalf("contained broken symlink should resolve inside primary, got (%q, %v)", got, err)
+	}
+}

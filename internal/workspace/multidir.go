@@ -155,7 +155,12 @@ func (m *MultiWorkspace) ResolveWithRoot(path string) (resolved string, matchedR
 	if !filepath.IsAbs(abs) {
 		abs = filepath.Join(m.Primary.Root, abs)
 	}
-	real := resolveExisting(abs)
+	real, rerr := resolveWithBrokenSymlinks(abs)
+	if rerr != nil {
+		return "", "", errs.New(errs.ReasonPathOutsideWorkspace,
+			"path could not be safely resolved: "+rerr.Error(),
+			map[string]string{"path": path})
+	}
 
 	// Unconditional SBX-3 credential read-deny guard: applies BEFORE any root
 	// allowlist check so even `--add-dir $HOME` or `--add-dir /` never grants
@@ -246,4 +251,64 @@ func ResolveMulti(primaryRoot string, extraDirs []string, path string) (string, 
 		return "", err
 	}
 	return mw.Resolve(path)
+}
+
+// resolveWithBrokenSymlinks resolves every symlink component in abs — including
+// broken/dangling symlinks whose final target does not exist yet — so writing
+// through `repo/badssh -> ~/.ssh/newkey` or `repo/escape -> /outside/newfile`
+// cannot slip past SBX-3 or workspace containment checks. Symlink cycles fail
+// closed after maxLinks hops.
+func resolveWithBrokenSymlinks(abs string) (string, error) {
+	const maxLinks = 40
+	cur := filepath.Clean(abs)
+	linksFollowed := 0
+
+	for {
+		vol := filepath.VolumeName(cur)
+		rest := cur[len(vol):]
+		isAbs := strings.HasPrefix(rest, string(filepath.Separator))
+		parts := strings.Split(strings.TrimPrefix(rest, string(filepath.Separator)), string(filepath.Separator))
+
+		built := vol
+		if isAbs {
+			built += string(filepath.Separator)
+		}
+		followed := false
+		for i, seg := range parts {
+			if seg == "" || seg == "." {
+				continue
+			}
+			next := filepath.Join(built, seg)
+			fi, err := os.Lstat(next)
+			if err != nil {
+				if os.IsNotExist(err) {
+					tail := append([]string{seg}, parts[i+1:]...)
+					built = filepath.Join(append([]string{built}, tail...)...)
+					break
+				}
+				return "", err
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				linksFollowed++
+				if linksFollowed > maxLinks {
+					return "", fmt.Errorf("too many symbolic links while resolving %q", abs)
+				}
+				target, rerr := os.Readlink(next)
+				if rerr != nil {
+					return "", rerr
+				}
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(built, target)
+				}
+				tail := parts[i+1:]
+				cur = filepath.Clean(filepath.Join(append([]string{target}, tail...)...))
+				followed = true
+				break
+			}
+			built = next
+		}
+		if !followed {
+			return filepath.Clean(built), nil
+		}
+	}
 }

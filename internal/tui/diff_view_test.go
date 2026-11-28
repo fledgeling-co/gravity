@@ -12,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/theme"
 )
 
@@ -257,5 +258,44 @@ func TestDiffViewSanitizesTerminalEscapesAndPreservesIndent(t *testing.T) {
 	}
 	if !strings.Contains(view, "badfile.go") || !strings.Contains(view, "+     fmt.Println(\"hi\")") {
 		t.Fatalf("indentation or printable diff line mangled:\n%s", view)
+	}
+}
+
+// SEC-2: LoadGitDiffWithRedactor and ParseUnifiedDiffWithRedactor scrub custom
+// literal workspace secrets (e.g. .env values) in addition to default patterns.
+func TestDiffViewCustomLiteralRedactor(t *testing.T) {
+	secret := "MY_WORKSPACE_CUSTOM_LITERAL_SECRET_778899"
+	red := redact.New()
+	red.AddLiteral(secret)
+
+	rawDiff := "diff --git a/cfg.go b/cfg.go\n--- a/cfg.go\n+++ b/cfg.go\n@@ -1,1 +1,2 @@ func init() // " + secret + "\n const a = 1\n+const tok = \"" + secret + "\"\n"
+	files := ParseUnifiedDiffWithRedactor(rawDiff, false, red)
+	if len(files) != 1 || len(files[0].Hunks) != 1 {
+		t.Fatalf("unexpected parsed diff: %+v", files)
+	}
+	if strings.Contains(files[0].Hunks[0].Header, secret) || !strings.Contains(files[0].Hunks[0].Header, "[redacted]") {
+		t.Fatalf("hunk header did not redact custom secret: %q", files[0].Hunks[0].Header)
+	}
+	if strings.Contains(files[0].Hunks[0].Lines[1].Text, secret) || !strings.Contains(files[0].Hunks[0].Lines[1].Text, "[redacted]") {
+		t.Fatalf("diff line did not redact custom secret: %q", files[0].Hunks[0].Lines[1].Text)
+	}
+
+	// End-to-end live repo LoadGitDiffWithRedactor check.
+	ctx := context.Background()
+	repo := initDiffTestRepo(t)
+	_ = os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\nconst secret = \""+secret+"\"\n"), 0o644)
+	dv, err := NewDiffViewFromRepoWithRedactor(ctx, repo, red,
+		WithDiffTheme(theme.Caps{NoColor: true}, theme.ModeDark),
+		WithDiffSize(100, 24),
+	)
+	if err != nil {
+		t.Fatalf("NewDiffViewFromRepoWithRedactor: %v", err)
+	}
+	view := dv.View()
+	if strings.Contains(view, secret) {
+		t.Fatalf("custom literal secret leaked into LoadGitDiffWithRedactor view:\n%s", view)
+	}
+	if !strings.Contains(view, "[redacted]") {
+		t.Fatalf("expected [redacted] in LoadGitDiffWithRedactor view:\n%s", view)
 	}
 }

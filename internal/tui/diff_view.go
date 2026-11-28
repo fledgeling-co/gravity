@@ -113,8 +113,15 @@ func WithDiffTitle(title string) DiffViewOption {
 
 // LoadGitDiff gathers uncommitted staged, unstaged, and untracked changes from
 // dir using strictly read-only git commands (GIT-2, GIT-6). Diff text is
-// scrubbed through internal/redact and sanitized against terminal escapes.
+// scrubbed through default secret patterns and sanitized against terminal escapes.
 func LoadGitDiff(ctx context.Context, dir string) (DiffSnapshot, error) {
+	return LoadGitDiffWithRedactor(ctx, dir, nil)
+}
+
+// LoadGitDiffWithRedactor is LoadGitDiff using an optional workspace redactor
+// (e.g. redactorFor(cwd)) layered on top of default secret patterns so `.env`
+// and named env-var literals are also scrubbed in `/diff` (SEC-2, WS-6).
+func LoadGitDiffWithRedactor(ctx context.Context, dir string, red *redact.Redactor) (DiffSnapshot, error) {
 	if strings.TrimSpace(dir) == "" {
 		var err error
 		dir, err = os.Getwd()
@@ -144,18 +151,30 @@ func LoadGitDiff(ctx context.Context, dir string) (DiffSnapshot, error) {
 		return DiffSnapshot{}, fmt.Errorf("git status: %w", err)
 	}
 
-	stagedFiles := ParseUnifiedDiff(stagedRaw, true)
-	unstagedFiles := ParseUnifiedDiff(unstagedRaw, false)
+	stagedFiles := ParseUnifiedDiffWithRedactor(stagedRaw, true, red)
+	unstagedFiles := ParseUnifiedDiffWithRedactor(unstagedRaw, false, red)
 	untrackedFiles := parseUntrackedStatus(top, statusRaw)
 
 	return MergeDiffFiles(stagedFiles, unstagedFiles, untrackedFiles), nil
 }
 
 // ParseUnifiedDiff parses standard `git diff --no-color` output into DiffFile
-// records, redacting secrets and preserving line numbers for every hunk.
+// records, redacting default secret patterns and preserving line numbers.
 func ParseUnifiedDiff(raw string, staged bool) []DiffFile {
+	return ParseUnifiedDiffWithRedactor(raw, staged, nil)
+}
+
+// ParseUnifiedDiffWithRedactor is ParseUnifiedDiff applying an optional custom
+// redactor layered with default secret patterns (SEC-2).
+func ParseUnifiedDiffWithRedactor(raw string, staged bool, red *redact.Redactor) []DiffFile {
 	if strings.TrimSpace(raw) == "" {
 		return nil
+	}
+	scrub := func(s string) string {
+		if red != nil {
+			s = red.Redact(s)
+		}
+		return redact.Redact(s)
 	}
 	var files []DiffFile
 	var cur *DiffFile
@@ -220,7 +239,7 @@ func ParseUnifiedDiff(raw string, staged bool) []DiffFile {
 			o, n := parseHunkStart(line)
 			oldLine, newLine = o, n
 			curHunk = &DiffHunk{
-				Header: sanitizeDiffCodeLine(redact.Redact(line)),
+				Header: sanitizeDiffCodeLine(scrub(line)),
 				Staged: staged,
 			}
 		case curHunk != nil:
@@ -228,7 +247,7 @@ func ParseUnifiedDiff(raw string, staged bool) []DiffFile {
 				curHunk.Lines = append(curHunk.Lines, DiffLine{
 					Kind: '+',
 					New:  newLine,
-					Text: redact.Redact(line[1:]),
+					Text: scrub(line[1:]),
 				})
 				newLine++
 				cur.Added++
@@ -236,7 +255,7 @@ func ParseUnifiedDiff(raw string, staged bool) []DiffFile {
 				curHunk.Lines = append(curHunk.Lines, DiffLine{
 					Kind: '-',
 					Old:  oldLine,
-					Text: redact.Redact(line[1:]),
+					Text: scrub(line[1:]),
 				})
 				oldLine++
 				cur.Removed++
@@ -245,7 +264,7 @@ func ParseUnifiedDiff(raw string, staged bool) []DiffFile {
 					Kind: ' ',
 					Old:  oldLine,
 					New:  newLine,
-					Text: redact.Redact(line[1:]),
+					Text: scrub(line[1:]),
 				})
 				oldLine++
 				newLine++
@@ -473,7 +492,13 @@ func NewDiffView(snap DiffSnapshot, opts ...DiffViewOption) DiffView {
 
 // NewDiffViewFromRepo loads uncommitted git changes from dir and opens a DiffView.
 func NewDiffViewFromRepo(ctx context.Context, dir string, opts ...DiffViewOption) (DiffView, error) {
-	snap, err := LoadGitDiff(ctx, dir)
+	return NewDiffViewFromRepoWithRedactor(ctx, dir, nil, opts...)
+}
+
+// NewDiffViewFromRepoWithRedactor loads uncommitted git changes scrubbed with
+// red (e.g. workspace .env literals) and opens a DiffView (SEC-2, GIT-6).
+func NewDiffViewFromRepoWithRedactor(ctx context.Context, dir string, red *redact.Redactor, opts ...DiffViewOption) (DiffView, error) {
+	snap, err := LoadGitDiffWithRedactor(ctx, dir, red)
 	if err != nil {
 		return DiffView{}, err
 	}
