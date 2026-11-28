@@ -29,8 +29,11 @@ func TestKnownCommand(t *testing.T) {
 	if !KnownCommand("sessions", "resume") {
 		t.Error("sessions resume should be known")
 	}
-	if KnownCommand("sessions", "delete") {
-		t.Error("sessions delete is not a command")
+	if !KnownCommand("sessions", "delete") {
+		t.Error("sessions delete should be known")
+	}
+	if KnownCommand("sessions", "nonexistent") {
+		t.Error("sessions nonexistent is not a command")
 	}
 	if !KnownCommand("usage", "") {
 		t.Error("usage is a leaf and takes no subcommand")

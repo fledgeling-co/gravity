@@ -592,6 +592,18 @@ func (p *ResumePicker) reload() {
 			return
 		}
 		raw = list
+		// Omit a freshly opened empty (0-turn) current session from the resume
+		// picker so the user's real previous session sits at row 0 ready to resume.
+		if curID := p.mgr.CurrentID(); curID != "" {
+			filtered := make([]SessionSummary, 0, len(raw))
+			for _, s := range raw {
+				if s.ID == curID && s.Turns == 0 {
+					continue
+				}
+				filtered = append(filtered, s)
+			}
+			raw = filtered
+		}
 	} else {
 		raw = p.filterLocal(p.allSessions)
 	}

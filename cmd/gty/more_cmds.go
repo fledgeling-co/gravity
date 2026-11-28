@@ -15,6 +15,7 @@ import (
 	"github.com/fledgeling-co/gravity/internal/agydrive"
 	"github.com/fledgeling-co/gravity/internal/cli"
 	"github.com/fledgeling-co/gravity/internal/config"
+	"github.com/fledgeling-co/gravity/internal/ext"
 	"github.com/fledgeling-co/gravity/internal/mcp"
 	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/outcome"
@@ -55,26 +56,39 @@ func joinLevels(levels []model.ThinkingLevel) string {
 	return strings.Join(parts, ",")
 }
 
-// cmdMigrate maps real ~/.gemini (agy) settings into Gravity's schema (CFG-6),
-// deduplicating MCP servers against Gravity's configured MCPs/router and
-// reporting every setting Gravity does not map rather than dropping it silently.
+// cmdMigrate plans or applies migrations from agy, claude, or codex into
+// Gravity (CFG-6, EXT-13): `gty migrate <agy|claude|codex> [--scope repo|user] [--apply]`.
+// Dry-run prints the exact migration plan without touching disk; `--apply`
+// writes instructions, skills, and deduplicated secret-free MCP entries with
+// timestamped `.bak` backups.
 func cmdMigrate(inv cli.Invocation, w io.Writer) int {
-	if inv.Command != "agy" {
-		fmt.Fprintln(os.Stderr, "gty migrate: only `gty migrate agy` is supported")
+	src := strings.ToLower(strings.TrimSpace(inv.Command))
+	if src != "agy" && src != "claude" && src != "codex" {
+		fmt.Fprintln(os.Stderr, "gty migrate: needs a source: agy, claude, or codex (usage: gty migrate <agy|claude|codex> [--scope=user|repo] [--apply])")
 		return outcome.ExitUsage
 	}
+	scope := strings.TrimSpace(inv.Flags["scope"])
+	if scope == "" {
+		scope = "user"
+	}
+	apply := inv.Bools["apply"]
+	cwd, _ := os.Getwd()
 	home, _ := os.UserHomeDir()
-	rep := evalMigrateFrom(home)
-	fmt.Fprintf(w, "instruction files: %d · skills: %d · rules: %d · MCP added: %d · deduped: %d · unmapped: %d\n",
-		len(rep.InstructionFiles), len(rep.Skills), len(rep.Rules), len(rep.MCPAdded), len(rep.MCPDeduped), len(rep.Unmapped))
-	if rep.Mode != "" {
-		fmt.Fprintf(w, "permission.mode: %s\n", rep.Mode)
+
+	plan, err := ext.MigrateApply(src, scope, cwd, home, apply)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gty migrate:", err)
+		return outcome.ExitError
 	}
-	if len(rep.Unmapped) > 0 {
-		fmt.Fprintf(w, "unmapped settings: %s\n", strings.Join(rep.Unmapped, ", "))
-	}
-	if len(rep.InstructionFiles)+len(rep.Skills)+len(rep.MCPAdded)+len(rep.MCPDeduped)+len(rep.Rules) == 0 && rep.Mode == "" {
-		fmt.Fprintln(w, "nothing found to migrate (agy does not appear to be set up)")
+	fmt.Fprint(w, plan.Format())
+	if src == "agy" && scope == "user" {
+		rep := evalMigrateFrom(home)
+		if rep.Mode != "" {
+			fmt.Fprintf(w, "permission.mode: %s\n", rep.Mode)
+		}
+		if len(rep.Unmapped) > 0 {
+			fmt.Fprintf(w, "unmapped settings: %s\n", strings.Join(rep.Unmapped, ", "))
+		}
 	}
 	return outcome.ExitDone
 }

@@ -17,10 +17,12 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	xterm "github.com/charmbracelet/x/term"
 
 	"github.com/fledgeling-co/gravity/internal/account"
 	"github.com/fledgeling-co/gravity/internal/agents"
 	"github.com/fledgeling-co/gravity/internal/cli"
+	"github.com/fledgeling-co/gravity/internal/config"
 	"github.com/fledgeling-co/gravity/internal/edit"
 	"github.com/fledgeling-co/gravity/internal/keyring"
 	"github.com/fledgeling-co/gravity/internal/mcp"
@@ -30,6 +32,7 @@ import (
 	"github.com/fledgeling-co/gravity/internal/plan"
 	"github.com/fledgeling-co/gravity/internal/policy"
 	"github.com/fledgeling-co/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
 	"github.com/fledgeling-co/gravity/internal/session"
 	"github.com/fledgeling-co/gravity/internal/shell"
 	"github.com/fledgeling-co/gravity/internal/theme"
@@ -66,6 +69,9 @@ func run(args []string) int {
 	verbosity := "info" // --verbosity: diagnostic log level (CLI-2, LOG-1)
 	logFile := ""       // --log-file: diagnostic log destination (LOG-1)
 	noSplash := false   // --no-splash: skip the launch animation (TUI-19)
+	continueLast := false
+	resumeFlag := false
+	resumeTarget := ""
 	helpWanted := false
 	var rest []string
 
@@ -87,6 +93,22 @@ func run(args []string) int {
 		switch {
 		case a == "--no-splash":
 			noSplash = true
+		case a == "-c" || a == "--continue":
+			continueLast = true
+		case a == "-r" || a == "--resume":
+			resumeFlag = true
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				if _, isGroup := cli.LookupCommand(args[i+1]); !isGroup {
+					i++
+					resumeTarget = args[i]
+				}
+			}
+		case strings.HasPrefix(a, "-r="):
+			resumeFlag = true
+			resumeTarget = a[len("-r="):]
+		case strings.HasPrefix(a, "--resume="):
+			resumeFlag = true
+			resumeTarget = a[len("--resume="):]
 		case a == "--version" || (a == "version" && len(rest) == 0):
 			fmt.Println("gty", version)
 			return 0
@@ -297,12 +319,25 @@ func run(args []string) int {
 		return code
 	}
 
+	if continueLast && resumeFlag {
+		fmt.Fprintln(os.Stderr, "gty: cannot combine --continue (-c) with --resume (-r)")
+		return outcome.ExitUsage
+	}
+	if continueLast || resumeFlag {
+		cwd, err := os.Getwd()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gty:", err)
+			return outcome.ExitError
+		}
+		return runResumeCLI(session.DefaultRoot(), cwd, continueLast, resumeTarget, noSplash, os.Stderr, launchResumedSessionTUIWithSplash)
+	}
+
 	// Inline renderer (no alt-screen) so the conversation stays in the normal
 	// terminal buffer and can be selected and copied natively. The animated splash
 	// is alt-screen-only, so the inline TUI starts on the first-run screen.
 	opts, cleanupTUI := tuiOptions()
 	defer cleanupTUI()
-	p := tea.NewProgram(tui.New(noSplash, opts...))
+	p := tea.NewProgram(tui.New(noSplash, opts...), tea.WithReportFocus())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return 1
@@ -310,43 +345,161 @@ func run(args []string) int {
 	return 0
 }
 
-// tuiOptions wires the interactive TUI to a live loop. With a credential it wires
-// the runner directly; with none it wires first-run api-key capture, so the first
-// prompt on the first-run screen stores a key and brings the runner to life
-// without leaving the TUI. The /plugins panel works regardless.
+// runResumeCLI resolves `-c`/`--continue` or `-r`/`--resume [id-or-title]` and
+// launches the resumed TUI (or opens the interactive ResumePicker in a TTY when
+// `-r` is passed with no target, SESS-9).
+func runResumeCLI(
+	root, cwd string,
+	continueLast bool,
+	targetArg string,
+	noSplash bool,
+	errW *os.File,
+	launcher func(root, cwd string, target session.Summary, noSplash bool) int,
+) int {
+	var target session.Summary
+	switch {
+	case continueLast:
+		cand, ok := session.FindResumeCandidateWithHistory(root, cwd)
+		if !ok {
+			cand, ok = session.FindResumeCandidate(root, cwd)
+		}
+		if !ok {
+			fmt.Fprintln(errW, "gty --continue: no previous session found in this directory")
+			return outcome.ExitError
+		}
+		sum, err := session.Inspect(root, cand.ID)
+		if err != nil {
+			fmt.Fprintln(errW, "gty:", err)
+			return outcome.ExitError
+		}
+		target = sum
+	case strings.TrimSpace(targetArg) != "":
+		sum, err := session.ResolveSession(root, cwd, targetArg)
+		if err != nil {
+			fmt.Fprintln(errW, "gty:", err)
+			return outcome.ExitError
+		}
+		target = sum
+	default:
+		if !xterm.IsTerminal(os.Stdin.Fd()) || !xterm.IsTerminal(os.Stdout.Fd()) {
+			fmt.Fprintln(errW, "gty --resume: interactive picker requires a TTY; pass --resume=<id-or-title> or run `gty sessions list`")
+			return outcome.ExitUsage
+		}
+		mgr := newSessionManagerAdapter(root, cwd, nil)
+		picker := tui.NewResumePicker(
+			mgr,
+			tui.WithPickerWorkspace(cwd),
+			tui.WithPickerTheme(theme.Detect(), theme.Mode(setting("theme"))),
+		)
+		resModel, err := tea.NewProgram(picker).Run()
+		if err != nil {
+			fmt.Fprintln(errW, "gty:", err)
+			return outcome.ExitError
+		}
+		rp, ok := resModel.(tui.ResumePicker)
+		if !ok || rp.Cancelled() {
+			return outcome.ExitDone
+		}
+		sel, picked := rp.Selected()
+		if !picked {
+			return outcome.ExitDone
+		}
+		sum, err := session.Inspect(root, sel.ID)
+		if err != nil {
+			fmt.Fprintln(errW, "gty:", err)
+			return outcome.ExitError
+		}
+		target = sum
+	}
+	if launcher == nil {
+		launcher = launchResumedSessionTUIWithSplash
+	}
+	return launcher(root, cwd, target, noSplash)
+}
+
+// tuiOptions wires the interactive TUI to a live loop in the current working
+// directory. It delegates to buildTUIOptions so both fresh and resumed sessions
+// receive the complete Wave 1 surface.
 func tuiOptions() ([]tui.Option, func()) {
 	cwd, _ := os.Getwd()
-	modelID := defaultModelID() // model.default (MODEL-11)
-	mcpEnv := buildEnvironment(cwd)
+	return buildTUIOptions(cwd, nil, nil)
+}
+
+// buildTUIOptions wires every Wave 1 hub capability (Sessions, Composer v2,
+// TurnController steering/queue/`/btw`, AlertNotifier, persistent statusline,
+// interactive `/mcp` modal, 4-tab `/plugins` modal) for fresh or resumed TUI
+// sessions while keeping startup lazy (PERF-2/PERF-3).
+func buildTUIOptions(workDir string, resumed *session.Session, restored []model.Content) ([]tui.Option, func()) {
+	cfgRes := configResolver()
+	getSetting := func(key string) string {
+		if cfgRes == nil {
+			return ""
+		}
+		v, err := cfgRes.Get(key)
+		if err != nil {
+			return ""
+		}
+		return v
+	}
+
+	modelID := getSetting("model.default")
+	if modelID == "" {
+		modelID = defaultModel
+	}
+	initMode := getSetting("permission.mode")
+	if initMode == "" {
+		initMode = string(runtime.ModeAsk)
+	}
+	initThink := getSetting("thinking.level")
+
+	pluginStore, _ := openPluginStore()
+	mcpEnv := buildEnvironment(workDir)
+	home, _ := os.UserHomeDir()
+	red := redactorFor(workDir)
+	pol := loadPolicy(workDir)
+	sbxState, sbxRefusal := runtime.DecideSandbox(getSetting("sandbox.mode"))
+
 	// Session settings the user changes from the TUI; the runner reads each at the
 	// start of a turn, so a change applies to the next prompt.
 	var curMode, curModel, curThink atomic.Value
-	curMode.Store(defaultPermission())        // permission.mode, then /mode and shift+tab (TUI-11)
-	curModel.Store(modelID)                   // /model
-	curThink.Store(string(sessionThinking())) // thinking.level, then /think; "" = the model's default (MODEL-5)
+	curMode.Store(initMode)
+	curModel.Store(modelID)
+	curThink.Store(initThink)
 	modeOf := func() string { return curMode.Load().(string) }
 	modelOf := func() string { return curModel.Load().(string) }
 	thinkOf := func() string { return curThink.Load().(string) }
 	settings := tuiSettings{mode: modeOf, model: modelOf, think: thinkOf}
+
 	// The conversation and edit history threaded across prompts (memory + /rewind).
-	convo := newTuiConvo(cwd)
+	convo := newTuiConvo(workDir)
+	if resumed != nil {
+		convo.setSession(resumed)
+		applyRestoredHistory(convo, restored)
+	}
+
+	compCtx, cancelComp := context.WithCancel(context.Background())
 	baseCleanup := func() {
+		cancelComp()
 		convo.closeSession()
 		mcpEnv.Close()
 	}
+
 	// A resumable session with saved conversation history for this directory (TUI-15).
 	var resumeNote string
-	if cand, ok := session.FindResumeCandidateWithHistory(session.DefaultRoot(), cwd); ok {
-		if data, has := session.HistoryBytes(session.DefaultRoot(), cand.ID); has {
-			var hist []model.Content
-			if json.Unmarshal(data, &hist) == nil && len(hist) > 0 {
-				convo.resumeRoot = session.DefaultRoot()
-				convo.resumeID = cand.ID
-				convo.resumeTurns = len(hist)
-				resumeNote = fmt.Sprintf("Found a previous session here (%d turns). Type /resume to continue it, or just start a new one.", len(hist))
+	if resumed == nil {
+		if cand, ok := session.FindResumeCandidateWithHistory(session.DefaultRoot(), workDir); ok {
+			if data, has := session.HistoryBytes(session.DefaultRoot(), cand.ID); has {
+				var hist []model.Content
+				if json.Unmarshal(data, &hist) == nil && len(hist) > 0 {
+					convo.resumeRoot = session.DefaultRoot()
+					convo.resumeID = cand.ID
+					convo.resumeTurns = len(hist)
+					resumeNote = fmt.Sprintf("Found a previous session here (%d turns). Type /resume to continue it, or just start a new one.", len(hist))
+				}
 			}
 		}
 	}
+
 	// The key sink stores a Gemini key in the keychain and returns a wired runner;
 	// it backs both first-run capture and the /login command, so it is always wired.
 	keySink := func(key string) (tui.Runner, error) {
@@ -359,8 +512,10 @@ func tuiOptions() ([]tui.Option, func()) {
 		if _, err := factory(modelOf(), true); err != nil {
 			return nil, err
 		}
-		return tuiRunner(cwd, factory, mcpEnv, nil, settings, convo), nil
+		tc := newTUITurnController(workDir, factory, mcpEnv, nil, settings, convo)
+		return tc.Start, nil
 	}
+
 	reg := model.NewRegistry()
 	var choices []tui.ModelChoice
 	for _, md := range reg.List() {
@@ -376,19 +531,67 @@ func tuiOptions() ([]tui.Option, func()) {
 		}
 		return []string{"low", "medium", "high"} // the levels every current Gemini model accepts
 	}
+
+	// Wave 1C AlertNotifier (TUI-27): starts focused=true in an interactive
+	// terminal so desktop popups only fire after DECSET 1004 BlurMsg.
+	minSec := tui.DefaultNotifyMinSeconds
+	if raw := strings.TrimSpace(getSetting("notifications.min_seconds")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			minSec = n
+		}
+	}
+	notifier := tui.NewAlertNotifier(tui.NotifyConfig{
+		Mode:       tui.ParseNotifyMode(getSetting("notifications.mode")),
+		Sound:      getSetting("notifications.sound") == "true",
+		MinSeconds: minSec,
+		Writer:     os.Stderr,
+		Term:       os.Getenv("TERM"),
+		TermProg:   os.Getenv("TERM_PROGRAM"),
+	})
+	notifier.SetFocused(true)
+
+	sessMgr := newSessionManagerAdapter(session.DefaultRoot(), workDir, convo)
+	compProvider := newCompletionProvider(compCtx, workDir, mcpEnv, pluginStore)
+	gitBranch := readGitBranch(workDir)
+
 	opts := []tui.Option{
-		tui.WithThemeMode(theme.Mode(setting("theme"))), // TUI-3: auto|light|dark
-		tui.WithContext(modelID, modeOf(), cwd),
-		tui.WithExtensions(newExtManager(cwd)),                                  // /plugins panel
-		tui.WithKeyEntry(keySink),                                               // /login and first-run key capture
-		tui.WithCommandInfo(commandInfo(cwd, modelOf, convo)),                   // /usage, /account, /mcp, /policy, /jobs, /plan, /fork, /agents, Gemini API cmds
-		tui.WithModeControl(modeOf(), func(s string) { curMode.Store(s) }),      // /mode and shift+tab (TUI-11)
-		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),     // /model picker
-		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }), // /think picker (MODEL-5)
-		tui.WithRewind(convo.rewind),                                            // /rewind (EDIT-10, SESS-3)
-		tui.WithClear(convo.clear),                                              // /clear (SESS-7)
-		tui.WithCommands(markdownCommands(mcpEnv)),                              // EXT-8: Markdown slash commands
-		tui.WithResume(resumeNote),                                              // TUI-15: resume the previous session
+		tui.WithThemeMode(theme.Mode(getSetting("theme"))), // TUI-3: auto|light|dark
+		tui.WithThemePersist(func(mode string) error {
+			return config.WriteUser(selectedConfig, "theme", mode)
+		}),
+		tui.WithContext(modelID, modeOf(), workDir),
+		tui.WithGitBranch(gitBranch),
+		tui.WithWindowTitle(getSetting("ui.set_window_title") != "false", filepath.Base(workDir)),
+		tui.WithSessionManager(sessMgr),
+		tui.WithCompletionProvider(compProvider),
+		tui.WithPromptHistory(tui.DefaultHistoryPath(), red),
+		tui.WithShellEscape(tui.ShellEscapeConfig{
+			WorkspaceRoot:  workDir,
+			Home:           home,
+			Sandbox:        sandbox.Outcome{State: sbxState, CommandsAllowed: sbxRefusal == nil},
+			SandboxRefusal: sbxRefusal,
+			Network:        networkFor(pol),
+			Redactor:       red,
+		}),
+		tui.WithNotifier(notifier),
+		tui.WithStatusline(tui.StatuslineExecConfig{
+			Command:      getSetting("ui.statusline_command"),
+			WorkDir:      workDir,
+			Home:         home,
+			SandboxState: sbxState,
+			Redactor:     red,
+		}),
+		tui.WithMCPManager(newMCPManager(workDir)),
+		tui.WithExtensionsV2(newExtManager(workDir).V2()), // 4-tab /plugins modal (EXT-10)
+		tui.WithKeyEntry(keySink),                         // /login and first-run key capture
+		tui.WithCommandInfo(commandInfoWithContext(workDir, modelOf, modeOf, gitBranch, sbxState, mcpEnv, convo)), // read-only slash commands
+		tui.WithModeControl(modeOf(), func(s string) { curMode.Store(s) }),                                        // /mode and shift+tab (TUI-11)
+		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),                                       // /model picker
+		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }),                                   // /think picker (MODEL-5)
+		tui.WithRewind(convo.rewind),               // /rewind (EDIT-10, SESS-3)
+		tui.WithClear(convo.clear),                 // /clear (SESS-7)
+		tui.WithCommands(markdownCommands(mcpEnv)), // EXT-8: Markdown slash commands
+		tui.WithResume(resumeNote),                 // TUI-15: resume offer
 	}
 
 	// Select the backend by the active account's mode (decision 2026-11-24). A
@@ -408,8 +611,15 @@ func tuiOptions() ([]tui.Option, func()) {
 	var failover func(error) (model.Transport, string)
 	if choice.Mode == account.Subscription {
 		if driveAgyEnabled() {
-			r, driveCleanup := tuiDriveRunner(cwd, settings, convo)
-			return append(opts, tui.WithRunner(r)), func() {
+			r, driveCleanup := tuiDriveRunner(workDir, settings, convo)
+			if resumed != nil {
+				_, tempID := convo.activeSession()
+				convo.setSession(resumed)
+				if tempID != "" && tempID != resumed.ID {
+					_ = session.Delete(session.DefaultRoot(), tempID)
+				}
+			}
+			return append(opts, tui.WithRunner(r), tui.WithPromptQueue(runtime.NewPromptQueue())), func() {
 				driveCleanup()
 				baseCleanup()
 			}
@@ -455,7 +665,58 @@ func tuiOptions() ([]tui.Option, func()) {
 			return apiKeyTransport(mcpEnv, id, apiKey, allowExternal && webSearchEnabled())
 		}
 	}
-	return append(opts, tui.WithRunner(tuiRunner(cwd, newTransport, mcpEnv, failover, settings, convo))), baseCleanup
+	tc := newTUITurnController(workDir, newTransport, mcpEnv, failover, settings, convo)
+	return append(opts, tui.WithTurnController(tc), tui.WithPromptQueue(tc.Queue())), baseCleanup
+}
+
+// readGitBranch resolves the active git branch by reading `.git/HEAD` directly
+// in pure Go (zero subprocesses, sub-millisecond, preserving PERF-2 and PERF-3).
+func readGitBranch(dir string) string {
+	cur := strings.TrimSpace(dir)
+	if cur == "" {
+		return ""
+	}
+	for {
+		dotGit := filepath.Join(cur, ".git")
+		fi, err := os.Stat(dotGit)
+		if err == nil {
+			gitDir := dotGit
+			if !fi.IsDir() {
+				// Linked worktree / submodule `.git` file: `gitdir: <path>`.
+				if raw, rerr := os.ReadFile(dotGit); rerr == nil {
+					line := strings.TrimSpace(string(raw))
+					if target, ok := strings.CutPrefix(line, "gitdir:"); ok {
+						target = strings.TrimSpace(target)
+						if !filepath.IsAbs(target) {
+							target = filepath.Join(cur, target)
+						}
+						gitDir = target
+					}
+				}
+			}
+			headBytes, rerr := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+			if rerr != nil {
+				return ""
+			}
+			head := strings.TrimSpace(string(headBytes))
+			if ref, ok := strings.CutPrefix(head, "ref: "); ok {
+				ref = strings.TrimSpace(ref)
+				if br, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+					return br
+				}
+				return ref
+			}
+			if len(head) >= 7 {
+				return head[:7]
+			}
+			return head
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return ""
+		}
+		cur = parent
+	}
 }
 
 // markdownCommands maps the environment's discovered Markdown slash commands by
@@ -502,7 +763,14 @@ func storeAPIKey(key string) error {
 // same read-only logic the CLI subcommands use and returning the text to show. It
 // returns (_, false) for a command it does not own, so the TUI falls back to the
 // command's one-line help.
+// commandInfo answers the data-backed TUI slash commands (TUI-14) with default
+// runtime context (preserved for direct callers and unit tests).
 func commandInfo(cwd string, modelOf func() string, convo *tuiConvo) func(name, arg string) (string, bool) {
+	sbxState, _ := runtime.DecideSandbox(setting("sandbox.mode"))
+	return commandInfoWithContext(cwd, modelOf, defaultPermission, readGitBranch(cwd), sbxState, nil, convo)
+}
+
+func commandInfoWithContext(cwd string, modelOf, modeOf func() string, gitBranch string, sbxState sandbox.State, mcpEnv *runtime.Environment, convo *tuiConvo) func(name, arg string) (string, bool) {
 	return func(name, arg string) (string, bool) {
 		var b strings.Builder
 		switch name {
@@ -510,6 +778,63 @@ func commandInfo(cwd string, modelOf func() string, convo *tuiConvo) func(name, 
 			cmdUsage(cli.Invocation{}, &b)
 		case "/account":
 			cmdAuth(cli.Invocation{Command: "status"}, &b)
+		case "/doctor":
+			cmdDoctor(cli.Invocation{}, &b)
+		case "/status":
+			sess, sid := convo.activeSession()
+			title := ""
+			if sess != nil {
+				title = sess.Title()
+			}
+			if sid == "" {
+				sid = "(none)"
+			}
+			if title == "" {
+				title = "(untitled)"
+			}
+			branch := gitBranch
+			if branch == "" {
+				branch = "-"
+			}
+			fmt.Fprintf(&b, "session:   %s · %s\n", sid, title)
+			fmt.Fprintf(&b, "model:     %s\n", modelOf())
+			fmt.Fprintf(&b, "mode:      %s\n", modeOf())
+			fmt.Fprintf(&b, "sandbox:   %s\n", sbxState)
+			fmt.Fprintf(&b, "workspace: %s (git: %s)\n", cwd, branch)
+		case "/permissions":
+			pol := loadPolicy(cwd)
+			fmt.Fprintf(&b, "permission mode: %s\n", modeOf())
+			if len(pol.Rules) == 0 {
+				fmt.Fprint(&b, "policy rules: none configured (check actions with /policy <command>)")
+			} else {
+				fmt.Fprintf(&b, "policy rules (%d):\n", len(pol.Rules))
+				for _, r := range pol.Rules {
+					var parts []string
+					if r.Tool != "" {
+						parts = append(parts, "tool="+r.Tool)
+					}
+					if r.CommandPrefix != "" {
+						parts = append(parts, "cmd="+r.CommandPrefix)
+					}
+					if r.PathPrefix != "" {
+						parts = append(parts, "path="+r.PathPrefix)
+					}
+					if r.Host != "" {
+						parts = append(parts, "host="+r.Host)
+					}
+					fmt.Fprintf(&b, "  %-6s %s\n", r.Effect, strings.Join(parts, " "))
+				}
+			}
+		case "/hooks":
+			if mcpEnv == nil || mcpEnv.Hooks == nil || !mcpEnv.Hooks.Any() {
+				fmt.Fprint(&b, "no lifecycle hooks configured")
+			} else {
+				lines := mcpEnv.Hooks.Summary()
+				fmt.Fprintf(&b, "configured lifecycle hooks (%d):\n", len(lines))
+				for _, l := range lines {
+					fmt.Fprintf(&b, "  %s\n", l)
+				}
+			}
 		case "/mcp":
 			cmdMCPManage(cli.Invocation{Command: "list"}, &b)
 		case "/model":

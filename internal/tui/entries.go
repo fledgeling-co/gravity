@@ -28,6 +28,7 @@ const (
 	entOutcome
 	entError
 	entInterrupted
+	entBtw
 )
 
 type entry struct {
@@ -467,6 +468,15 @@ func (m Model) renderEntry(e entry, w int) []string {
 		return m.renderError(e.errv, w)
 	case entInterrupted:
 		return []string{m.st.Dim.Render("⏹ interrupted — the session is kept; type to continue")}
+	case entBtw:
+		lines := []string{m.st.Accent.Render("▸ btw: ") + m.st.Strong.Render(cleanLine(e.sub))}
+		body := strings.TrimSpace(e.text)
+		if body != "" {
+			for _, l := range strings.Split(m.md.render(clean(body), max(16, w-4), m.caps.NoColor), "\n") {
+				lines = append(lines, m.st.Dim.Render("  │ ")+l)
+			}
+		}
+		return lines
 	default: // note
 		if e.block {
 			var out []string

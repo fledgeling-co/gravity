@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -27,9 +29,12 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	gctx "github.com/fledgeling-co/gravity/internal/ctx"
+	"github.com/fledgeling-co/gravity/internal/redact"
+	"github.com/fledgeling-co/gravity/internal/runtime"
 	"github.com/fledgeling-co/gravity/internal/theme"
 	"github.com/fledgeling-co/gravity/internal/tui/firstrun"
 	"github.com/fledgeling-co/gravity/internal/tui/splash"
+	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
 const (
@@ -43,6 +48,9 @@ type phase int
 const (
 	phaseFirstRun phase = iota
 	phasePlugins
+	phaseMCP
+	phaseResumePicker
+	phaseForkPicker
 )
 
 type tickMsg struct{}
@@ -53,6 +61,33 @@ type secTickMsg struct{}
 // turnClosedMsg fires if a runner closes its event channel without emitting a
 // terminal EvDone or EvErr, so the TUI ends the turn instead of wedging.
 type turnClosedMsg struct{}
+
+// btwEventMsg wraps a side-query SessionEvent so `/btw` streams independently
+// from the main running turn (TUI-26).
+type btwEventMsg struct {
+	ev SessionEvent
+}
+
+// btwClosedMsg fires if a `/btw` side-query channel closes cleanly.
+type btwClosedMsg struct{}
+
+// shellEscapeDoneMsg delivers the async result of a `!cmd` / `!!cmd` escape (TUI-22).
+type shellEscapeDoneMsg struct {
+	res ShellEscapeResult
+	err error
+}
+
+// statuslineResultMsg delivers async output from `ui.statusline_command` (TUI-28).
+type statuslineResultMsg struct {
+	out string
+	err error
+}
+
+// ForkTurnProvider is optionally implemented by a SessionManager to list turns
+// for the interactive `/fork --pick` turn picker (SESS-10).
+type ForkTurnProvider interface {
+	Turns() ([]ForkTurnItem, error)
+}
 
 // Runner starts a turn for a prompt and returns a channel of events; it closes
 // the channel after an EvDone or EvErr. ctx cancellation interrupts the turn.
@@ -75,17 +110,19 @@ const approvalGrace = 400 * time.Millisecond
 // Model is the root application model. It is copied on every update, so all
 // mutable buffers it shares across copies are held by pointer.
 type Model struct {
-	caps     theme.Caps
-	st       theme.Styles
-	w, h     int
-	phase    phase
-	anim     *splash.Anim
-	frame    int
-	noSplash bool
-	md       *mdCache
+	caps      theme.Caps
+	st        theme.Styles
+	themeMode theme.Mode
+	w, h      int
+	phase     phase
+	anim      *splash.Anim
+	frame     int
+	noSplash  bool
+	md        *mdCache
 
 	// session wiring
 	runner       Runner
+	turnCtrl     TurnController
 	keySink      func(key string) (Runner, error)      // api-key capture: first run and /login (AUTH-7)
 	info         func(name, arg string) (string, bool) // data-backed slash commands (TUI-14)
 	mdCommands   map[string]MarkdownCommand            // Markdown slash commands (EXT-8)
@@ -95,6 +132,7 @@ type Model struct {
 	modeSet      func(string)
 	rewind       func() (string, error)
 	clear        func() error
+	themePersist func(string) error
 	cwd, model   string
 	mode, think  string
 	models       []ModelChoice
@@ -103,15 +141,33 @@ type Model struct {
 	thinkLevels  func(string) []string
 	picker       *picker
 
-	// input
-	ta         textarea.Model
-	history    []string
-	histIdx    int
-	histDraft  string
-	palette    []string
-	paletteIdx int
-	escAt      time.Time // first Esc on a non-empty input; a second within EscClearTimeout clears it
-	pastes     []string  // text pasted into the input this prompt, wrapped for the model (CTX-9)
+	// Wave 1A sessions & window title (SESS-7..10)
+	sessions        SessionManager
+	setWindowTitle  bool
+	repoName        string
+	sessionTitle    string
+	resumePicker    *ResumePicker
+	forkPicker      *ForkTurnPicker
+	forkPendingName string
+
+	// input & Composer v2 (TUI-20..24)
+	ta                textarea.Model
+	history           []string
+	histIdx           int
+	histDraft         string
+	palette           []string
+	paletteIdx        int
+	escAt             time.Time // first Esc on a non-empty input; a second within EscClearTimeout clears it
+	pastes            []string  // text pasted into the input this prompt, wrapped for the model (CTX-9)
+	completion        CompletionProvider
+	popup             *CompletionPopup
+	promptHistory     *PromptHistory
+	reverseSearch     *ReverseSearch
+	toasts            *ToastStack
+	shellEscape       *ShellEscapeConfig
+	pendingShellNotes []string
+	ws                *workspace.Workspace
+	redactor          *redact.Redactor
 
 	// transcript
 	entries       []entry
@@ -120,14 +176,25 @@ type Model struct {
 	headerPrinted bool
 	cur           *strings.Builder // the reply streaming in this turn
 
-	// the running turn
-	running   bool
-	cancel    context.CancelFunc
-	evCh      <-chan SessionEvent
-	turnStart time.Time
-	step      string
-	turnUsage bool
-	approval  *approvalState
+	// the running turn & Wave 1C steering / queue / /btw / notify / statusline (TUI-25..29)
+	running          bool
+	cancel           context.CancelFunc
+	evCh             <-chan SessionEvent
+	turnStart        time.Time
+	step             string
+	turnUsage        bool
+	approval         *approvalState
+	promptQueue      *runtime.PromptQueue
+	btwRunning       bool
+	btwCancel        context.CancelFunc
+	btwCh            <-chan SessionEvent
+	btwQuestion      string
+	btwBuf           *strings.Builder
+	notifier         Notifier
+	statuslineCfg    *StatuslineExecConfig
+	statuslineCustom string
+	gitBranch        string
+	copyOpts         CopyOptions
 	// autoApprove is "yes, and don't ask again this session" — never for a
 	// destructive command, and cleared on any mode change.
 	autoApprove bool
@@ -138,10 +205,12 @@ type Model struct {
 	priced        bool
 	contextPct    int
 
-	// extension management panel (§15.2)
+	// extension & MCP management panels (§15.2, MCP-4, EXT-10)
 	ext       ExtensionManager
 	extSnap   ExtensionSnapshot
 	extStatus string
+	mcpMgr    MCPManager
+	mcpPanel  *MCPPanel
 }
 
 // Option configures the model.
@@ -194,11 +263,115 @@ func WithResume(note string) Option {
 // Uses zero-latency COLORFGBG detection for auto so PERF-2 launch stays fast.
 func WithThemeMode(mode theme.Mode) Option {
 	return func(m *Model) {
+		m.themeMode = mode
 		resolved := theme.ResolveMode(mode)
 		lipgloss.SetHasDarkBackground(resolved != theme.ModeLight)
 		m.st = theme.NewStylesForMode(m.caps, resolved)
 		m.ta = newInput(m.st)
 	}
+}
+
+// WithThemePersist wires an optional callback invoked by `/theme` to save the
+// user's theme preference.
+func WithThemePersist(fn func(mode string) error) Option {
+	return func(m *Model) { m.themePersist = fn }
+}
+
+// WithSessionManager wires the Phase 0 SessionManager backing `/rename`,
+// `/resume`, `/fork`, `/export`, `/context`, and `/clear` (SESS-7..10).
+func WithSessionManager(mgr SessionManager) Option {
+	return func(m *Model) {
+		m.sessions = mgr
+		if mgr != nil {
+			m.sessionTitle = mgr.Title()
+		}
+	}
+}
+
+// WithWindowTitle enables OSC 0/2 terminal window title updates on launch,
+// rename, resume, and exit cleanup (SESS-8, `ui.set_window_title`).
+func WithWindowTitle(enabled bool, repo string) Option {
+	return func(m *Model) {
+		m.setWindowTitle = enabled
+		m.repoName = repo
+	}
+}
+
+// WithCompletionProvider wires cursor-aware `/` (commands + multi-skill) and
+// `@`/`@@` workspace file completion (TUI-20, TUI-21).
+func WithCompletionProvider(p CompletionProvider) Option {
+	return func(m *Model) { m.completion = p }
+}
+
+// WithPromptHistory wires persisted redacted prompt history and Ctrl+R reverse
+// search backed by path (TUI-23).
+func WithPromptHistory(path string, redactor *redact.Redactor) Option {
+	return func(m *Model) {
+		if redactor != nil {
+			m.redactor = redactor
+		}
+		if h, err := LoadPromptHistory(path, redactor); err == nil {
+			m.promptHistory = h
+		} else {
+			m.promptHistory = NewPromptHistory(path, redactor)
+		}
+	}
+}
+
+// WithShellEscape configures `!cmd` / `!!cmd` sandboxed shell escapes (TUI-22).
+func WithShellEscape(cfg ShellEscapeConfig) Option {
+	return func(m *Model) {
+		c := cfg
+		m.shellEscape = &c
+		if c.Redactor != nil && m.redactor == nil {
+			m.redactor = c.Redactor
+		}
+	}
+}
+
+// WithTurnController wires mid-turn steering (`Alt+Enter` / `/steer`) and
+// isolated read-only `/btw` side queries (TUI-25, TUI-26). When non-nil, it
+// also sets the primary turn runner to tc.Start.
+func WithTurnController(tc TurnController) Option {
+	return func(m *Model) {
+		m.turnCtrl = tc
+		if tc != nil {
+			m.runner = tc.Start
+		}
+	}
+}
+
+// WithPromptQueue wires the FIFO follow-up prompt queue (TUI-25).
+func WithPromptQueue(q *runtime.PromptQueue) Option {
+	return func(m *Model) { m.promptQueue = q }
+}
+
+// WithNotifier wires terminal and desktop completion/approval alerts (TUI-27).
+func WithNotifier(n Notifier) Option {
+	return func(m *Model) { m.notifier = n }
+}
+
+// WithStatusline configures optional sandboxed `ui.statusline_command` execution (TUI-28).
+func WithStatusline(cfg StatuslineExecConfig) Option {
+	return func(m *Model) {
+		c := cfg
+		m.statuslineCfg = &c
+	}
+}
+
+// WithGitBranch sets the workspace git branch displayed in the persistent statusline.
+func WithGitBranch(branch string) Option {
+	return func(m *Model) { m.gitBranch = branch }
+}
+
+// WithMCPManager wires the interactive `/mcp` management modal (MCP-4).
+func WithMCPManager(mgr MCPManager) Option {
+	return func(m *Model) { m.mcpMgr = mgr }
+}
+
+// WithCopyOptions overrides clipboard transport options for `/copy` (TUI-29).
+func WithCopyOptions(opts CopyOptions) Option {
+	return func(m *Model) { m.copyOpts = opts }
 }
 
 // modeCycle is the order shift+tab and /mode step through (TUI-11).
@@ -309,17 +482,31 @@ func New(noSplash bool, opts ...Option) Model {
 		anim = splash.New(splashW, splashH)
 	}
 	m := Model{
-		caps:     caps,
-		st:       st,
-		noSplash: skipSplash,
-		anim:     anim,
-		md:       newMDCache(),
-		cur:      &strings.Builder{},
-		ta:       newInput(st),
-		phase:    phaseFirstRun,
+		caps:          caps,
+		st:            st,
+		themeMode:     theme.ModeAuto,
+		noSplash:      skipSplash,
+		anim:          anim,
+		md:            newMDCache(),
+		cur:           &strings.Builder{},
+		btwBuf:        &strings.Builder{},
+		ta:            newInput(st),
+		popup:         NewCompletionPopup(),
+		reverseSearch: NewReverseSearch(),
+		toasts:        NewToastStack(),
+		promptQueue:   runtime.NewPromptQueue(),
+		phase:         phaseFirstRun,
 	}
 	for _, o := range opts {
 		o(&m)
+	}
+	if m.cwd != "" {
+		if m.repoName == "" {
+			m.repoName = filepath.Base(m.cwd)
+		}
+		if ws, err := workspace.New(m.cwd); err == nil {
+			m.ws = ws
+		}
 	}
 	if m.resumeNote != "" {
 		m.note(m.resumeNote) // TUI-15: the resume offer sits above the input on launch
@@ -329,10 +516,93 @@ func New(noSplash bool, opts ...Option) Model {
 }
 
 func (m Model) Init() tea.Cmd {
+	var cmds []tea.Cmd
 	if !m.noSplash {
-		return tick()
+		cmds = append(cmds, tick())
 	}
-	return nil
+	if wt := WindowTitleCmd(m.setWindowTitle, m.currentSessionTitle(), m.repoName); wt != nil {
+		cmds = append(cmds, wt)
+	}
+	if sc := m.refreshStatuslineCmd(); sc != nil {
+		cmds = append(cmds, sc)
+	}
+	if len(cmds) == 0 {
+		return nil
+	}
+	if len(cmds) == 1 {
+		return cmds[0]
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m Model) currentSessionTitle() string {
+	if strings.TrimSpace(m.sessionTitle) != "" {
+		return m.sessionTitle
+	}
+	if m.sessions != nil {
+		return m.sessions.Title()
+	}
+	return ""
+}
+
+func (m Model) quitCmd() tea.Cmd {
+	if !m.setWindowTitle {
+		return tea.Quit
+	}
+	return tea.Sequence(ClearWindowTitleCmd(true), tea.Quit)
+}
+
+func (m Model) statuslineState() StatuslineState {
+	sid := ""
+	if m.sessions != nil {
+		sid = m.sessions.CurrentID()
+	}
+	qlen := 0
+	if m.promptQueue != nil {
+		qlen = m.promptQueue.Len()
+	}
+	return StatuslineState{
+		Model:         m.model,
+		Thinking:      m.think,
+		Mode:          m.mode,
+		Branch:        m.gitBranch,
+		SessionTitle:  m.currentSessionTitle(),
+		SessionID:     sid,
+		WorkDir:       m.cwd,
+		ContextPct:    m.contextPct,
+		SessionTokens: m.sessionTokens,
+		SessionCost:   m.sessionCost,
+		Priced:        m.priced,
+		Running:       m.running,
+		QueuedCount:   qlen,
+	}
+}
+
+func (m Model) refreshStatuslineCmd() tea.Cmd {
+	if m.statuslineCfg == nil || strings.TrimSpace(m.statuslineCfg.Command) == "" {
+		return nil
+	}
+	cfg := *m.statuslineCfg
+	state := m.statuslineState()
+	return func() tea.Msg {
+		out, err := RunStatuslineCommand(context.Background(), cfg, state)
+		return statuslineResultMsg{out: out, err: err}
+	}
+}
+
+func (m Model) notifyCmd(kind NotifyKind, elapsed time.Duration, title, body string) tea.Cmd {
+	if m.notifier == nil {
+		return nil
+	}
+	n := m.notifier
+	return func() tea.Msg {
+		if an, ok := n.(*AlertNotifier); ok {
+			an.NotifyIfElapsed(kind, elapsed, title, body)
+		} else {
+			n.Notify(kind, title, body)
+		}
+		return nil
+	}
 }
 
 func tick() tea.Cmd {
@@ -365,11 +635,152 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		widthChanged := m.w != 0 && msg.Width != m.w
 		m.w, m.h = msg.Width, msg.Height
 		m.layoutInput()
-		var cmd tea.Cmd
-		if widthChanged && m.headerPrinted {
-			cmd = m.reflow()
+		var cmds []tea.Cmd
+		if m.phase == phaseMCP && m.mcpPanel != nil {
+			if _, c := m.mcpPanel.Update(msg); c != nil {
+				cmds = append(cmds, c)
+			}
 		}
-		return m.flush(cmd)
+		if m.phase == phaseResumePicker && m.resumePicker != nil {
+			rp, c := m.resumePicker.Update(msg)
+			updated := rp.(ResumePicker)
+			m.resumePicker = &updated
+			if c != nil {
+				cmds = append(cmds, c)
+			}
+		}
+		if m.phase == phaseForkPicker && m.forkPicker != nil {
+			fp, c := m.forkPicker.Update(msg)
+			updated := fp.(ForkTurnPicker)
+			m.forkPicker = &updated
+			if c != nil {
+				cmds = append(cmds, c)
+			}
+		}
+		if widthChanged && m.headerPrinted {
+			if c := m.reflow(); c != nil {
+				cmds = append(cmds, c)
+			}
+		}
+		return m.flush(batchNonNil(cmds...))
+	case tea.FocusMsg:
+		if m.notifier != nil {
+			m.notifier.SetFocused(true)
+		}
+		return m, nil
+	case tea.BlurMsg:
+		if m.notifier != nil {
+			m.notifier.SetFocused(false)
+		}
+		return m, nil
+	case tea.MouseMsg:
+		if m.popup != nil && m.popup.Active() {
+			if m.handlePopupMouse(msg) {
+				m.layoutInput()
+			}
+		}
+		return m, nil
+	case ToastExpireMsg:
+		if m.toasts != nil {
+			m.toasts.Update(msg)
+		}
+		return m, nil
+	case EditorFinishedMsg:
+		if msg.Err != nil {
+			if m.toasts != nil {
+				_, cmd := m.toasts.Error(msg.Err.Error())
+				return m, cmd
+			}
+			m.note("editor failed: " + msg.Err.Error())
+			return m, nil
+		}
+		if msg.Changed {
+			m.ta.SetValue(msg.Content)
+			m.ta.CursorEnd()
+			m.layoutInput()
+			m.refreshPalette()
+			if m.toasts != nil {
+				_, cmd := m.toasts.Success("draft updated from editor")
+				return m, cmd
+			}
+		} else if m.toasts != nil {
+			_, cmd := m.toasts.Info("editor closed without changes")
+			return m, cmd
+		}
+		return m, nil
+	case shellEscapeDoneMsg:
+		if msg.err != nil {
+			m.note("shell escape failed: " + msg.err.Error())
+			var tcmd tea.Cmd
+			if m.toasts != nil {
+				_, tcmd = m.toasts.Error(msg.err.Error())
+			}
+			return m.flush(tcmd)
+		}
+		m.entries = append(m.entries, entry{kind: entNote, text: msg.res.Receipt, block: true})
+		var tcmd tea.Cmd
+		if msg.res.ContextNote != "" {
+			m.pendingShellNotes = append(m.pendingShellNotes, msg.res.ContextNote)
+			if m.toasts != nil {
+				_, tcmd = m.toasts.Info("shell output queued for next turn")
+			}
+		}
+		return m.flush(tcmd)
+	case statuslineResultMsg:
+		if msg.err == nil {
+			m.statuslineCustom = msg.out
+		}
+		return m, nil
+	case MCPPanelCloseMsg:
+		m.phase = phaseFirstRun
+		m.mcpPanel = nil
+		return m, nil
+	case ResumePickedMsg:
+		m.phase = phaseFirstRun
+		m.resumePicker = nil
+		if m.sessions == nil {
+			return m, nil
+		}
+		note, err := m.sessions.Resume(msg.Session.ID)
+		if err != nil {
+			m.note("resume failed: " + err.Error())
+			return m.flush(nil)
+		}
+		m.sessionTitle = m.sessions.Title()
+		m.note(note)
+		return m.flush(WindowTitleCmd(m.setWindowTitle, m.sessionTitle, m.repoName))
+	case ResumeCancelledMsg:
+		m.phase = phaseFirstRun
+		m.resumePicker = nil
+		return m, nil
+	case ForkTurnPickedMsg:
+		m.phase = phaseFirstRun
+		m.forkPicker = nil
+		name := m.forkPendingName
+		m.forkPendingName = ""
+		if m.sessions == nil {
+			return m, nil
+		}
+		note, err := m.sessions.Fork(msg.Turn.Turn, name)
+		if err != nil {
+			m.note("fork failed: " + err.Error())
+		} else {
+			m.note(note)
+		}
+		return m.flush(nil)
+	case ForkTurnCancelledMsg:
+		m.phase = phaseFirstRun
+		m.forkPicker = nil
+		m.forkPendingName = ""
+		return m, nil
+	case btwEventMsg:
+		mm, cmd := m.handleBtwEvent(msg.ev)
+		return mm.flush(cmd)
+	case btwClosedMsg:
+		if m.btwRunning {
+			m.finishBtw("")
+		}
+		return m.flush(nil)
 	case tea.KeyMsg:
 		mm, cmd := m.handleKey(msg)
 		mm.layoutInput()
@@ -395,10 +806,41 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.flush(nil)
 	}
+	if m.phase == phaseMCP && m.mcpPanel != nil {
+		_, cmd := m.mcpPanel.Update(msg)
+		return m, cmd
+	}
 	return m, nil
 }
 
+func batchNonNil(cmds ...tea.Cmd) tea.Cmd {
+	var out []tea.Cmd
+	for _, c := range cmds {
+		if c != nil {
+			out = append(out, c)
+		}
+	}
+	switch len(out) {
+	case 0:
+		return nil
+	case 1:
+		return out[0]
+	default:
+		return tea.Batch(out...)
+	}
+}
+
 func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
+	// Support raw DECSET 1004 focus sequences delivered as key runes on terminals
+	// or harnesses that do not translate them to tea.FocusMsg/tea.BlurMsg.
+	if msg.Type == tea.KeyRunes && len(msg.Runes) > 0 {
+		if focused, ok := ParseFocusEvent(string(msg.Runes)); ok {
+			if m.notifier != nil {
+				m.notifier.SetFocused(focused)
+			}
+			return m, nil
+		}
+	}
 	if msg.Type == tea.KeyCtrlC {
 		resume := false
 		if m.approval != nil {
@@ -407,6 +849,18 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			resume = true
 		}
 		switch {
+		case m.phase == phasePlugins || m.phase == phaseMCP || m.phase == phaseResumePicker || m.phase == phaseForkPicker:
+			m.phase = phaseFirstRun
+			m.mcpPanel = nil
+			m.resumePicker = nil
+			m.forkPicker = nil
+			m.forkPendingName = ""
+			return m, nil
+		case m.reverseSearch != nil && m.reverseSearch.Active():
+			_, orig := m.reverseSearch.HandleKey(tea.KeyMsg{Type: tea.KeyEsc})
+			m.ta.SetValue(orig)
+			m.ta.CursorEnd()
+			return m, nil
 		case m.running && m.cancel != nil: // ctrl+c stops a running turn
 			m.cancel()
 			if resume {
@@ -416,9 +870,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		case m.ta.Value() != "": // then clears the input
 			m.ta.Reset()
 			m.palette = nil
+			if m.popup != nil {
+				m.popup.Close()
+			}
 			return m, nil
 		}
-		return m, tea.Quit // and on an empty idle input, quits
+		return m, m.quitCmd() // and on an empty idle input, quits
 	}
 	if m.approval != nil {
 		return m.handleApprovalKey(msg)
@@ -427,9 +884,62 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		mm, cmd := m.handlePluginsKey(msg)
 		return mm.(Model), cmd
 	}
+	if m.phase == phaseMCP && m.mcpPanel != nil {
+		_, cmd := m.mcpPanel.Update(msg)
+		if m.mcpPanel.Closed() {
+			m.phase = phaseFirstRun
+			m.mcpPanel = nil
+		}
+		return m, cmd
+	}
+	if m.phase == phaseResumePicker && m.resumePicker != nil {
+		rp, cmd := m.resumePicker.Update(msg)
+		updated := rp.(ResumePicker)
+		m.resumePicker = &updated
+		return m, cmd
+	}
+	if m.phase == phaseForkPicker && m.forkPicker != nil {
+		fp, cmd := m.forkPicker.Update(msg)
+		updated := fp.(ForkTurnPicker)
+		m.forkPicker = &updated
+		return m, cmd
+	}
 	if m.picker != nil {
 		mm, cmd := m.handlePickerKey(msg)
 		return mm.(Model), cmd
+	}
+	if m.reverseSearch != nil && m.reverseSearch.Active() {
+		act, text := m.reverseSearch.HandleKey(msg)
+		if act == ReverseSearchAccept || act == ReverseSearchCancel {
+			m.ta.SetValue(text)
+			m.ta.CursorEnd()
+			m.refreshPalette()
+		}
+		return m, nil
+	}
+	if msg.Type == tea.KeyCtrlR && !m.showKeyEntry() {
+		if m.popup != nil {
+			m.popup.Close()
+		}
+		m.palette = nil
+		m.reverseSearch.Open(m.effectiveHistory(), m.ta.Value())
+		return m, nil
+	}
+	if msg.Type == tea.KeyCtrlG && !m.showKeyEntry() {
+		if m.popup != nil {
+			m.popup.Close()
+		}
+		m.palette = nil
+		cmd, err := OpenInEditorCmd(m.ta.Value())
+		if err != nil {
+			if m.toasts != nil {
+				_, tcmd := m.toasts.Warn(err.Error())
+				return m, tcmd
+			}
+			m.note(err.Error())
+			return m, nil
+		}
+		return m, cmd
 	}
 	switch msg.Type {
 	case tea.KeyShiftTab:
@@ -443,11 +953,29 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			m.capturingKey = false
 			m.authStatus = ""
 			m.ta.Reset()
+		case m.popup != nil && m.popup.Active():
+			tok := m.popup.Token()
+			if tok.Kind == TriggerSlash && tok.AtStart && !strings.ContainsRune(m.ta.Value(), ' ') {
+				m.ta.Reset()
+				m.popup.Close()
+				m.palette = nil
+			} else {
+				m.popup.Dismiss()
+			}
 		case len(m.palette) > 0:
 			m.ta.Reset()
 			m.palette = nil
 		case m.running && m.cancel != nil:
 			m.cancel() // interrupt; the session stays resumable (TUI-11)
+		case m.btwRunning && m.btwCancel != nil:
+			m.btwCancel()
+		case m.ta.Value() == "" && m.promptQueue != nil && m.promptQueue.Len() > 0:
+			if dropped, ok := m.promptQueue.CancelLast(); ok {
+				if m.toasts != nil {
+					_, tcmd := m.toasts.Info("cancelled queued prompt: " + truncate(dropped.Text, 40))
+					return m, tcmd
+				}
+			}
 		case m.ta.Value() != "":
 			if !m.escAt.IsZero() && time.Since(m.escAt) <= EscClearTimeout {
 				m.ta.Reset()
@@ -461,12 +989,63 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.toggleExpand()
 		return m, nil
 	case tea.KeyEnter:
+		// Alt+Enter steers an active running turn mid-stream (TUI-25); when idle,
+		// Alt+Enter falls through to textarea newline insertion.
+		if msg.Alt {
+			if m.running {
+				draft := strings.TrimSpace(m.ta.Value())
+				if draft != "" {
+					m.ta.Reset()
+					m.palette = nil
+					if m.popup != nil {
+						m.popup.Close()
+					}
+					mm, cmd := m.steerActiveTurn(draft)
+					return mm.(Model), cmd
+				}
+				return m, nil
+			}
+			break
+		}
+		if m.popup != nil && m.popup.Active() {
+			tok := m.popup.Token()
+			if it, ok := m.popup.Selected(); ok {
+				if tok.Kind == TriggerSlash && tok.AtStart && !strings.ContainsRune(m.ta.Value(), ' ') && it.Kind == CompletionCommand {
+					mm, cmd := m.runCommand(it.Label)
+					return mm.(Model), cmd
+				}
+				m.acceptPopupItem(it)
+				return m, nil
+			}
+		}
 		if len(m.palette) > 0 {
 			mm, cmd := m.runCommand(m.palette[m.paletteIdx])
 			return mm.(Model), cmd
 		}
 		return m.send()
 	case tea.KeyTab:
+		if m.popup != nil && m.popup.Active() {
+			tok := m.popup.Token()
+			items := m.popup.Items()
+			if len(items) > 1 {
+				if common := CommonCompletionPrefix(items); len([]rune(common)) > len([]rune(tok.Raw)) {
+					nextVal, nextCur := ApplyPrefix(m.ta.Value(), tok, common)
+					m.setValueAndCursor(nextVal, nextCur)
+					m.refreshPalette()
+					return m, nil
+				}
+			}
+			if it, ok := m.popup.Selected(); ok {
+				if tok.Kind == TriggerSlash && tok.AtStart && !strings.ContainsRune(m.ta.Value(), ' ') && it.Kind == CompletionCommand {
+					m.ta.SetValue(it.Label)
+					m.ta.CursorEnd()
+					m.refreshPalette()
+					return m, nil
+				}
+				m.acceptPopupItem(it)
+			}
+			return m, nil
+		}
 		if len(m.palette) > 0 {
 			if p := commonPrefix(m.palette); len(p) > len(m.ta.Value()) {
 				m.ta.SetValue(p)
@@ -477,7 +1056,20 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			m.refreshPalette()
 		}
 		return m, nil
+	case tea.KeyPgUp, tea.KeyPgDown, tea.KeyHome, tea.KeyEnd:
+		if m.popup != nil && m.popup.Active() {
+			act, _ := m.popup.HandleKey(msg)
+			if act == PopupActionNavigate {
+				m.paletteIdx = m.popup.Index()
+				return m, nil
+			}
+		}
 	case tea.KeyUp, tea.KeyDown:
+		if m.popup != nil && m.popup.Active() {
+			m.popup.HandleKey(msg)
+			m.paletteIdx = m.popup.Index()
+			return m, nil
+		}
 		if n := len(m.palette); n > 0 {
 			if msg.Type == tea.KeyUp {
 				m.paletteIdx = (m.paletteIdx - 1 + n) % n
@@ -515,6 +1107,108 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m *Model) cursorRune() int {
+	val := m.ta.Value()
+	if val == "" {
+		return 0
+	}
+	lines := strings.Split(val, "\n")
+	lineIdx := clampInt(m.ta.Line(), 0, len(lines)-1)
+	li := m.ta.LineInfo()
+	col := li.StartColumn + li.CharOffset
+	offset := 0
+	for i := 0; i < lineIdx; i++ {
+		offset += len([]rune(lines[i])) + 1
+	}
+	offset += clampInt(col, 0, len([]rune(lines[lineIdx])))
+	return offset
+}
+
+func (m *Model) setValueAndCursor(v string, targetRune int) {
+	runes := []rune(v)
+	targetRune = clampInt(targetRune, 0, len(runes))
+	m.ta.SetValue(v)
+	lines := strings.Split(v, "\n")
+	targetLine := 0
+	targetCol := targetRune
+	for i, l := range lines {
+		ll := len([]rune(l))
+		if targetCol <= ll {
+			targetLine = i
+			break
+		}
+		targetCol -= ll + 1
+		if i == len(lines)-1 {
+			targetLine = i
+			targetCol = ll
+		}
+	}
+	for steps := 0; steps < len(lines)*4+8 && m.ta.Line() > targetLine; steps++ {
+		m.ta.CursorUp()
+	}
+	for steps := 0; steps < len(lines)*4+8 && m.ta.Line() < targetLine; steps++ {
+		m.ta.CursorDown()
+	}
+	m.ta.SetCursor(targetCol)
+}
+
+func (m *Model) acceptPopupItem(it CompletionItem) {
+	if m.popup == nil || !m.popup.Active() {
+		return
+	}
+	tok := m.popup.Token()
+	nextVal, nextCur := ApplyCompletion(m.ta.Value(), tok, it)
+	m.popup.Close()
+	m.palette = nil
+	m.paletteIdx = 0
+	m.setValueAndCursor(nextVal, nextCur)
+	if it.Kind == CompletionDir {
+		m.refreshPalette()
+	}
+}
+
+func (m *Model) handlePopupMouse(msg tea.MouseMsg) bool {
+	if m.popup == nil || !m.popup.Active() {
+		return false
+	}
+	// Compute popup bounding box directly above the input box in the footer.
+	popupLines := strings.Count(m.popup.View(m.width(), m.caps, m.themeMode), "\n") + 1
+	inputRowsCount := len(strings.Split(m.ta.View(), "\n")) + 2 // border top + bottom
+	footerBelowPopup := inputRowsCount + 1                      // + keybar
+	if m.running && m.approval == nil {
+		footerBelowPopup++
+	}
+	popupY := m.h - footerBelowPopup - popupLines
+	if popupY < 0 {
+		popupY = 0
+	}
+	bounds := PopupBounds{X: 0, Y: popupY, Width: m.width(), Height: popupLines}
+	act, it := m.popup.HandleMouse(msg, bounds)
+	switch act {
+	case PopupActionAccept:
+		m.acceptPopupItem(it)
+		return true
+	case PopupActionNavigate, PopupActionHover:
+		m.paletteIdx = m.popup.Index()
+		return true
+	case PopupActionDismiss:
+		m.palette = nil
+		return true
+	}
+	return false
+}
+
+func (m Model) effectiveHistory() *PromptHistory {
+	if m.promptHistory != nil {
+		return m.promptHistory
+	}
+	h := NewPromptHistory("", m.redactor)
+	for _, item := range m.history {
+		_ = h.Add(item, m.cwd)
+	}
+	return h
+}
+
 // toggleExpand expands or collapses the most recent expandable tool call still
 // in the live transcript (ctrl+o, TUI-8).
 func (m *Model) toggleExpand() {
@@ -526,8 +1220,9 @@ func (m *Model) toggleExpand() {
 	}
 }
 
-// send dispatches the submitted input: a slash command to an action, a typed key
-// to the key sink, otherwise a prompt to the model.
+// send dispatches the submitted input: a shell escape (`!cmd`/`!!cmd`), a slash
+// command to an action, a typed key to the key sink, a queued follow-up prompt
+// when a turn is running (TUI-25), or a prompt to the model.
 func (m Model) send() (Model, tea.Cmd) {
 	text := strings.TrimSpace(m.ta.Value())
 	if text == "" {
@@ -546,30 +1241,230 @@ func (m Model) send() (Model, tea.Cmd) {
 		m.note("API key saved. Ask it to build, fix or explain something.")
 		return m, nil
 	}
+	if esc, ok := ParseShellEscape(text); ok {
+		m.pushHistory(text)
+		m.ta.Reset()
+		m.palette = nil
+		if m.popup != nil {
+			m.popup.Close()
+		}
+		return m.runShellEscape(esc)
+	}
 	if strings.HasPrefix(text, "/") {
+		name := text
+		if i := strings.IndexByte(text, ' '); i >= 0 {
+			name = text[:i]
+		}
+		// If the leading token is a discovered /skill (not a slash command), route
+		// to prompt submission so `<invoked_skills>` is injected into the user turn.
+		if !m.isKnownSlashCommand(name) && m.completion != nil {
+			if skills, err := m.completion.ResolveInvokedSkills(text); err == nil && len(skills) > 0 && skills[0].Token == name {
+				m.pushHistory(text)
+				return m.submitOrQueuePrompt(text)
+			}
+		}
 		m.pushHistory(text)
 		mm, cmd := m.runCommand(text)
 		return mm.(Model), cmd
 	}
 	m.pushHistory(text)
+	return m.submitOrQueuePrompt(text)
+}
+
+func (m Model) runShellEscape(esc ShellEscape) (Model, tea.Cmd) {
+	if m.shellEscape == nil {
+		m.note("shell escape is not configured in this session")
+		return m, nil
+	}
+	cfg := *m.shellEscape
+	return m, func() tea.Msg {
+		res, err := RunShellEscape(context.Background(), esc, cfg)
+		return shellEscapeDoneMsg{res: res, err: err}
+	}
+}
+
+func (m Model) submitOrQueuePrompt(text string) (Model, tea.Cmd) {
+	if m.running {
+		if m.promptQueue == nil {
+			m.promptQueue = runtime.NewPromptQueue()
+		}
+		if _, err := m.promptQueue.Enqueue(text); err != nil {
+			m.note("could not queue prompt: " + err.Error())
+			return m, nil
+		}
+		m.ta.Reset()
+		m.palette = nil
+		if m.popup != nil {
+			m.popup.Close()
+		}
+		var tcmd tea.Cmd
+		if m.toasts != nil {
+			_, tcmd = m.toasts.Info(fmt.Sprintf("queued (%d) — will send after current turn", m.promptQueue.Len()))
+		}
+		return m, tcmd
+	}
 	return m.runPrompt(text)
+}
+
+func (m Model) steerActiveTurn(msg string) (tea.Model, tea.Cmd) {
+	text := strings.TrimSpace(msg)
+	if text == "" {
+		m.note("usage: /steer <message> (or Alt+Enter while a turn is running)")
+		return m, nil
+	}
+	if !m.running {
+		m.note("no active turn to steer — send a normal prompt instead")
+		return m, nil
+	}
+	if m.turnCtrl == nil {
+		m.note("mid-turn steering is not available for this runner")
+		return m, nil
+	}
+	if err := m.turnCtrl.Steer(text); err != nil {
+		m.note("steer failed: " + err.Error())
+		if m.toasts != nil {
+			_, tcmd := m.toasts.Error(err.Error())
+			return m, tcmd
+		}
+		return m, nil
+	}
+	m.note("steering queued for after current tool batch: " + truncate(text, 80))
+	if m.toasts != nil {
+		_, tcmd := m.toasts.Success("steering active turn")
+		return m, tcmd
+	}
+	return m, nil
+}
+
+func (m Model) startBtw(question string) (tea.Model, tea.Cmd) {
+	q := strings.TrimSpace(question)
+	if q == "" {
+		m.note("usage: /btw <question>")
+		return m, nil
+	}
+	if m.turnCtrl == nil {
+		m.note("/btw side queries are not available for this runner")
+		return m, nil
+	}
+	if m.btwRunning {
+		m.note("a /btw side query is already running — wait for it to finish")
+		return m, nil
+	}
+	bctx, cancel := context.WithCancel(context.Background())
+	m.btwRunning = true
+	m.btwCancel = cancel
+	m.btwQuestion = q
+	m.btwBuf.Reset()
+	m.btwCh = m.turnCtrl.RunSideQuery(bctx, q)
+	return m, waitForBtwEvent(m.btwCh)
+}
+
+func waitForBtwEvent(ch <-chan SessionEvent) tea.Cmd {
+	return func() tea.Msg {
+		ev, ok := <-ch
+		if !ok {
+			return btwClosedMsg{}
+		}
+		return btwEventMsg{ev: ev}
+	}
+}
+
+func (m Model) handleBtwEvent(ev SessionEvent) (Model, tea.Cmd) {
+	switch e := ev.(type) {
+	case EvText:
+		m.btwBuf.WriteString(e.Text)
+		return m, waitForBtwEvent(m.btwCh)
+	case EvDone:
+		body := m.btwBuf.String()
+		if body == "" && e.Text != "" {
+			body = e.Text
+		}
+		m.finishBtw(body)
+		return m, nil
+	case EvErr:
+		msg := "side query failed: " + e.Err.Error()
+		if isCanceled(e.Err) {
+			msg = "(side query cancelled)"
+		}
+		m.finishBtw(msg)
+		return m, nil
+	default:
+		return m, waitForBtwEvent(m.btwCh)
+	}
+}
+
+func (m *Model) finishBtw(body string) {
+	if body == "" {
+		body = m.btwBuf.String()
+	}
+	m.entries = append(m.entries, entry{kind: entBtw, sub: m.btwQuestion, text: body})
+	m.btwBuf.Reset()
+	m.btwRunning = false
+	m.btwCancel = nil
+	m.btwCh = nil
+	m.btwQuestion = ""
 }
 
 // runPrompt dispatches a prompt to the model: the typed text, or a Markdown
 // slash command's body (EXT-8). It commits the previous turn to scrollback,
-// wraps any pasted text (CTX-9), and starts the turn.
+// wraps any pasted text (CTX-9), injects `<invoked_skills>`, bounded redacted
+// `@file` attachments, and queued `!!cmd` notes strictly into user-turn content
+// (preserving CTX-1 byte-stable system prefix), and starts the turn.
 func (m Model) runPrompt(text string) (Model, tea.Cmd) {
 	if m.running {
-		return m, nil // the next prompt waits for this turn; it stays in the input
+		return m, nil // callers use submitOrQueuePrompt to enqueue while running
 	}
-	if m.runner == nil {
+	if m.runner == nil && m.turnCtrl == nil {
 		m.note("no model is connected — run /login to add a Gemini API key")
 		return m, nil
 	}
+	// Build user-turn enrichments (CTX-1: system prefix stays byte-stable).
+	var prefixBlocks []string
+	var drainedNotes []string
+	if len(m.pendingShellNotes) > 0 {
+		drainedNotes = append([]string(nil), m.pendingShellNotes...)
+		prefixBlocks = append(prefixBlocks, drainedNotes...)
+	}
+	if m.completion != nil {
+		skills, err := m.completion.ResolveInvokedSkills(text)
+		if err != nil {
+			m.note("skill resolution failed: " + err.Error())
+			return m, nil
+		}
+		if len(skills) > 0 {
+			prefixBlocks = append(prefixBlocks, FormatInvokedSkillsBlock(skills))
+		}
+	}
+	mentions := ExtractFileMentions(text)
+	if len(mentions) > 0 && m.ws != nil {
+		home, _ := os.UserHomeDir()
+		attBlock, _, err := FormatFileAttachments(
+			m.ws, m.redactor, mentions, home,
+			DefaultAttachmentFileBytes, DefaultAttachmentTotalBytes,
+		)
+		if err != nil {
+			m.note("file attachment refused: " + err.Error())
+			if m.toasts != nil {
+				_, tcmd := m.toasts.Error(err.Error())
+				return m, tcmd
+			}
+			return m, nil
+		}
+		if attBlock != "" {
+			prefixBlocks = append(prefixBlocks, attBlock)
+		}
+	}
+	if len(drainedNotes) > 0 {
+		m.pendingShellNotes = nil
+	}
+
 	commit := m.commitThrough(len(m.entries)) // the previous turn goes to scrollback
 	m.entries = append(m.entries, entry{kind: entUser, text: text})
 	m.ta.Reset()
 	m.palette = nil
+	if m.popup != nil {
+		m.popup.Close()
+	}
 	m.running = true
 	m.turnUsage = false
 	m.cur.Reset()
@@ -587,9 +1482,16 @@ func (m Model) runPrompt(text string) (Model, tea.Cmd) {
 		}
 	}
 	m.pastes = nil
+	if len(prefixBlocks) > 0 {
+		forModel = strings.Join(prefixBlocks, "\n\n") + "\n\n" + forModel
+	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
-	m.evCh = m.runner(runCtx, forModel)
+	if m.turnCtrl != nil {
+		m.evCh = m.turnCtrl.Start(runCtx, forModel)
+	} else {
+		m.evCh = m.runner(runCtx, forModel)
+	}
 	return m, tea.Batch(commit, waitForEvent(m.evCh), secTick())
 }
 
@@ -689,7 +1591,7 @@ func (m Model) handleEvent(ev SessionEvent) (Model, tea.Cmd) {
 		// move, never the default.
 		m.approval = &approvalState{ev: e, opts: opts, idx: len(opts) - 1, at: time.Now()}
 		m.step = "waiting for your approval"
-		return m, nil // the pump resumes once the user answers
+		return m, m.notifyCmd(NotifyApproval, 0, "Gravity needs approval", e.Subject) // the pump resumes once the user answers
 	case EvDone:
 		if m.cur.Len() == 0 && e.Text != "" && !m.turnHasText() {
 			m.cur.WriteString(e.Text)
@@ -698,24 +1600,44 @@ func (m Model) handleEvent(ev SessionEvent) (Model, tea.Cmd) {
 		if !m.turnUsage {
 			m.sessionTokens += e.Tokens
 		}
+		elapsed := time.Since(m.turnStart)
+		wasCanceled := e.Outcome == "error" && strings.Contains(e.Reason, "context canceled")
 		switch {
-		case e.Outcome == "error" && strings.Contains(e.Reason, "context canceled"):
+		case wasCanceled:
 			m.entries = append(m.entries, entry{kind: entInterrupted})
 		case e.Outcome != "done" || e.Files > 0 || e.Verified != "":
 			d := e
 			m.entries = append(m.entries, entry{kind: entOutcome, out: &d})
 		}
 		m.endTurn()
-		return m, nil
+		var cmds []tea.Cmd
+		if !wasCanceled {
+			cmds = append(cmds, m.notifyCmd(NotifyTurnComplete, elapsed, "Gravity finished", m.currentSessionTitle()))
+		}
+		cmds = append(cmds, m.refreshStatuslineCmd())
+		if !wasCanceled && m.promptQueue != nil {
+			if next, ok := m.promptQueue.Pop(); ok {
+				m2, nextCmd := m.runPrompt(next.Text)
+				cmds = append(cmds, nextCmd)
+				return m2, batchNonNil(cmds...)
+			}
+		}
+		return m, batchNonNil(cmds...)
 	case EvErr:
 		m.finishText()
-		if isCanceled(e.Err) {
+		canceled := isCanceled(e.Err)
+		if canceled {
 			m.entries = append(m.entries, entry{kind: entInterrupted})
 		} else {
 			m.entries = append(m.entries, entry{kind: entError, errv: errViewOf(e.Err)})
 		}
 		m.endTurn()
-		return m, nil
+		var cmds []tea.Cmd
+		if !canceled {
+			cmds = append(cmds, m.notifyCmd(NotifyError, 0, "Gravity turn failed", e.Err.Error()))
+		}
+		cmds = append(cmds, m.refreshStatuslineCmd())
+		return m, batchNonNil(cmds...)
 	}
 	return m, nil
 }
@@ -996,6 +1918,17 @@ func (m Model) liveLines() []string {
 		}
 		top = append(top, strings.Split(m.md.render(clean(m.cur.String()), w, m.caps.NoColor), "\n")...)
 	}
+	if m.btwRunning {
+		if len(top) > 0 {
+			top = append(top, "")
+		}
+		top = append(top, m.st.Accent.Render("◐ btw: ")+m.st.Strong.Render(cleanLine(m.btwQuestion)))
+		if m.btwBuf != nil && m.btwBuf.Len() > 0 {
+			for _, l := range strings.Split(m.md.render(clean(m.btwBuf.String()), max(16, w-4), m.caps.NoColor), "\n") {
+				top = append(top, m.st.Dim.Render("  │ ")+l)
+			}
+		}
+	}
 	// A pending approval sits inline after the transcript, at the command it asks
 	// about (design main-approval).
 	if m.approval != nil {
@@ -1036,15 +1969,31 @@ func (m Model) animFrame() string {
 	return m.anim.RenderANSI(m.frame, m.caps)
 }
 
-// footerLines is the region pinned to the bottom: a pending approval, an open
-// picker or the palette, the running status line, the input box and the keybar.
+// footerLines is the region pinned to the bottom: toasts, an open modal/picker/
+// reverse-search/completion popup, the running status line, the input box and
+// the keybar.
 func (m Model) footerLines() []string {
 	var parts []string
+	if m.toasts != nil {
+		if tv := m.toasts.View(m.width(), m.caps, m.themeMode); tv != "" {
+			parts = append(parts, strings.Split(tv, "\n")...)
+		}
+	}
 	switch {
 	case m.phase == phasePlugins:
 		parts = append(parts, strings.Split(m.viewPlugins(), "\n")...)
+	case m.phase == phaseMCP && m.mcpPanel != nil:
+		parts = append(parts, strings.Split(m.mcpPanel.View(), "\n")...)
+	case m.phase == phaseResumePicker && m.resumePicker != nil:
+		parts = append(parts, strings.Split(m.resumePicker.View(), "\n")...)
+	case m.phase == phaseForkPicker && m.forkPicker != nil:
+		parts = append(parts, strings.Split(m.forkPicker.View(), "\n")...)
 	case m.picker != nil:
 		parts = append(parts, strings.Split(m.viewPicker(), "\n")...)
+	case m.reverseSearch != nil && m.reverseSearch.Active():
+		parts = append(parts, strings.Split(m.reverseSearch.View(m.width(), m.caps, m.themeMode), "\n")...)
+	case m.popup != nil && m.popup.Active():
+		parts = append(parts, strings.Split(m.popup.View(m.width(), m.caps, m.themeMode), "\n")...)
 	case len(m.palette) > 0:
 		parts = append(parts, strings.Split(m.viewPalette(), "\n")...)
 	}

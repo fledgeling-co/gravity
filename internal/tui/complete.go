@@ -729,6 +729,9 @@ func (p *CompletionPopup) ViewWithASCII(width int, caps theme.Caps, mode theme.M
 		}
 	}
 	right := SanitizeToastText(p.token.Raw)
+	if p.token.Kind == TriggerSlash && p.token.AtStart && p.token.Prefix == "" {
+		right = "type to filter"
+	}
 
 	vis := p.VisibleCount()
 	end := p.offset + vis

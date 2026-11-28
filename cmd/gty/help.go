@@ -62,6 +62,8 @@ func printHelp(group string, w io.Writer) int {
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "FLAGS")
+	fmt.Fprintln(w, "    -c, --continue                 Resume the most recent session in this directory")
+	fmt.Fprintln(w, "    -r, --resume[=<id|title>]      Resume a session (opens picker when no target is given)")
 	fmt.Fprintln(w, "    -p, --prompt=<text>            Run one task headless without the TUI")
 	fmt.Fprintln(w, "    --output-format=<fmt>          Headless output: text, json, stream-json")
 	fmt.Fprintln(w, "    --permission=<mode>            Permission mode: ask, accept-edits, auto, plan")

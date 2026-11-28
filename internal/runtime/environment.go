@@ -10,6 +10,7 @@ import (
 
 	"github.com/fledgeling-co/gravity/internal/config"
 	"github.com/fledgeling-co/gravity/internal/ext"
+	"github.com/fledgeling-co/gravity/internal/keyring"
 	"github.com/fledgeling-co/gravity/internal/mcp"
 	"github.com/fledgeling-co/gravity/internal/plugins"
 	"github.com/fledgeling-co/gravity/internal/sandbox"
@@ -67,10 +68,18 @@ func AssembleEnvironmentWithSandbox(cctx context.Context, cwd, mcpCfgPath string
 		contribs = store.Contributions()
 	}
 
-	// MCP: the config file's servers, plus every plugin's .mcp.json servers.
+	// MCP: the user config file's servers, plus every enabled plugin's .mcp.json
+	// servers, plus ONLY explicitly hash-approved project `.mcp.json` /
+	// `.gravity/mcp.json` servers (MCP-1..3). Disabled or unapproved project
+	// servers are never auto-connected.
 	cfg, err := mcp.LoadConfig(mcpCfgPath)
 	if err != nil || cfg == nil {
 		cfg = &mcp.Config{}
+	}
+	for i := range cfg.Servers {
+		if cfg.Servers[i].Scope == "" {
+			cfg.Servers[i].Scope = mcp.ScopeUser
+		}
 	}
 	for _, c := range contribs {
 		if c.MCPFile == "" {
@@ -78,22 +87,59 @@ func AssembleEnvironmentWithSandbox(cctx context.Context, cwd, mcpCfgPath string
 		}
 		if pc, err := mcp.LoadConfig(c.MCPFile); err == nil {
 			for _, s := range pc.Servers {
+				if s.Scope == "" {
+					s.Scope = mcp.ScopePlugin
+				}
 				_ = cfg.AddServer(s) // AddServer replaces on name collision
 			}
 		}
 	}
-	env.MCPDispatch, env.MCPDecls, env.mcpConns = LoadMCPSandboxed(cctx, cfg, baseEnv, sbxOpts)
+	var trust *mcp.TrustStore
+	if cwd != "" {
+		if proj, perr := mcp.DiscoverProjectServers(cwd); perr == nil && len(proj) > 0 {
+			if ts, terr := mcp.LoadTrustStore(mcp.DefaultTrustPath()); terr == nil {
+				trust = ts
+				for _, ps := range proj {
+					if ps.Config.Disabled {
+						continue
+					}
+					if mcp.CheckProjectApproval(trust, cwd, ps.Config) == nil {
+						ps.Config.Scope = mcp.ScopeProject
+						_ = cfg.AddServer(ps.Config)
+					}
+				}
+			}
+		}
+	}
+	var kr keyring.Keyring
+	if k, kerr := keyring.OS(); kerr == nil {
+		kr = k
+	}
+	dialOpts := mcp.DialOptions{Sandbox: sbxOpts, Keyring: kr}
+	env.MCPDispatch, env.MCPDecls, env.mcpConns = LoadMCPWithTrust(cctx, cfg, baseEnv, dialOpts, trust, cwd)
 	env.startIdleSweep(mcpIdleTimeout()) // EXT-2: stop idle stdio servers
 	// Above the defer threshold the full MCP set is not declared; the model gets
 	// tool_search + mcp_invoke and the tools move to a searchable index (EXT-3).
 	env.MCPDecls, env.MCPDeferred = applyMCPDeferral(env.MCPDecls)
 
-	// Skills: the workspace skill dirs, then each plugin's skill dirs. DiscoverSkills
-	// keeps the first of a duplicated name, so a workspace skill wins over a plugin's.
-	skillDirs := ext.SkillDirs(cwd, home)
-	for _, c := range contribs {
-		skillDirs = append(skillDirs, c.SkillDirs...)
+	// Skills: configured user/repo/extra/other-harness skill dirs, then each
+	// enabled plugin's skill dirs (EXT-13). DiscoverSkills keeps the first of a
+	// duplicated name, so a workspace/user skill wins over a plugin's.
+	var extraSkillDirs []string
+	discoverOther := false
+	if r, _ := config.Load(cwd, ""); r != nil {
+		if raw, gerr := r.Get("skills.extra_dirs"); gerr == nil {
+			extraSkillDirs = ext.ParseExtraSkillDirs(raw)
+		}
+		if raw, gerr := r.Get("skills.discover_other_harnesses"); gerr == nil && raw == "true" {
+			discoverOther = true
+		}
 	}
+	var pluginSkillDirs []string
+	for _, c := range contribs {
+		pluginSkillDirs = append(pluginSkillDirs, c.SkillDirs...)
+	}
+	skillDirs := ext.SkillDirsWithPlugins(cwd, home, extraSkillDirs, discoverOther, pluginSkillDirs)
 	env.Skills = ext.DiscoverSkills(skillDirs)
 	env.SkillsText = ext.FormatSkills(env.Skills)
 

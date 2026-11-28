@@ -121,6 +121,12 @@ func (m Model) extV2() ExtensionManagerV2 {
 
 // enterPlugins switches to the management panel, taking a fresh snapshot.
 func (m Model) enterPlugins() (tea.Model, tea.Cmd) {
+	return m.enterPluginsTab(tabExplore)
+}
+
+// enterPluginsTab opens the /plugins modal directly on the requested tab
+// (e.g. tabInstalled for /skills, tabMarketplaces for /marketplaces).
+func (m Model) enterPluginsTab(tab pluginsTab) (tea.Model, tea.Cmd) {
 	if m.ext == nil {
 		m.note("plugin management is not available in this session")
 		return m, nil
@@ -128,7 +134,7 @@ func (m Model) enterPlugins() (tea.Model, tea.Cmd) {
 	m.phase = phasePlugins
 	m.extStatus = ""
 	snap := m.ext.Snapshot()
-	snap.tab = tabExplore
+	snap.tab = tab
 	snap.cursor = 0
 	snap.search = ""
 	snap.searching = false
@@ -732,6 +738,10 @@ func (m Model) viewPlugins() string {
 
 	var rows []string
 	rows = append(rows, m.renderPluginsTabBar())
+	if m.extV2() != nil {
+		rows = append(rows, m.st.Dim.Render(fmt.Sprintf("  %d marketplaces · %d plugins · %d skills",
+			len(m.extSnap.Marketplaces), len(m.extSnap.Plugins), len(m.extSnap.Skills))))
+	}
 
 	if m.extSnap.tab != tabDoctor && (m.extSnap.searching || m.extSnap.search != "") {
 		q := sanitizeCell(m.extSnap.search, 60)
@@ -864,7 +874,7 @@ func (m Model) renderMarketplacesTab() []string {
 		if m.extSnap.search != "" {
 			return []string{m.st.Dim.Render("  no marketplaces match filter")}
 		}
-		return []string{m.st.Dim.Render("  none added — gty marketplace add <git-url-or-path>")}
+		return []string{m.st.Dim.Render("  no marketplaces added — gty marketplace add <git-url-or-path>")}
 	}
 	start, end := listWindow(m.extSnap.cursor, len(items), m.extListBudget())
 	rows := make([]string, 0, end-start+1)

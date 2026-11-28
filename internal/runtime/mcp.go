@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/fledgeling-co/gravity/internal/config"
+	"github.com/fledgeling-co/gravity/internal/keyring"
 	"github.com/fledgeling-co/gravity/internal/mcp"
 	"github.com/fledgeling-co/gravity/internal/tools"
 )
@@ -40,12 +41,21 @@ type lazyConn struct {
 	mu          sync.Mutex
 	cfg         mcp.ServerConfig
 	baseEnv     []string
-	sandboxOpts mcp.SandboxOptions
+	dialOpts    mcp.DialOptions
+	trust       *mcp.TrustStore
+	repoRoot    string
 	manifestDir string
 	cli         mcp.Client
 	lastUsed    time.Time
 	http        bool
 	revalidated bool
+}
+
+func (lc *lazyConn) dial(ctx context.Context) (mcp.Client, error) {
+	if lc.cfg.Scope == mcp.ScopeProject {
+		return mcp.DialProjectServer(ctx, lc.trust, lc.repoRoot, lc.cfg, lc.baseEnv, lc.dialOpts)
+	}
+	return mcp.DialServerWithOptions(ctx, lc.cfg, lc.baseEnv, lc.dialOpts)
 }
 
 // call dials the server if needed, marks it used, and runs the tool. On the first
@@ -55,7 +65,7 @@ type lazyConn struct {
 func (lc *lazyConn) call(ctx context.Context, remote string, args map[string]any) (string, bool, error) {
 	lc.mu.Lock()
 	if lc.cli == nil {
-		c, err := mcp.DialServerSandboxed(ctx, lc.cfg, lc.baseEnv, lc.sandboxOpts)
+		c, err := lc.dial(ctx)
 		if err != nil {
 			lc.mu.Unlock()
 			return "", false, err
@@ -108,17 +118,43 @@ func LoadMCP(ctx context.Context, cfg *mcp.Config, baseEnv []string) (dispatch m
 // LoadMCPSandboxed is LoadMCP with explicit OS sandbox options enforced on
 // spawned stdio MCP servers (SBX-6).
 func LoadMCPSandboxed(ctx context.Context, cfg *mcp.Config, baseEnv []string, opts mcp.SandboxOptions) (dispatch map[string]mcpRoute, decls []tools.FunctionDeclaration, conns []MCPConn) {
+	var kr keyring.Keyring
+	if k, err := keyring.OS(); err == nil {
+		kr = k
+	}
+	return LoadMCPWithTrust(ctx, cfg, baseEnv, mcp.DialOptions{Sandbox: opts, Keyring: kr}, nil, "")
+}
+
+// LoadMCPWithTrust loads enabled MCP servers using explicit dial options
+// (sandbox, keyring-backed header/OAuth resolution) and fails closed on any
+// project-scoped server without hash-matched approval in trust (MCP-1..3, SBX-6).
+func LoadMCPWithTrust(ctx context.Context, cfg *mcp.Config, baseEnv []string, dialOpts mcp.DialOptions, trust *mcp.TrustStore, repoRoot string) (dispatch map[string]mcpRoute, decls []tools.FunctionDeclaration, conns []MCPConn) {
 	dispatch = map[string]mcpRoute{}
 	if cfg == nil {
 		return dispatch, nil, nil
 	}
 	manifestDir := config.ConfigDir()
 	for _, sc := range cfg.Servers {
-		lc := &lazyConn{cfg: sc, baseEnv: baseEnv, sandboxOpts: opts, manifestDir: manifestDir}
+		if sc.Disabled {
+			continue
+		}
+		if sc.Scope == mcp.ScopeProject {
+			if err := mcp.CheckProjectApproval(trust, repoRoot, sc); err != nil {
+				continue
+			}
+		}
+		lc := &lazyConn{
+			cfg:         sc,
+			baseEnv:     baseEnv,
+			dialOpts:    dialOpts,
+			trust:       trust,
+			repoRoot:    repoRoot,
+			manifestDir: manifestDir,
+		}
 		var defs []mcp.ToolDef
 		if sc.Transport == mcp.HTTP {
 			// HTTP never forks: dial now, list, and hold the client live.
-			client, err := mcp.DialServerSandboxed(ctx, sc, baseEnv, opts)
+			client, err := lc.dial(ctx)
 			if err != nil {
 				continue
 			}
@@ -136,7 +172,7 @@ func LoadMCPSandboxed(ctx context.Context, cfg *mcp.Config, baseEnv []string, op
 		} else {
 			// stdio cold: dial once to learn the tools, cache them, then close —
 			// the process is re-forked lazily on the first tool call, not held.
-			client, err := mcp.DialServerSandboxed(ctx, sc, baseEnv, opts)
+			client, err := lc.dial(ctx)
 			if err != nil {
 				continue
 			}

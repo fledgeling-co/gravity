@@ -8,13 +8,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/fledgeling-co/gravity/internal/account"
 	"github.com/fledgeling-co/gravity/internal/cli"
 	gctx "github.com/fledgeling-co/gravity/internal/ctx"
 	"github.com/fledgeling-co/gravity/internal/edit"
@@ -24,7 +21,6 @@ import (
 	"github.com/fledgeling-co/gravity/internal/prompt"
 	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/session"
-	"github.com/fledgeling-co/gravity/internal/theme"
 	"github.com/fledgeling-co/gravity/internal/tools"
 	"github.com/fledgeling-co/gravity/internal/tui"
 )
@@ -402,9 +398,13 @@ func firstNonEmpty(vals ...string) string {
 }
 
 // launchResumedSessionTUI opens the target session as writer, loads its saved
-// history into a fresh tuiConvo, wires the live TUI runner onto that session,
+// history into a fresh tuiConvo, wires the full Wave 1 TUI onto that session,
 // and starts the Bubble Tea program (SESS-9).
 func launchResumedSessionTUI(root, cwd string, target session.Summary) int {
+	return launchResumedSessionTUIWithSplash(root, cwd, target, !splashEnabled())
+}
+
+func launchResumedSessionTUIWithSplash(root, cwd string, target session.Summary, noSplash bool) int {
 	workDir := cwd
 	if target.WorkDir != "" {
 		if fi, err := os.Stat(target.WorkDir); err == nil && fi.IsDir() {
@@ -429,134 +429,10 @@ func launchResumedSessionTUI(root, cwd string, target session.Summary) int {
 		_ = json.Unmarshal(data, &restored)
 	}
 
-	modelID := defaultModelID()
-	mcpEnv := buildEnvironment(workDir)
-	var curMode, curModel, curThink atomic.Value
-	curMode.Store(defaultPermission())
-	curModel.Store(modelID)
-	curThink.Store(string(sessionThinking()))
-	modeOf := func() string { return curMode.Load().(string) }
-	modelOf := func() string { return curModel.Load().(string) }
-	thinkOf := func() string { return curThink.Load().(string) }
-	settings := tuiSettings{mode: modeOf, model: modelOf, think: thinkOf}
-
-	convo := newTuiConvo(workDir)
-	applyRestoredHistory(convo, restored)
-	cleanup := func() {
-		convo.closeSession()
-		mcpEnv.Close()
-	}
+	opts, cleanup := buildTUIOptions(workDir, opened, restored)
 	defer cleanup()
 
-	attachResumed := func(r tui.Runner) tui.Runner {
-		// tuiRunner/tuiDriveRunner start a fresh empty session on convo; swap
-		// it cleanly to the resumed session and discard the unused empty dir.
-		_, tempID := convo.activeSession()
-		convo.setSession(opened)
-		if tempID != "" && tempID != opened.ID {
-			_ = session.Delete(session.DefaultRoot(), tempID)
-		}
-		return r
-	}
-
-	keySink := func(key string) (tui.Runner, error) {
-		if err := storeAPIKey(key); err != nil {
-			return nil, err
-		}
-		factory := func(id string, allowExternal bool) (model.Transport, error) {
-			return apiKeyTransport(mcpEnv, id, key, allowExternal && webSearchEnabled())
-		}
-		if _, err := factory(modelOf(), true); err != nil {
-			return nil, err
-		}
-		return attachResumed(tuiRunner(workDir, factory, mcpEnv, nil, settings, convo)), nil
-	}
-
-	reg := model.NewRegistry()
-	var choices []tui.ModelChoice
-	for _, md := range reg.List() {
-		choices = append(choices, tui.ModelChoice{ID: md.ID, Detail: md.Description})
-	}
-	thinkLevels := func(id string) []string {
-		if md, ok := reg.Get(id); ok {
-			out := make([]string, 0, len(md.Levels))
-			for _, l := range md.Levels {
-				out = append(out, string(l))
-			}
-			return out
-		}
-		return []string{"low", "medium", "high"}
-	}
-
-	opts := []tui.Option{
-		tui.WithThemeMode(theme.Mode(setting("theme"))),
-		tui.WithContext(modelID, modeOf(), workDir),
-		tui.WithExtensions(newExtManager(workDir)),
-		tui.WithKeyEntry(keySink),
-		tui.WithCommandInfo(commandInfo(workDir, modelOf, convo)),
-		tui.WithModeControl(modeOf(), func(s string) { curMode.Store(s) }),
-		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),
-		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }),
-		tui.WithRewind(convo.rewind),
-		tui.WithClear(convo.clear),
-		tui.WithCommands(markdownCommands(mcpEnv)),
-	}
-
-	store, _ := account.Load(accountsPath())
-	active, hasActive := account.Account{}, false
-	if store != nil {
-		active, hasActive = store.Active()
-	}
-	choice := resolveBackend(active, hasActive, selectedBackend)
-	if choice.Blocked == "" {
-		if choice.Mode == account.Subscription && driveAgyEnabled() {
-			r, driveCleanup := tuiDriveRunner(workDir, settings, convo)
-			defer driveCleanup()
-			opts = append(opts, tui.WithRunner(attachResumed(r)))
-		} else if choice.Mode == account.Subscription {
-			res := buildSubscriptionTransport(modelID, runSurface(mcpEnv, modelID))
-			if res.TOSViolation && hasActive && store.MarkTOSDisabled(active.ID) {
-				_ = store.Save(accountsPath())
-			}
-			if res.Blocked == "" {
-				var subMu sync.Mutex
-				subs := map[string]model.Transport{modelID: res.Transport}
-				newTransport := func(id string, _ bool) (model.Transport, error) {
-					subMu.Lock()
-					defer subMu.Unlock()
-					if t, ok := subs[id]; ok {
-						return t, nil
-					}
-					r := buildSubscriptionTransport(id, runSurface(mcpEnv, id))
-					if r.Blocked != "" {
-						return nil, fmt.Errorf("%s", r.Blocked)
-					}
-					subs[id] = r.Transport
-					return r.Transport, nil
-				}
-				var failover func(error) (model.Transport, string)
-				if hasActive {
-					applyConfigFailover(store)
-					failover = buildFailover(store, active.ID, func(id string) (model.Transport, error) {
-						return newTransport(id, true)
-					})
-				}
-				opts = append(opts, tui.WithRunner(attachResumed(tuiRunner(workDir, newTransport, mcpEnv, failover, settings, convo))))
-			}
-		} else if apiKey := resolveAPIKey(); apiKey != "" {
-			newTransport := func(id string, allowExternal bool) (model.Transport, error) {
-				return apiKeyTransport(mcpEnv, id, apiKey, allowExternal && webSearchEnabled())
-			}
-			opts = append(opts, tui.WithRunner(attachResumed(tuiRunner(workDir, newTransport, mcpEnv, nil, settings, convo))))
-		}
-	}
-
-	// Ensure the resumed session stays attached even when no backend runner was wired yet.
-	if cur, _ := convo.activeSession(); cur == nil {
-		convo.setSession(opened)
-	}
-
-	p := tea.NewProgram(tui.New(!splashEnabled(), opts...))
+	p := tea.NewProgram(tui.New(noSplash, opts...), tea.WithReportFocus())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitError

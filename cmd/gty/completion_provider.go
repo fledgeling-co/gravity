@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/fledgeling-co/gravity/internal/config"
 	"github.com/fledgeling-co/gravity/internal/ext"
 	"github.com/fledgeling-co/gravity/internal/plugins"
 	"github.com/fledgeling-co/gravity/internal/redact"
@@ -499,18 +500,38 @@ func newCompletionProvider(ctx context.Context, cwd string, env *runtime.Environ
 	ws, _ := workspace.New(cwd)
 	home, _ := os.UserHomeDir()
 
-	// Build skill sources in precedence order: user > repo > installed plugins
-	// (with plugin namespace preserved so /plugin:skill works alongside /skill).
+	// Build skill sources in precedence order: user > repo > extra/other-harness
+	// dirs (EXT-13) > enabled installed plugins (with plugin namespace preserved
+	// so /plugin:skill works alongside /skill).
+	var extraDirs []string
+	discoverOther := false
+	if r, _ := config.Load(cwd, selectedConfig); r != nil {
+		if raw, err := r.Get("skills.extra_dirs"); err == nil {
+			extraDirs = ext.ParseExtraSkillDirs(raw)
+		}
+		if raw, err := r.Get("skills.discover_other_harnesses"); err == nil && raw == "true" {
+			discoverOther = true
+		}
+	}
+	baseDirs := ext.SkillDirsWithOptions(cwd, home, extraDirs, discoverOther)
 	var sources []ext.SkillSource
-	for i, dir := range ext.SkillDirs(cwd, home) {
+	for i, dir := range baseDirs {
 		src := "repo"
-		if i == 0 {
+		switch {
+		case i == 0 && home != "" && strings.HasPrefix(dir, home):
 			src = "user"
+		case strings.Contains(dir, ".claude") || strings.Contains(dir, ".codex") || strings.Contains(dir, ".gemini"):
+			src = "harness"
+		case cwd != "" && !strings.HasPrefix(dir, cwd):
+			src = "extra"
 		}
 		sources = append(sources, ext.SkillSource{Dir: dir, Source: src})
 	}
 	if store != nil {
 		for _, installed := range store.Plugins {
+			if !installed.Enabled {
+				continue
+			}
 			contrib, err := plugins.Resolve(installed.Root)
 			if err != nil {
 				continue

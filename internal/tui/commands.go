@@ -1,21 +1,23 @@
 package tui
 
 import (
+	"context"
 	"fmt"
-
-	"github.com/charmbracelet/lipgloss"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // Slash commands (TUI-14): the palette's command set, its filter, and the
 // dispatch from a submitted "/command arg" to an action. The command names come
-// from the glyph registry (the single source), plus the few the TUI owns
-// directly (/login, /marketplaces, /clear, /quit). A command either acts in the
-// model here or, for one backed by cmd-layer data, is answered by the injected
-// info provider and shown in a panel — never sent to the model as a prompt.
+// from the glyph registry (the single source), plus the commands the TUI owns
+// directly. A command either acts in the model here or, for one backed by
+// cmd-layer data, is answered by the injected info provider and shown in a
+// panel — never sent to the model as a prompt.
 
 // commandHelp is the one-line help shown in the palette and the /help panel.
 var commandHelp = map[string]string{
@@ -26,9 +28,16 @@ var commandHelp = map[string]string{
 	"/think":        "set the thinking level",
 	"/usage":        "remaining quota and credits",
 	"/cost":         "this session's tokens and cost",
+	"/context":      "inspect working-view token breakdown",
+	"/copy":         "copy the last assistant reply",
+	"/theme":        "switch between auto, light and dark themes",
 	"/account":      "the signed-in account",
-	"/mcp":          "MCP servers and their tools",
+	"/mcp":          "manage MCP servers and their tools",
 	"/policy":       "check what policy allows: /policy <command>",
+	"/permissions":  "inspect active permission rules",
+	"/hooks":        "inspect configured lifecycle hooks",
+	"/doctor":       "run environment and integration diagnostics",
+	"/status":       "show active session, model and sandbox status",
 	"/plugins":      "manage plugins",
 	"/skills":       "list available skills",
 	"/marketplaces": "manage plugin marketplaces",
@@ -36,9 +45,13 @@ var commandHelp = map[string]string{
 	"/jobs":         "background jobs",
 	"/agents":       "subagents",
 	"/plan":         "the current todo list",
-	"/fork":         "fork this session",
+	"/rename":       "rename this session and update the window title",
+	"/fork":         "fork this session (supports --pick or turn number)",
+	"/export":       "export this session to markdown or zip",
 	"/rewind":       "undo the last turn's edits and conversation",
-	"/resume":       "continue the previous session in this directory",
+	"/resume":       "continue a previous session (opens picker with no arg)",
+	"/btw":          "ask a read-only side question without interrupting the active turn",
+	"/steer":        "redirect the active turn after the current tool batch",
 	"/clear":        "clear the conversation",
 	"/quit":         "quit gravity",
 	"/research":     "deep research, in the background (needs billing)",
@@ -52,7 +65,11 @@ var commandHelp = map[string]string{
 
 // ownCommands are the commands the TUI dispatches directly (not in the glyph
 // registry, which lists the model/session commands).
-var ownCommands = []string{"/login", "/marketplaces", "/clear", "/quit"}
+var ownCommands = []string{
+	"/login", "/marketplaces", "/clear", "/quit",
+	"/rename", "/export", "/context", "/copy", "/theme",
+	"/btw", "/steer", "/doctor", "/status", "/permissions", "/hooks",
+}
 
 // allCommands is the sorted union of the glyph registry and the TUI's own
 // commands, computed once.
@@ -128,8 +145,68 @@ func commonPrefix(cmds []string) string {
 	return p
 }
 
-// refreshPalette recomputes the command palette and keeps the selection in range.
+// isKnownSlashCommand reports whether name (e.g. "/mcp") is a built-in, TUI,
+// or Markdown slash command. Used so `/skill-name ...` at position 0 routes to
+// prompt submission with `<invoked_skills>` instead of "unknown command" (TUI-20).
+func (m Model) isKnownSlashCommand(name string) bool {
+	if _, ok := commandHelp[name]; ok {
+		return true
+	}
+	if name == "/key" {
+		return true
+	}
+	if _, ok := m.mdCommands[name]; ok {
+		return true
+	}
+	return false
+}
+
+// refreshPalette recomputes the completion popup (when CompletionProvider is
+// wired) or the legacy command palette, keeping selection in range.
 func (m *Model) refreshPalette() {
+	if m.completion != nil && m.popup != nil && !m.showKeyEntry() {
+		val := m.ta.Value()
+		tok, ok := ExtractCompletionToken(val, m.cursorRune())
+		if !ok {
+			m.popup.Close()
+			m.palette = nil
+			m.paletteIdx = 0
+			return
+		}
+		// Do not hijack arguments to a built-in/Markdown slash command (e.g.
+		// `/policy rm -rf /` or `/export md /tmp/out.md`) as mid-prompt `/`
+		// skill completions.
+		if tok.Kind == TriggerSlash && !tok.AtStart {
+			trimmed := strings.TrimLeft(val, " \t\n")
+			if strings.HasPrefix(trimmed, "/") {
+				if sp := strings.IndexAny(trimmed, " \t\n"); sp > 0 && m.isKnownSlashCommand(trimmed[:sp]) {
+					m.popup.Close()
+					m.palette = nil
+					m.paletteIdx = 0
+					return
+				}
+			}
+		}
+		var items []CompletionItem
+		switch tok.Kind {
+		case TriggerSlash:
+			items = m.completion.CompleteSlash(tok.Prefix, tok.AtStart)
+		case TriggerFile:
+			items = m.completion.CompleteFile(tok.Prefix, tok.IncludeIgnored)
+		}
+		m.popup.Open(tok, items)
+		if tok.Kind == TriggerSlash && tok.AtStart && !strings.ContainsRune(m.ta.Value(), ' ') {
+			m.palette = make([]string, len(items))
+			for i, it := range items {
+				m.palette[i] = it.Label
+			}
+			m.paletteIdx = m.popup.Index()
+		} else {
+			m.palette = nil
+			m.paletteIdx = 0
+		}
+		return
+	}
 	m.palette = matchCommandsIn(m.ta.Value(), m.mdCommandNames())
 	if m.paletteIdx >= len(m.palette) {
 		m.paletteIdx = 0
@@ -146,6 +223,9 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 	}
 	m.ta.Reset()
 	m.palette = nil
+	if m.popup != nil {
+		m.popup.Close()
+	}
 
 	switch name {
 	case "/help":
@@ -158,15 +238,209 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 		m.capturingKey = true
 		m.authStatus = ""
 		return m, nil
-	case "/plugins", "/skills", "/marketplaces":
+	case "/plugins":
 		return m.enterPlugins()
+	case "/skills":
+		return m.enterPluginsTab(tabInstalled)
+	case "/marketplaces":
+		return m.enterPluginsTab(tabMarketplaces)
+	case "/mcp":
+		if m.mcpMgr != nil {
+			m.mcpPanel = NewMCPPanel(
+				m.mcpMgr,
+				WithMCPPanelSize(m.width(), m.h),
+				WithMCPPanelTheme(m.caps, m.themeMode),
+			)
+			m.phase = phaseMCP
+			return m, m.mcpPanel.Init()
+		}
+	case "/rename":
+		if m.sessions == nil {
+			m.note("session rename is not available in this session")
+			return m, nil
+		}
+		if strings.TrimSpace(arg) == "" {
+			cur := m.currentSessionTitle()
+			if cur == "" {
+				m.note("usage: /rename <title>")
+			} else {
+				m.note("session title: " + cur + " — pass /rename <new title> to change it")
+			}
+			return m, nil
+		}
+		if err := m.sessions.Rename(arg); err != nil {
+			m.note("rename failed: " + err.Error())
+			return m, nil
+		}
+		m.sessionTitle = m.sessions.Title()
+		if m.sessionTitle == "" {
+			m.sessionTitle = strings.TrimSpace(arg)
+		}
+		m.note("renamed session: " + m.sessionTitle)
+		return m, WindowTitleCmd(m.setWindowTitle, m.sessionTitle, m.repoName)
+	case "/resume":
+		if m.sessions != nil {
+			if m.running {
+				m.note("cannot resume while a turn is running — press esc to stop it first")
+				return m, nil
+			}
+			if arg != "" {
+				msg, err := m.sessions.Resume(arg)
+				if err != nil {
+					m.note("resume failed: " + err.Error())
+					return m, nil
+				}
+				m.sessionTitle = m.sessions.Title()
+				m.note(msg)
+				return m, WindowTitleCmd(m.setWindowTitle, m.sessionTitle, m.repoName)
+			}
+			p := NewResumePicker(
+				m.sessions,
+				WithPickerWorkspace(m.cwd),
+				WithPickerTheme(m.caps, m.themeMode),
+				WithPickerSize(m.width(), m.h),
+			)
+			m.resumePicker = &p
+			m.phase = phaseResumePicker
+			return m, m.resumePicker.Init()
+		}
+	case "/fork":
+		if m.sessions != nil {
+			fields := strings.Fields(arg)
+			pickMode := false
+			atTurn := 0
+			var nameParts []string
+			for _, f := range fields {
+				if f == "--pick" || f == "-p" {
+					pickMode = true
+					continue
+				}
+				if atTurn == 0 && len(nameParts) == 0 {
+					if n, err := strconv.Atoi(f); err == nil && n > 0 {
+						atTurn = n
+						continue
+					}
+				}
+				nameParts = append(nameParts, f)
+			}
+			forkName := strings.Join(nameParts, "-")
+			if pickMode {
+				fp, ok := m.sessions.(ForkTurnProvider)
+				if !ok {
+					m.note("interactive turn picker is not available in this session")
+					return m, nil
+				}
+				turns, err := fp.Turns()
+				if err != nil {
+					m.note("fork --pick failed: " + err.Error())
+					return m, nil
+				}
+				if len(turns) == 0 {
+					m.note("no turns to pick from yet — send a prompt first")
+					return m, nil
+				}
+				p := NewForkTurnPicker(
+					turns,
+					WithPickerTheme(m.caps, m.themeMode),
+					WithPickerSize(m.width(), m.h),
+				)
+				m.forkPicker = &p
+				m.forkPendingName = forkName
+				m.phase = phaseForkPicker
+				return m, m.forkPicker.Init()
+			}
+			msg, err := m.sessions.Fork(atTurn, forkName)
+			if err != nil {
+				m.note("fork failed: " + err.Error())
+			} else {
+				m.note(msg)
+			}
+			return m, nil
+		}
+	case "/export":
+		if m.sessions == nil {
+			m.note("session export is not available in this session")
+			return m, nil
+		}
+		format, dest := parseExportArgs(arg)
+		written, err := m.sessions.Export(format, dest)
+		if err != nil {
+			m.note("export failed: " + err.Error())
+		} else {
+			m.note("exported session → " + written)
+		}
+		return m, nil
+	case "/context":
+		if m.sessions != nil {
+			stats := m.sessions.ContextBreakdown()
+			m.note(RenderContextBreakdown(m.st, stats, m.width()))
+			return m, nil
+		}
+		m.note(fmt.Sprintf("context %d%% of the working-view budget (%d tokens this session)", m.contextPct, m.sessionTokens))
+		return m, nil
+	case "/copy":
+		text, ok := m.LastAssistantText()
+		if !ok {
+			m.note("nothing to copy — no assistant reply yet")
+			return m, nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		method, err := CopyToClipboard(ctx, text, m.copyOpts)
+		if err != nil {
+			m.note("copy failed: " + err.Error())
+			if m.toasts != nil {
+				_, tcmd := m.toasts.Error(err.Error())
+				return m, tcmd
+			}
+			return m, nil
+		}
+		msg := fmt.Sprintf("copied last reply (%d bytes via %s)", len(text), method)
+		m.note(msg)
+		if m.toasts != nil {
+			_, tcmd := m.toasts.Success(msg)
+			return m, tcmd
+		}
+		return m, nil
+	case "/theme":
+		if arg == "" {
+			cur := m.themeMode
+			if cur == "" {
+				cur = "auto"
+			}
+			m.note(fmt.Sprintf("theme: %s — use /theme auto, /theme light, or /theme dark", cur))
+			return m, nil
+		}
+		resolved, err := m.ApplyTheme(arg)
+		if err != nil {
+			m.note(err.Error())
+			return m, nil
+		}
+		parsed, _ := ParseThemeMode(arg)
+		m.themeMode = parsed
+		if m.themePersist != nil {
+			if perr := m.themePersist(string(parsed)); perr != nil {
+				m.note(fmt.Sprintf("theme switched to %s (could not save preference: %v)", resolved, perr))
+				return m, nil
+			}
+		}
+		m.note(fmt.Sprintf("theme: %s", resolved))
+		return m, nil
+	case "/btw":
+		return m.startBtw(arg)
+	case "/steer":
+		return m.steerActiveTurn(arg)
 	case "/clear":
 		if m.running {
 			m.note("cannot clear while a turn is running — press esc to stop it first")
 			return m, nil
 		}
-		if m.clear != nil {
-			if err := m.clear(); err != nil {
+		clearFn := m.clear
+		if clearFn == nil && m.sessions != nil {
+			clearFn = m.sessions.Clear
+		}
+		if clearFn != nil {
+			if err := clearFn(); err != nil {
 				m.note("clear failed: " + err.Error())
 				return m, nil
 			}
@@ -174,6 +448,11 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 		m.entries = m.entries[:m.committed]
 		m.cur.Reset()
 		m.pastes = nil
+		m.pendingShellNotes = nil
+		if m.promptQueue != nil {
+			m.promptQueue.Clear()
+		}
+		m.sessionTitle = ""
 		m.sessionTokens = 0
 		m.sessionCost = 0
 		m.priced = false
@@ -181,9 +460,9 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 		m.autoApprove = false
 		m.turnUsage = false
 		m.note("cleared — conversation reset; scrollback above stays intact")
-		return m, nil
+		return m, WindowTitleCmd(m.setWindowTitle, "", m.repoName)
 	case "/quit":
-		return m, tea.Quit
+		return m, m.quitCmd()
 	case "/mode":
 		if arg == "" {
 			return m.openPicker(m.modePicker()), nil
@@ -330,4 +609,23 @@ func (m Model) supportsThink(level string) bool {
 		}
 	}
 	return false
+}
+
+// parseExportArgs splits `/export [md|zip] [dest]` or `/export <path>`.
+func parseExportArgs(arg string) (format, dest string) {
+	fields := strings.Fields(arg)
+	if len(fields) == 0 {
+		return "md", ""
+	}
+	first := strings.ToLower(fields[0])
+	switch first {
+	case "md", "markdown", "zip":
+		format = first
+		if len(fields) > 1 {
+			dest = strings.Join(fields[1:], " ")
+		}
+		return format, dest
+	default:
+		return "", strings.TrimSpace(arg)
+	}
 }

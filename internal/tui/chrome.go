@@ -73,8 +73,13 @@ func (m Model) bottomShelf(narrow bool) string {
 }
 
 // frame draws a full-width rounded box around body lines, with a title on the
-// top-left rule, a shelf on the top-right and one on the bottom-right.
+// top-left rule, a shelf on the top-right and optional left/right shelves on
+// the bottom rule.
 func (m Model) boxed(title, right, bottom string, body []string, titleStyle lipgloss.Style) string {
+	return m.boxedWithBottomLeft(title, right, "", bottom, body, titleStyle)
+}
+
+func (m Model) boxedWithBottomLeft(title, right, bottomLeft, bottom string, body []string, titleStyle lipgloss.Style) string {
 	w := m.width()
 	inner := w - 4
 	border := m.st.Accent
@@ -85,6 +90,10 @@ func (m Model) boxed(title, right, bottom string, body []string, titleStyle lipg
 	r := ""
 	if right != "" {
 		r = " " + right + " "
+	}
+	bl := ""
+	if bottomLeft != "" {
+		bl = " " + bottomLeft + " "
 	}
 	b := ""
 	if bottom != "" {
@@ -103,15 +112,51 @@ func (m Model) boxed(title, right, bottom string, body []string, titleStyle lipg
 		}
 		out = append(out, border.Render("│ ")+line+strings.Repeat(" ", max0(inner-lipgloss.Width(line)))+border.Render(" │"))
 	}
-	botFill := w - 2 - lipgloss.Width(b) - 1
-	out = append(out, border.Render("╰"+strings.Repeat("─", max0(botFill)))+m.st.Dim.Render(b)+border.Render("─╯"))
+	if bl != "" {
+		// Reserve space for "╰─" (2), bl, at least 1 fill dash, b, "─╯" (2).
+		maxBL := w - 5 - lipgloss.Width(b)
+		if maxBL < 6 {
+			bl = ""
+		} else if lipgloss.Width(bl) > maxBL {
+			bl = " " + ansi.Truncate(bottomLeft, maxBL-3, "…") + " "
+		}
+	}
+	if bl != "" {
+		botFill := w - 4 - lipgloss.Width(bl) - lipgloss.Width(b)
+		out = append(out, border.Render("╰─")+m.st.Dim.Render(bl)+border.Render(strings.Repeat("─", max0(botFill)))+m.st.Dim.Render(b)+border.Render("─╯"))
+	} else {
+		botFill := w - 2 - lipgloss.Width(b) - 1
+		out = append(out, border.Render("╰"+strings.Repeat("─", max0(botFill)))+m.st.Dim.Render(b)+border.Render("─╯"))
+	}
 	return strings.Join(out, "\n")
+}
+
+// bottomLeftShelf renders the always-visible Wave 1 statusline metadata on the
+// input box's bottom-left rule: git branch, active session title, queued prompt
+// count, and optional sandboxed ui.statusline_command output (TUI-28).
+func (m Model) bottomLeftShelf(narrow bool) string {
+	var parts []string
+	if br := cleanLine(strings.TrimSpace(m.gitBranch)); br != "" {
+		parts = append(parts, "git:"+truncate(br, 20))
+	}
+	if title := cleanLine(strings.TrimSpace(m.currentSessionTitle())); title != "" && !narrow {
+		parts = append(parts, truncate(title, 24))
+	}
+	if m.promptQueue != nil {
+		if n := m.promptQueue.Len(); n > 0 {
+			parts = append(parts, fmt.Sprintf("+%d queued", n))
+		}
+	}
+	if c := cleanLine(strings.TrimSpace(m.statuslineCustom)); c != "" {
+		parts = append(parts, truncate(c, 40))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // inputBox renders the prompt input inside its frame with the shelves.
 func (m Model) inputBox(body []string) string {
 	narrow := m.width() < narrowWidth
-	return m.boxed(modeChip(m.mode, narrow), m.rightShelf(narrow), m.bottomShelf(narrow), body, m.st.Accent)
+	return m.boxedWithBottomLeft(modeChip(m.mode, narrow), m.rightShelf(narrow), m.bottomLeftShelf(narrow), m.bottomShelf(narrow), body, m.st.Accent)
 }
 
 // keybar is the dim key-hint row under the input; after a first Esc on a

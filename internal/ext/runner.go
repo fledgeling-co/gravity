@@ -139,10 +139,33 @@ func (h *Hooks) Run(ctx context.Context, e HookEvent, input HookInput) HookDecis
 
 // Any reports whether any hook is registered.
 func (h *Hooks) Any() bool {
+	if h == nil {
+		return false
+	}
 	for _, entries := range h.byEvent {
 		if len(entries) > 0 {
 			return true
 		}
 	}
 	return false
+}
+
+// Summary returns deterministic human-readable lines describing all registered
+// lifecycle hooks for `/hooks` inspection (TUI-29).
+func (h *Hooks) Summary() []string {
+	if h == nil {
+		return nil
+	}
+	order := []HookEvent{PreTool, PostTool, UserPrompt, Stop}
+	var out []string
+	for _, ev := range order {
+		for _, entry := range h.byEvent[ev] {
+			mode := "advisory"
+			if entry.failClosed {
+				mode = "required"
+			}
+			out = append(out, string(ev)+" ["+mode+"]  "+entry.command)
+		}
+	}
+	return out
 }

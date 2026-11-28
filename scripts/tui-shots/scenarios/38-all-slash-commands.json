@@ -51,6 +51,10 @@
    "mcp"
   ],
   [
+   "key",
+   "esc"
+  ],
+  [
    "type",
    "/plan"
   ],
@@ -155,6 +159,10 @@
   ],
   "policy": [
    "destructive: yes"
+  ],
+  "mcp": [
+   "MCP",
+   "esc"
   ],
   "plan": [
    "no plan yet"

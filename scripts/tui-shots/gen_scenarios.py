@@ -189,12 +189,13 @@ scenario("33-retry", [
     reject={"answered": ["✗"]})
 
 scenario("34-resume-offer", [
-    ["shot", "offer"], ["type", "/resume"], ["key", "enter"], ["wait", 0.4], ["shot", "resumed"],
+    ["shot", "offer"], ["type", "/resume"], ["key", "enter"], ["shot", "picker"], ["key", "enter"], ["wait", 0.4], ["shot", "resumed"],
 ], args=["--no-splash"],
     seed_session={"id": "prev-session", "history": '[{"role":"user","parts":[{"text":"add a rate limiter"}]},{"role":"model","parts":[{"text":"Added the limiter and the tests pass."}]},{"role":"user","parts":[{"text":"now log blocked attempts"}]}]',
                   "events": '{"seq":1,"type":"session_start"}\n'},
     expect={"offer": ["previous session", "3 turns", "/resume"],
-            "resumed": ["resumed", "3 turns"]})
+            "picker": ["resume session", "add a rate limiter"],
+            "resumed": ["resumed", "prev-session"]})
 
 scenario("17-done-summary", [
     ["key", "shift+tab"], ["key", "shift+tab"], ["type", PROMPT], ["key", "enter"], ["wait", 2.5],
@@ -323,7 +324,7 @@ scenario("37-palette-tab-mode-and-errors", [
 scenario("38-all-slash-commands", [
     ["type", "/agents"], ["key", "enter"], ["shot", "agents"],
     ["type", "/policy rm -rf /"], ["key", "enter"], ["shot", "policy"],
-    ["type", "/mcp"], ["key", "enter"], ["shot", "mcp"],
+    ["type", "/mcp"], ["key", "enter"], ["shot", "mcp"], ["key", "esc"],
     ["type", "/plan"], ["key", "enter"], ["shot", "plan"],
     ["type", "/jobs"], ["key", "enter"], ["shot", "jobs"],
     ["type", "/fork"], ["key", "enter"], ["shot", "fork-empty"],
@@ -335,6 +336,7 @@ scenario("38-all-slash-commands", [
 ], args=["--no-splash"], env={"GEMINI_API_BIN": "/nonexistent/gemini-api"}, expect={
     "agents": ["explore", "worker", "review"],
     "policy": ["destructive: yes"],
+    "mcp": ["MCP", "esc"],
     "plan": ["no plan yet"],
     "jobs": ["no background jobs"],
     "fork-empty": ["forked session"],

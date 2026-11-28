@@ -74,18 +74,36 @@ func inputRows(value string, width int) int {
 	return rows
 }
 
-// pushHistory records a sent prompt for ↑ recall, skipping an immediate repeat.
+// pushHistory records a sent prompt for ↑ recall, skipping an immediate repeat,
+// and persists it redacted to prompt_history.jsonl when configured (TUI-23).
 func (m *Model) pushHistory(p string) {
 	if n := len(m.history); n == 0 || m.history[n-1] != p {
 		m.history = append(m.history, p)
 	}
 	m.histIdx = len(m.history)
 	m.histDraft = ""
+	if m.promptHistory != nil {
+		_ = m.promptHistory.Add(p, m.cwd)
+	}
 }
 
 // recallHistory moves through earlier prompts: dir -1 is older, +1 newer. The
 // unsent draft is kept and restored past the newest entry.
 func (m *Model) recallHistory(dir int) {
+	if m.promptHistory != nil && m.promptHistory.Len() > 0 {
+		if dir < 0 {
+			if prev, ok := m.promptHistory.Prev(m.ta.Value()); ok {
+				m.ta.SetValue(prev)
+				m.ta.CursorEnd()
+			}
+			return
+		}
+		if next, ok := m.promptHistory.Next(); ok {
+			m.ta.SetValue(next)
+			m.ta.CursorEnd()
+		}
+		return
+	}
 	if len(m.history) == 0 {
 		return
 	}

@@ -27,6 +27,14 @@
    "enter"
   ],
   [
+   "shot",
+   "picker"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
    "wait",
    0.4
   ],
@@ -41,9 +49,13 @@
    "3 turns",
    "/resume"
   ],
+  "picker": [
+   "resume session",
+   "add a rate limiter"
+  ],
   "resumed": [
    "resumed",
-   "3 turns"
+   "prev-session"
   ]
  },
  "reject": {},

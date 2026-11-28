@@ -313,7 +313,7 @@ func TestNewCompletionProvider_EndToEndDiscoveryAndAttach(t *testing.T) {
 
 	store := &plugins.Store{
 		Plugins: []plugins.Installed{
-			{Plugin: "fledgeling", Marketplace: "local", Root: pluginRoot},
+			{Plugin: "fledgeling", Marketplace: "local", Root: pluginRoot, Enabled: true},
 		},
 	}
 	env := &runtime.Environment{

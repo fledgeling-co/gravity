@@ -4,9 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/fledgeling-co/gravity/internal/cli"
@@ -45,9 +43,12 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 	}
 
 	// Global --format=NAME[ATTRIBUTES](PROJECTION) (CLI-2, CLI-3).
+	// `gty sessions export` owns `--format=md|zip` for archive output, not CLI
+	// stdout projection.
 	var fmtSpec cli.Format
 	hasFmt := false
-	if rawFmt := strings.TrimSpace(inv.Flags["format"]); rawFmt != "" {
+	isSessionsExport := inv.Group == "sessions" && inv.Command == "export"
+	if rawFmt := strings.TrimSpace(inv.Flags["format"]); rawFmt != "" && !isSessionsExport {
 		parsed, ferr := cli.ParseFormat(rawFmt)
 		if ferr != nil {
 			fmt.Fprintln(os.Stderr, "gty:", ferr)
@@ -88,7 +89,7 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 	case "policy":
 		return finish(cmdPolicyCheck(inv, targetW))
 	case "sessions":
-		return finish(cmdSessions(inv, targetW))
+		return finish(cmdSessionsV2(inv, targetW))
 	case "auth":
 		return finish(cmdAuth(inv, targetW))
 	case "usage":
@@ -367,116 +368,6 @@ func cmdPolicyCheck(inv cli.Invocation, w io.Writer) int {
 		fmt.Fprintf(w, "destructive: yes (%s) — needs approval in every mode (POL-4)\n", why)
 	} else {
 		fmt.Fprintln(w, "destructive: no")
-	}
-	return outcome.ExitDone
-}
-
-func cmdSessions(inv cli.Invocation, w io.Writer) int {
-	root := session.DefaultRoot()
-	switch inv.Command {
-	case "list", "":
-		return listSessions(root, w)
-	case "describe":
-		if len(inv.Positionals) == 0 {
-			fmt.Fprintln(os.Stderr, "gty sessions describe: needs a session id")
-			return outcome.ExitUsage
-		}
-		s, err := session.Open(root, inv.Positionals[0])
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "gty:", err)
-			return outcome.ExitError
-		}
-		defer s.Close()
-		evs, _ := s.Events()
-		fmt.Fprintf(w, "session %s\t%d events\n", s.ID, len(evs))
-		return outcome.ExitDone
-	case "fork":
-		if len(inv.Positionals) < 1 {
-			fmt.Fprintln(os.Stderr, "gty sessions fork: needs a source session id")
-			return outcome.ExitUsage
-		}
-		dst := inv.Positionals[0] + "-fork"
-		atTurn := 0
-		if t := inv.Flags["at-turn"]; t != "" {
-			atTurn, _ = strconv.Atoi(t)
-		}
-		s, err := session.Fork(root, inv.Positionals[0], dst, atTurn)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "gty:", err)
-			return outcome.ExitError
-		}
-		s.Close()
-		fmt.Fprintf(w, "forked %s → %s at turn %d\n", inv.Positionals[0], dst, atTurn)
-		return outcome.ExitDone
-	case "search":
-		if len(inv.Positionals) == 0 {
-			fmt.Fprintln(os.Stderr, "gty sessions search: needs a query")
-			return outcome.ExitUsage
-		}
-		return searchSessions(root, inv.Positionals[0], w)
-	case "resume":
-		fmt.Fprintln(w, "resume reopens a session in the TUI; run `gty` in the session's directory to be offered it (TUI-15)")
-		return outcome.ExitDone
-	default:
-		fmt.Fprintf(os.Stderr, "gty sessions: unknown subcommand %q\n", inv.Command)
-		return outcome.ExitUsage
-	}
-}
-
-func listSessions(root string, w io.Writer) int {
-	entries, err := os.ReadDir(root)
-	if os.IsNotExist(err) {
-		fmt.Fprintln(w, "no sessions yet")
-		return outcome.ExitDone
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "gty:", err)
-		return outcome.ExitError
-	}
-	var ids []string
-	for _, e := range entries {
-		if e.IsDir() {
-			ids = append(ids, e.Name())
-		}
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		wd := ""
-		if b, err := os.ReadFile(filepath.Join(root, id, "workdir")); err == nil {
-			wd = string(b)
-		}
-		fmt.Fprintf(w, "%s\t%s\n", id, wd)
-	}
-	if len(ids) == 0 {
-		fmt.Fprintln(w, "no sessions yet")
-	}
-	return outcome.ExitDone
-}
-
-func searchSessions(root, query string, w io.Writer) int {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		fmt.Fprintln(w, "no sessions yet")
-		return outcome.ExitDone
-	}
-	hits := 0
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		s, err := session.Open(root, e.Name())
-		if err != nil {
-			continue
-		}
-		evs, _ := s.Search(query)
-		s.Close()
-		if len(evs) > 0 {
-			fmt.Fprintf(w, "%s\t%d match(es)\n", e.Name(), len(evs))
-			hits++
-		}
-	}
-	if hits == 0 {
-		fmt.Fprintf(w, "no sessions match %q\n", query)
 	}
 	return outcome.ExitDone
 }
