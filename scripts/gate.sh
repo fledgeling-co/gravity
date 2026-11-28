@@ -68,7 +68,7 @@ if [ "$quick" -eq 0 ]; then
   ./scripts/perf-check.sh
 
   step "tui-shots"
-  shots_dir="$(mktemp -d -t gty-gate-shots)"
+  shots_dir="$(mktemp -d "${TMPDIR:-/tmp}/gty-gate-shots.XXXXXX")"
   trap 'rm -rf "$shots_dir"' EXIT
   ./scripts/tui-shots/run.sh "$shots_dir"
 fi

@@ -853,3 +853,24 @@ func TestTUI_ClearGuardsRunningAndErrors(t *testing.T) {
 		t.Fatalf("clear failure not reported: %q", m.transcriptText())
 	}
 }
+
+// Defense-in-depth: if a runner closes its event channel without emitting EvDone
+// or EvErr, the TUI must cleanly exit running state rather than wedging.
+func TestTUI_ClosedEventChannelEndsTurn(t *testing.T) {
+	runner := func(ctx context.Context, prompt string) <-chan SessionEvent {
+		ch := make(chan SessionEvent, 1)
+		ch <- EvText{Text: "partial reply"}
+		close(ch)
+		return ch
+	}
+	m := New(true, WithRunner(runner))
+	m = typeStr(m, "hi")
+	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = drainTurn(m, cmd)
+	if m.running {
+		t.Fatal("model stayed wedged in running=true after runner closed channel without EvDone/EvErr")
+	}
+	if !strings.Contains(m.transcriptText(), "partial reply") {
+		t.Fatalf("streamed text lost on channel close: %q", m.transcriptText())
+	}
+}

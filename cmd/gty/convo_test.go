@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/fledgeling-co/gravity/internal/plan"
 	"github.com/fledgeling-co/gravity/internal/runtime"
 	"github.com/fledgeling-co/gravity/internal/session"
+	"github.com/fledgeling-co/gravity/internal/tui"
 )
 
 func TestTuiConvoRewindRestoresAndTruncates(t *testing.T) {
@@ -238,5 +240,65 @@ func TestTuiConvoClearNextPromptGetsEmptyHistory(t *testing.T) {
 	}
 	if !strings.Contains(joined.String(), "fresh start after clear") {
 		t.Fatalf("fresh prompt missing from request: %q", joined.String())
+	}
+}
+
+// blockingCancelTransport emits one chunk then blocks until ctx is canceled,
+// exercising the cancel-delivery race between l.Run returning context.Canceled
+// and tuiRunner writing the terminal EvErr to the TUI channel.
+type blockingCancelTransport struct{}
+
+func (blockingCancelTransport) Stream(ctx context.Context, _ model.Request) (<-chan model.StreamEvent, error) {
+	ch := make(chan model.StreamEvent, 2)
+	go func() {
+		defer close(ch)
+		ch <- model.StreamEvent{Parts: []model.Part{{Text: "partial"}}}
+		<-ctx.Done()
+		ch <- model.StreamEvent{Err: ctx.Err()}
+	}()
+	return ch, nil
+}
+
+// Regression test: cancelling a running turn via Esc/Ctrl+C must deliver the
+// terminal EvErr on every single iteration (never dropped by select vs rctx.Done).
+func TestTuiRunnerCancelAlwaysDeliversTerminalErr(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	cwd := t.TempDir()
+	convo := newTuiConvo(cwd)
+	t.Cleanup(convo.closeSession)
+
+	newTransport := func(string, bool) (model.Transport, error) { return blockingCancelTransport{}, nil }
+	settings := tuiSettings{
+		mode:  func() string { return "plan" },
+		model: func() string { return "gemini-test" },
+		think: func() string { return "" },
+	}
+	runner := tuiRunner(cwd, newTransport, nil, nil, settings, convo)
+
+	const iters = 50
+	for i := 0; i < iters; i++ {
+		rctx, cancel := context.WithCancel(context.Background())
+		ch := runner(rctx, "write a long essay")
+
+		gotText := false
+		gotErr := false
+		for ev := range ch {
+			switch e := ev.(type) {
+			case tui.EvText:
+				if !gotText {
+					gotText = true
+					cancel()
+				}
+			case tui.EvErr:
+				if errors.Is(e.Err, context.Canceled) || strings.Contains(e.Err.Error(), "context canceled") {
+					gotErr = true
+				}
+			}
+		}
+		cancel()
+		if !gotErr {
+			t.Fatalf("iteration %d/%d: channel closed after cancel without delivering terminal EvErr", i+1, iters)
+		}
 	}
 }

@@ -50,6 +50,10 @@ type tickMsg struct{}
 // secTickMsg drives the running status line's clock.
 type secTickMsg struct{}
 
+// turnClosedMsg fires if a runner closes its event channel without emitting a
+// terminal EvDone or EvErr, so the TUI ends the turn instead of wedging.
+type turnClosedMsg struct{}
+
 // Runner starts a turn for a prompt and returns a channel of events; it closes
 // the channel after an EvDone or EvErr. ctx cancellation interrupts the turn.
 type Runner func(ctx context.Context, prompt string) <-chan SessionEvent
@@ -384,6 +388,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case SessionEvent:
 		mm, cmd := m.handleEvent(msg)
 		return mm.flush(cmd)
+	case turnClosedMsg:
+		if m.running {
+			m.finishText()
+			m.endTurn()
+		}
+		return m.flush(nil)
 	}
 	return m, nil
 }
@@ -863,12 +873,13 @@ func (m Model) approvalBlock(w int) []string {
 }
 
 // waitForEvent reads the next event from the turn's channel. A closed channel
-// yields nil (no further command), ending the pump.
+// yields turnClosedMsg so the model cleanly exits the running state even if a
+// runner closes the channel without sending EvDone or EvErr.
 func waitForEvent(ch <-chan SessionEvent) tea.Cmd {
 	return func() tea.Msg {
 		ev, ok := <-ch
 		if !ok {
-			return nil
+			return turnClosedMsg{}
 		}
 		return ev
 	}

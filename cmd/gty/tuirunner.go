@@ -170,17 +170,20 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 			defer close(ch)
 			res, runErr := l.Run(rctx, promptText)
 			convo.commit(l.History) // retain the exchange for the next prompt and /rewind
+			// Deliver terminal events directly without racing <-rctx.Done(): when Esc
+			// or Ctrl+C cancels rctx, a select against rctx.Done() would drop EvErr
+			// ~50% of the time and leave the TUI wedged in running state.
 			if runErr != nil {
-				sendEv(tui.EvErr{Err: runErr})
+				ch <- tui.EvErr{Err: runErr}
 				return
 			}
 			if res.Err != nil { // an error outcome with its structured cause (ERR-4), or an interruption
-				sendEv(tui.EvErr{Err: res.Err})
+				ch <- tui.EvErr{Err: res.Err}
 				return
 			}
 			files, added, removed := tr.totals()
-			sendEv(tui.EvDone{Outcome: string(res.Outcome), Reason: res.Reason, Text: res.Text,
-				Tokens: res.Usage.Total(), Verified: tr.verified, Files: files, Added: added, Removed: removed})
+			ch <- tui.EvDone{Outcome: string(res.Outcome), Reason: res.Reason, Text: res.Text,
+				Tokens: res.Usage.Total(), Verified: tr.verified, Files: files, Added: added, Removed: removed}
 		}()
 		return ch
 	}

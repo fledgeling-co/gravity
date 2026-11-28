@@ -225,7 +225,7 @@ scenario("19-history-recall", [
 ], args=["--no-splash"], model=[[{"text": "ok"}, usage()]], expect={"recalled": ["first prompt"]})
 
 scenario("20-esc-interrupt-and-clear", [
-    ["type", "write a long essay"], ["key", "enter"], ["wait", 1.0], ["key", "esc"], ["wait", 0.8],
+    ["type", "write a long essay"], ["key", "enter"], ["wait", 0.6], ["key", "esc"], ["wait", 0.5],
     ["shot", "interrupted"], ["type", "draft"], ["key", "esc"], ["shot", "after-one-esc"],
     ["key", "esc"], ["shot", "after-two-esc"],
 ], args=["--no-splash"], model=[[{"text": "Once upon a time"}, {"sleep": 8}, {"text": " the end"}]],
