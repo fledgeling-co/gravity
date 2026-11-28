@@ -1,13 +1,13 @@
 {
   "project": "gravity",
-  "updated": "2026-11-28T20:41:00+11:00",
+  "updated": "2026-11-29T10:28:00+11:00",
   "verdict": {
     "token": "done",
-    "number": "25 of 25",
-    "unit": "published publicly at github.com/fledgeling-co/gravity (0.1.0-rc2; Panel #9 closed; Gemini API testing starts 2026-11-28)",
-    "headline": "0.1.0-rc2 published at github.com/fledgeling-co/gravity — Panel #9 (4-0 round-two unanimous Option A with Argon on gemini-4-argon-medium) closed all uncovered security, CI, stream, and auth gaps: fractional budget truncation, 5 Sensitive config keys, symlink WS-6 protection, absolute home-path CrossesSandbox + 9 SBX-3 read-denies + extended redactor patterns, macos-15 CI/release + Darwin Mach-O DMG filter, SSE promptFeedback/error + loop empty-turn/finish-reason handling + transient transport retry, gty auth login --backend=api-key, and Linux keyring Delete ErrNotFound. 43/43 race pkgs, 0 staticcheck, 0 actionlint, perf budgets green.",
-    "run_label": "0.1.0-rc2 published at github.com/fledgeling-co/gravity (Panel #9 closed)",
-    "head_sha": "4410cfb"
+    "number": "34 of 34",
+    "unit": "v0.2.0 GA complete (211/211 v1 + 44/44 v2; 49/49 -race; 51/51 PTY shots; 0 govulncheck vulns)",
+    "headline": "v0.2.0 completes all 44 PRD v2.0 requirements across Waves 0–3 + Final Closing Waves on top of 211/211 v1.0 requirements (255/255 traced in docs/traceability.md) plus 11 fixes verified across 3 live direct Gemini API + real-PTY TUI passes, while holding a 14 MiB static Go binary, ~20 MiB idle RSS in 1 OS process, ~7 ms startup, ~40–45 ms first interactive frame, and 202 µs p95 / and @ completion (PERF-10). Full scripts/gate.sh green: 49/49 -race pkgs (incl. 12/12 TestBinaryV2 E2E), 0 staticcheck, 0 govulncheck vulns (go 1.26.11), prd-gate 211/211, prd-v2-gate 44/44, and 51/51 real-PTY tui-shots.",
+    "run_label": "v0.2.0 GA — PRD v2.0 complete, live Gemini API verified, full gate green (51/51 PTY shots, 0 govulncheck vulns)",
+    "head_sha": "c4fe1ce"
   },
   "tasks": [
     {
@@ -233,58 +233,303 @@
       "stage": "being checked",
       "outcome": "done",
       "version": "4410cfb",
-      "note": "4-0 unanimous Option A (Argon gemini-4-argon-medium, Astra, Fable, Grok): integer budget validation + non-zero runBudget clamps; 5 Sensitive config keys; symlink WS-6 across view_file/edit/write_to_file/gemini_analyze; /Users/ /home/ /root/ CrossesSandbox + 9 SBX-3 ReadDenyPaths + expanded redactor; macos-15 CI/release + Darwin Mach-O filter; SSE promptFeedback/error + loop empty-turn/finish-reason + transport retry; gty auth login --backend=api-key; linuxKeyring.Delete ErrNotFound; bumped to 0.1.0-rc2 (sha256 82c0821d)"
+      "note": "4-0 unanimous Option A (Argon gemini-4-argon-medium, Astra, Fable, Grok): integer budget validation + non-zero runBudget clamps; 5 Sensitive config keys; symlink WS-6 across view_file/edit/write_to_file/gemini_analyze; absolute home-dir prefix CrossesSandbox + 9 SBX-3 ReadDenyPaths + expanded redactor; macos-15 CI/release + Darwin Mach-O filter; SSE promptFeedback/error + loop empty-turn/finish-reason + transport retry; gty auth login --backend=api-key; linuxKeyring.Delete ErrNotFound; bumped to 0.1.0-rc2 (sha256 82c0821d)"
+    },
+    {
+      "id": "PRD v2 Wave 0",
+      "title": "Canonical gate, repo hygiene, /clear history reset, Phase 0 contracts & v2 schemas",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "0394bc3",
+      "note": "SESS-7 real /clear conversation/metrics/session reset; ENG-8 scripts/gate.sh; ENG-9 .gitignore + AGENTS.md symlink + hygiene; internal/tui/contracts.go interfaces; v2 config keys & AIP-193 error catalogue synced"
+    },
+    {
+      "id": "PRD v2 Wave 1",
+      "title": "Sessions v2, Composer v2, Steer/Queue/btw, MCP v2 + OAuth + trust, 4-tab /plugins",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "0394bc3",
+      "note": "SESS-8..10 (/rename + OSC title, /resume picker, -c/-r, /fork --pick, redacted export & zip-slip-guarded import); TUI-20..24 (mid-prompt multi-skill /, @file 202us p95 PERF-10, sandboxed !cmd, 0600 history/Ctrl+R/Ctrl+G, scrollable popup & toasts); TUI-25..29 (Steer/Queue, read-only /btw, focus-aware notifications, always-visible statusline, /context /copy /theme); MCP-1..4 (HTTP/SSE OAuth 2.1 PKCE, SHA-256 .mcp.json trust, /mcp modal, doctor/import); EXT-10..13 (4-tab /plugins, sparse git, cross-harness skills, migrate --apply)"
+    },
+    {
+      "id": "PRD v2 Wave 2",
+      "title": "Multi-lang LSP, nested AGENTS.md, AST policy, worktrees, /diff, /memory, routing & CLI",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "0394bc3",
+      "note": "EDIT-11..12 (lazy sandboxed multi-lang LSPPool + read-only lsp_query); CTX-10..12 (nested AGENTS.md in user turns, configurable compaction, passing-test output collapse); POL-7 (mvdan/sh POSIX AST compound policy); GIT-5..6 & WS-7 (-w worktrees + .worktreeinclude, interactive /diff, repeatable --add-dir in Seatbelt/bwrap); MEM-1..2 & MODEL-14 (global+repo /memory, preview-first /init, dynamic catalog, /fast, fail-closed /zdr, OpenAI-compat gateway, auto-resume); CLI-9..10 (positional prompt, --json-schema, stream-json stdin, completions, SHA-256 gty update)"
+    },
+    {
+      "id": "PRD v2 Wave 3",
+      "title": "Inline multimodal MM-1, opt-in /voice, --bg & /agents inbox, /vim, Code Mode & /schedule",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "0394bc3",
+      "note": "MM-1 inline PNG/JPEG/WebP/PDF paste & on-demand Ctrl+V chips; TUI-30 opt-in /voice & F5 push-to-talk (0 idle mic); TUI-31 opt-in --bg detached supervisor (0 idle procs) + attach/logs/stop/queue + /agents Active/Settled inbox; TUI-32 /vim modal composer + opt-in ghost suggestions (off by default); EXT-14 opt-in sandboxed code_mode_exec + session /schedule loops; 44/44 PRD v2 ledger census verified"
+    },
+    {
+      "id": "Final Wave A",
+      "title": "Add 10 real-PTY tui-shots scenarios covering all PRD v2 TUI workflows (50/50)",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "cdee6c7",
+      "note": "scenarios 45..54 in scripts/tui-shots/ covering /rename+/clear, mid-prompt multi-skill / + @file, !cmd shell escape, streaming queue+/btw, /mcp modal, 4-tab /plugins, /resume+/diff, /context+/theme+/copy, /vim modal mode, and /memory+/init+/schedule+/agents; 50/50 deterministic across 2x consecutive runs"
+    },
+    {
+      "id": "Final Wave B",
+      "title": "Compiled-binary V2 E2E suite (12/12), automated prd-v2-gate.sh & govulncheck CI",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "6b26f11",
+      "note": "12/12 real-binary TestBinaryV2_* E2E tests (--bg lifecycle, stream-json stdin & --json-schema, -w worktrees & --add-dir live Seatbelt, full mcp CLI + trust, marketplace/plugin/skills/migrate, sessions export/import/zip-slip, memory, init, completions, update checksum, --bg --zdr, idle 1-proc); scripts/prd-v2-gate.sh (44/44 + 180 file refs + 123 Test* refs); govulncheck wired in gate.sh & ci.yml; go.mod bumped to go 1.26.11 for 0 stdlib CVEs"
+    },
+    {
+      "id": "Release polish",
+      "title": "Cut 0.2.0-rc1, expand comparisons (OpenCode & T3 Code), 255-row traceability & local install",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "9005765",
+      "note": "bumped cmd/gty/main.go to 0.2.0-rc1; updated docs/PRD-v2.md to Implemented & Verified; expanded docs/comparisons.md with all PRD v2 capabilities + OpenCode CLI & T3 Code + verified metrics (14 MiB, ~20 MiB idle/1 proc, ~7 ms, ~40-45 ms frame 1, 202 us p95); extended scripts/gen-traceability.sh for 211 v1 + 44 v2 = 255 rows; bumped go.mod to go 1.26.11 (govulncheck 0 vulns); synced STATUS.html & README.md with zero personal home paths"
+    },
+    {
+      "id": "Live testing & fixes",
+      "title": "Resolve all 11 bugs from 3 live direct Gemini API & real-PTY TUI passes",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "32a235f",
+      "note": "4546dab (8 fixes: structured /context entContext + EvUsage reconciliation, ordered commitThrough scrollback flush, session.SanitizePath, gty tools list configuredTools(), /rewind mid-turn guard, registry-backed /cost pricing, formatRetryDelay + sequenced retry timer, -r/-c title/resume + unified gemini-4-argon default, plus scenario 55 -> 51/51 PTY shots) & 32a235f (3 fixes: LOOP-3 paragraph breaks, pre-subcommand --format, user-turn countUserTurns resume notices)"
+    },
+    {
+      "id": "v0.2.0 GA release",
+      "title": "Cut v0.2.0 GA, author CHANGELOG.md, update README.md & docs, merge to main",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "c4fe1ce",
+      "note": "bumped version to 0.2.0 across cmd/gty/main.go, internal/mcp/client.go, and eval/harbor/gravity-acp.json; added CHANGELOG.md covering all PRD v2.0 capabilities + 11 live-test fixes; thoroughly updated README.md (all 35 CLI groups, flags, 49 slash commands, MCP/plugins/skills/migrate, worktrees//diff/--add-dir, LSP, /memory & /init, /fast & /zdr, OpenAI/OpenRouter gateway, MM-1 + /voice, --bg & /agents, /vim, code_mode_exec, /schedule, completions, update, default gemini-4-argon); synced CLAUDE.md, docs/PRD-v2.md, docs/comparisons.md, docs/wiring-status.md, .status/project.json, and STATUS.html"
     }
   ],
   "gates": [
-    { "name": "Everything builds cleanly", "command": "go build ./...", "exit_code": 0, "counts": "44/44", "state": "done", "kind": "build" },
-    { "name": "Full uncached race test suite", "command": "go test -race -count=1 -p 4 ./...", "exit_code": 0, "counts": "43/43", "state": "done", "kind": "tests" },
-    { "name": "Static analysis & CI lint clean", "command": "go vet ./... && staticcheck@v0.8.2 ./... && gofmt && actionlint", "exit_code": 0, "counts": "0 warnings", "state": "done", "kind": "types" },
-    { "name": "macOS Seatbelt kernel escape suite", "command": "TestSeatbeltEnforcesBoundariesLive + TestDialServerSandboxedEnforcesSBX6 + TestSandboxedHookCannotReadSSH + TestSBX5_StatePartialFailsClosed", "exit_code": 0, "counts": "11/11 boundaries", "state": "done", "kind": "security" },
-    { "name": "TUI visual scenarios pass", "command": "scripts/tui-shots/run.sh", "exit_code": 0, "counts": "40/40", "state": "done", "kind": "design" },
-    { "name": "All requirements & docs tracked", "command": "scripts/prd-gate.sh && scripts/docs-check.sh", "exit_code": 0, "counts": "211/211", "state": "done", "kind": "sign-off" },
-    { "name": "Live performance budgets", "command": "scripts/perf-check.sh + TestPERF4/5/6", "exit_code": 0, "counts": "7/7 budgets", "state": "done", "kind": "perf" },
-    { "name": "Signed & notarized macOS DMG", "command": "scripts/make-macos-dmg.sh && scripts/release-check.sh dist", "exit_code": 0, "counts": "Accepted + stapled (536b11d5)", "state": "done", "kind": "release" },
-    { "name": "Live dual-backend, stateful ACP & screen-reader E2E", "command": "space-separated CLI + stateful multi-turn ACP + --screen-reader + hardened MCP + light PTY TUI + MODEL-9", "exit_code": 0, "counts": "39/39", "state": "done", "kind": "security" }
+    {
+      "name": "Build, vet, staticcheck & gofmt",
+      "command": "go build ./... && go vet ./... && staticcheck@v0.8.2 ./... && gofmt -l cmd internal",
+      "exit_code": 0,
+      "counts": "49/49",
+      "state": "done",
+      "kind": "types"
+    },
+    {
+      "name": "Uncached race tests (incl. 12/12 TestBinaryV2 E2E)",
+      "command": "go test -race -count=1 -p 4 ./...",
+      "exit_code": 0,
+      "counts": "49/49",
+      "state": "done",
+      "kind": "tests"
+    },
+    {
+      "name": "PRD v1.0 requirements & ship docs",
+      "command": "scripts/prd-gate.sh && scripts/docs-check.sh",
+      "exit_code": 0,
+      "counts": "211/211",
+      "state": "done",
+      "kind": "sign-off"
+    },
+    {
+      "name": "PRD v2.0 automated file+test gate",
+      "command": "scripts/prd-v2-gate.sh (44/44 done, 180 file refs, 123 Test* refs, 0 drift)",
+      "exit_code": 0,
+      "counts": "44/44",
+      "state": "done",
+      "kind": "sign-off"
+    },
+    {
+      "name": "Vulnerability scan (govulncheck, go 1.26.11)",
+      "command": "go run golang.org/x/vuln/cmd/govulncheck@latest ./... (0 vulnerabilities)",
+      "exit_code": 0,
+      "counts": "49/49",
+      "state": "done",
+      "kind": "security"
+    },
+    {
+      "name": "Live performance budgets (PERF-1..7, 10)",
+      "command": "scripts/perf-check.sh + TestPERF4/5/6 + TestCompletionProvider_PERF10 (14 MiB, ~20 MiB idle/1 proc, ~7 ms, ~40-45 ms, 202 us p95)",
+      "exit_code": 0,
+      "counts": "8/8",
+      "state": "done",
+      "kind": "perf"
+    },
+    {
+      "name": "Interactive real-PTY visual scenarios",
+      "command": "scripts/tui-shots/run.sh (40 v1 + 11 v2 scenarios)",
+      "exit_code": 0,
+      "counts": "51/51",
+      "state": "done",
+      "kind": "design"
+    }
   ],
   "armed": [
-    { "check": "The tool service behaves to spec", "mutation": "ignored the caller's version, hid a tool error, named a tool wrong", "case_reddened": "the matching checks failed", "red": 3, "green": 10, "sha": "0de8f20", "armed": true },
-    { "check": "Talking to agy works", "mutation": "dropped agy's answer, lost the finish signal, forgot to offer gravity's tools", "case_reddened": "the matching checks failed", "red": 3, "green": 6, "sha": "800238f", "armed": true },
-    { "check": "Agy's actions pass the safety gate", "mutation": "removed the block on forbidden and destructive actions", "case_reddened": "the destructive-command check failed", "red": 2, "green": 7, "sha": "3028541", "armed": true },
-    { "check": "Agy's own tools are refused", "mutation": "accepted a request we could not identify", "case_reddened": "the fail-safe check failed", "red": 1, "green": 6, "sha": "f6670b5", "armed": true },
-    { "check": "A risky workspace is declined", "mutation": "always reported the workspace safe", "case_reddened": "the detection check failed", "red": 1, "green": 1, "sha": "f6670b5", "armed": true }
+    {
+      "check": "The tool service behaves to spec",
+      "mutation": "ignored the caller's version, hid a tool error, named a tool wrong",
+      "case_reddened": "the matching checks failed",
+      "red": 3,
+      "green": 10,
+      "sha": "0de8f20",
+      "armed": true
+    },
+    {
+      "check": "Talking to agy works",
+      "mutation": "dropped agy's answer, lost the finish signal, forgot to offer gravity's tools",
+      "case_reddened": "the matching checks failed",
+      "red": 3,
+      "green": 6,
+      "sha": "800238f",
+      "armed": true
+    },
+    {
+      "check": "Agy's actions pass the safety gate",
+      "mutation": "removed the block on forbidden and destructive actions",
+      "case_reddened": "the destructive-command check failed",
+      "red": 2,
+      "green": 7,
+      "sha": "3028541",
+      "armed": true
+    },
+    {
+      "check": "Agy's own tools are refused",
+      "mutation": "accepted a request we could not identify",
+      "case_reddened": "the fail-safe check failed",
+      "red": 1,
+      "green": 6,
+      "sha": "f6670b5",
+      "armed": true
+    },
+    {
+      "check": "A risky workspace is declined",
+      "mutation": "always reported the workspace safe",
+      "case_reddened": "the detection check failed",
+      "red": 1,
+      "green": 1,
+      "sha": "f6670b5",
+      "armed": true
+    }
   ],
   "not_done": [
     {
-      "action": "Paired M0 & Harbor Terminal-Bench 2.1 benchmark sweeps (plus post-1.0 Vertex AI / inline multimodal attachments)",
-      "reason": "Explicitly parked by owner (benchmarks/evals not needed yet); OWN-7 and MM-1 deferred post-1.0 by Panel #6",
-      "what_would_unblock": "Owner request to run benchmarks or begin post-1.0 scope",
+      "action": "Paired M0 & Harbor Terminal-Bench 2.1 benchmark sweeps (plus post-v2 Vertex AI / OWN-7)",
+      "reason": "Explicitly parked by owner (full paired benchmark sweeps pending; OWN-7 deferred by Panel #6; MM-1 shipped in v0.2.0)",
+      "what_would_unblock": "Owner request to run live Gemini API benchmarks or begin Vertex AI scope",
       "size": "parked"
     }
   ],
   "not_checked": [
-    { "axis": "Full M0 / Harbor benchmark sweeps", "why_not": "Explicitly parked by owner (harness adapter & Harbor manifest remain merged and validated)." },
-    { "axis": "Live multi-account failover against a second funded account", "why_not": "Mechanism and ceilings persistence are unit- and CLI-tested; only one live account per backend is configured locally." },
-    { "axis": "Linux bubblewrap / Windows sandbox live execution", "why_not": "Verified on macOS arm64 with live Seatbelt kernel escape tests; Linux/Windows paths are unit-tested." }
+    {
+      "axis": "Full M0 / Harbor benchmark sweeps",
+      "why_not": "Explicitly parked by owner (harness adapter & Harbor manifest remain merged and validated)."
+    },
+    {
+      "axis": "Live multi-account failover against a second funded account",
+      "why_not": "Mechanism and ceilings persistence are unit- and CLI-tested; only one live account per backend is configured locally."
+    },
+    {
+      "axis": "Linux bubblewrap / Windows sandbox live execution",
+      "why_not": "Verified on macOS arm64 with live Seatbelt kernel escape tests; Linux/Windows paths are unit-tested."
+    }
   ],
   "needs_you": [],
   "roadmap": [],
   "artifacts": [
-    { "path": "README.md", "kind": "md", "contains": "Public developer README with generated hero banner, 4 sculpted pillar icons, ban-risk & Gemini API testing notice (from 2026-11-28), measured comparison charts, Mermaid flows, and docs index.", "open_first": true },
-    { "path": "docs/visualizations/gravity-architecture.html", "kind": "html", "contains": "Interactive single-file architecture diagram (also exported to assets/gravity-architecture.png & .svg) showing surfaces, single-process core, and kernel sandbox boundaries.", "open_first": false },
-    { "path": "docs/visualizations/cli-idle-memory.html", "kind": "html", "contains": "Interactive measured idle-memory chart (assets/cli-idle-memory.png & .svg) comparing Gravity (17.3 MiB) against Codex, Claude Code, Grok Build, Cursor Agent, and agy.", "open_first": false },
-    { "path": "docs/visualizations/cli-binary-startup.html", "kind": "html", "contains": "Interactive cold-startup & binary footprint chart (assets/cli-binary-startup.png & .svg) across coding agent CLIs.", "open_first": false },
-    { "path": "docs/comparisons.md", "kind": "md", "contains": "Measured footprint tables, 15-row capability matrix vs agy, Claude Code, Codex, Grok Build, and Gemini CLI, plus upcoming direct Gemini API test plan.", "open_first": false },
-    { "path": "docs/architecture.md", "kind": "md", "contains": "Single-process runtime architecture, package map, Mermaid turn/context diagrams, transactional edit engine, and crash-durable session persistence.", "open_first": false },
-    { "path": "docs/security-model.md", "kind": "md", "contains": "End-to-end defense-in-depth sequence diagram, policy tiers, POL-3 reviewer, Seatbelt/bwrap sandboxing, loopback allowlist proxy, and .env redaction.", "open_first": false },
-    { "path": "docs/gravity-vs-agy-improvements.md", "kind": "md", "contains": "28 prioritized, AI-effort-sized improvements Gravity implements over agy (published as secret GitHub Gist).", "open_first": false },
-    { "path": "docs/decisions/2026-11-28-post-publish-codebase-and-test-audit.html", "kind": "html", "contains": "Panel #9 (4-0 round-two unanimous Option A with Argon on gemini-4-argon-medium): post-publish codebase, CI, and test audit — all Option A and Class B/C findings closed in 0.1.0-rc2 (4410cfb).", "open_first": false },
-    { "path": "docs/decisions/2026-11-28-final-v1-gaps-and-closure.html", "kind": "html", "contains": "Panel #8 (4-0 unanimous Option A): final v1 durability, protocol, sandbox, TUI, and CLI closure across 4 model families, all implemented and verified.", "open_first": false }
+    {
+      "path": "CHANGELOG.md",
+      "kind": "md",
+      "contains": "Release notes for v0.2.0 GA (all 44 PRD v2.0 capabilities across Waves 0–3, Go 1.26.11 with 0 govulncheck vulns, unified gemini-4-argon default, and 11 live Gemini API + real-PTY TUI fixes) plus v0.1.0-rc1/rc2 history.",
+      "open_first": true
+    },
+    {
+      "path": "README.md",
+      "kind": "md",
+      "contains": "Public developer README for v0.2.0 covering all 35 CLI groups, flags, 49 built-in slash commands, MCP/plugins/skills/migrate, worktrees//diff/--add-dir, LSP, /memory & /init, /fast & /zdr, gateway, MM-1 + /voice, --bg & /agents, /vim, code_mode_exec, /schedule, completions, gty update, and verified 14 MiB / 49-pkg -race / 51-scenario PTY / 0-vuln metrics.",
+      "open_first": false
+    },
+    {
+      "path": "docs/PRD-v2.md",
+      "kind": "md",
+      "contains": "Comprehensive Technical PRD v2.0 (Implemented & Verified at v0.2.0; 44/44 requirements across Waves 0–3, linking requirements-v2.tsv and traceability.md).",
+      "open_first": false
+    },
+    {
+      "path": "docs/traceability.md",
+      "kind": "md",
+      "contains": "Generated ENG-6 traceability ledger mapping all 255 requirements (211 v1.0 + 44 v2.0) to implementation symbols and passing tests via scripts/gen-traceability.sh.",
+      "open_first": false
+    },
+    {
+      "path": "docs/goals/requirements-v2.tsv",
+      "kind": "tsv",
+      "contains": "Verified 44/44 PRD v2.0 requirement ledger with exact source paths and test symbol evidence.",
+      "open_first": false
+    },
+    {
+      "path": "docs/comparisons.md",
+      "kind": "md",
+      "contains": "Measured v0.2.0 footprint tables (14 MiB binary, ~20 MiB idle/1 proc, ~7 ms startup, ~40–45 ms frame 1, 202 µs p95 completion) and 3-part capability matrix vs Claude Code, Codex CLI, Grok Build, agy, OpenCode CLI, and T3 Code.",
+      "open_first": false
+    },
+    {
+      "path": "docs/visualizations/gravity-architecture.html",
+      "kind": "html",
+      "contains": "Interactive single-file architecture diagram (also exported to assets/gravity-architecture.png & .svg) showing surfaces, single-process core, and kernel sandbox boundaries.",
+      "open_first": false
+    },
+    {
+      "path": "docs/visualizations/cli-idle-memory.html",
+      "kind": "html",
+      "contains": "Interactive measured idle-memory chart (assets/cli-idle-memory.png & .svg) comparing Gravity against Codex, Claude Code, Grok Build, Cursor Agent, and agy.",
+      "open_first": false
+    },
+    {
+      "path": "docs/visualizations/cli-binary-startup.html",
+      "kind": "html",
+      "contains": "Interactive cold-startup & binary footprint chart (assets/cli-binary-startup.png & .svg) across coding agent CLIs.",
+      "open_first": false
+    },
+    {
+      "path": "docs/architecture.md",
+      "kind": "md",
+      "contains": "Single-process runtime architecture, package map, Mermaid turn/context diagrams, transactional edit engine, and crash-durable session persistence.",
+      "open_first": false
+    },
+    {
+      "path": "docs/security-model.md",
+      "kind": "md",
+      "contains": "End-to-end defense-in-depth sequence diagram, policy tiers, POL-3 reviewer, Seatbelt/bwrap sandboxing, loopback allowlist proxy, and .env redaction.",
+      "open_first": false
+    },
+    {
+      "path": "docs/gravity-vs-agy-improvements.md",
+      "kind": "md",
+      "contains": "28 prioritized, AI-effort-sized improvements Gravity implements over agy.",
+      "open_first": false
+    },
+    {
+      "path": "docs/decisions/2026-11-28-post-publish-codebase-and-test-audit.html",
+      "kind": "html",
+      "contains": "Panel #9 (4-0 round-two unanimous Option A with Argon on gemini-4-argon-medium): post-publish codebase, CI, and test audit — all Option A and Class B/C findings closed in 0.1.0-rc2 (4410cfb).",
+      "open_first": false
+    }
   ],
   "git": {
     "branch": "main",
     "commits_ahead": 0,
-    "worktree_clean": false,
+    "worktree_clean": true,
     "pushed": true
   }
 }
