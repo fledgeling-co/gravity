@@ -1,13 +1,13 @@
 {
   "project": "gravity",
-  "updated": "2026-11-28T14:58:00+11:00",
+  "updated": "2026-11-28T15:16:00+11:00",
   "verdict": {
     "token": "done",
-    "number": "21 of 21",
-    "unit": "all local v1 / 0.1.0-rc1 work, 8 decision panels (including Panels #7 & #8 codebase/runtime audits), and live verification complete (benchmarks/evals parked by owner)",
-    "headline": "Local 0.1.0-rc1 closed and verified — Panel #8 (4-0 unanimous Option A across all 4 lanes) closed every remaining runtime, durability, protocol, and CLI gap (atomic session writes, lock-ordered Open + torn-tail JSONL repair, symlink/history-aware resume, pooled proxy + half-closed CONNECT drain, MCP server-request ID filter + HTTP status/ID checks, concurrent-safe ACP turns + stateful multi-turn ACP/screen-reader, ANSI-safe HiddenCharCount provenance, fail-closed StatePartial/LSP, race-free Plan, space-separated CLI flags, release version ldflags). 43/43 race pkgs green, 0 staticcheck, 7/7 perf budgets green, live multi-turn ACP/screen-reader/MODEL-9 smokes green, gty 0.1.0-rc1 installed, and DMG re-notarized (536b11d5).",
-    "run_label": "local 0.1.0-rc1 hardened & closed (8 decision panels; benchmarks parked)",
-    "head_sha": "bd9e09d"
+    "number": "22 of 22",
+    "unit": "all local v1 / 0.1.0-rc1 work, 8 decision panels, history scrub, and live verification complete (benchmarks/evals parked by owner)",
+    "headline": "Local 0.1.0-rc1 closed, scrubbed, and verified — Panel #8 (4-0 unanimous Option A) closed every remaining runtime, durability, protocol, and CLI gap; internal/agyident/ purged from git history via git-filter-repo (backed up to gitignored .local/agyident-backup/, documented in CLAUDE.md). 43/43 race pkgs green, 0 staticcheck, 7/7 perf budgets green, live multi-turn ACP/screen-reader/MODEL-9 smokes green, gty 0.1.0-rc1 installed, and DMG re-notarized (536b11d5).",
+    "run_label": "local 0.1.0-rc1 closed & scrubbed (8 decision panels; benchmarks parked)",
+    "head_sha": "6e03916"
   },
   "tasks": [
     {
@@ -196,8 +196,17 @@
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "bd9e09d",
+      "version": "4d60021",
       "note": "gty 0.1.0-rc1 10 MiB stripped binary (sha256 c301706b) installed atomically to ~/.local/bin/gty and ~/go/bin/gty"
+    },
+    {
+      "id": "History scrub",
+      "title": "Back up legacy internal/agyident to gitignored .local/ and purge from git history",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "6e03916",
+      "note": "backed up all 4 files at 0600 in .local/agyident-backup/ (ignored via /.local/), purged internal/agyident across all 188 commits with git-filter-repo (HEAD tree unchanged), documented in CLAUDE.md"
     }
   ],
   "gates": [
@@ -220,9 +229,9 @@
   ],
   "not_done": [
     {
-      "action": "Public GitHub push / git history scrub of removed internal/agyident/system_prompt.txt",
-      "reason": "Local-only policy on main; Panel #5 flagged history rewrite as needs_confirmation before any future public push",
-      "what_would_unblock": "Owner go-ahead to scrub prior commits containing internal/agyident/system_prompt.txt and publish",
+      "action": "Public GitHub push of local main",
+      "reason": "Local-only policy on main; git history is now scrubbed of internal/agyident/ and ready whenever you want to publish",
+      "what_would_unblock": "Owner go-ahead to push main publicly",
       "size": "owner decision"
     },
     {
@@ -237,26 +246,20 @@
     { "axis": "Live multi-account failover against a second funded account", "why_not": "Mechanism and ceilings persistence are unit- and CLI-tested; only one live account per backend is configured locally." },
     { "axis": "Linux bubblewrap / Windows sandbox live execution", "why_not": "Verified on macOS arm64 with live Seatbelt kernel escape tests; Linux/Windows paths are unit-tested." }
   ],
-  "needs_you": [
-    {
-      "ask": "Confirm git history scrub of internal/agyident/system_prompt.txt before any public push",
-      "kind": "decision",
-      "waiting_since": "2026-11-27T23:40:00+11:00",
-      "one_line": "HEAD is completely clean (0 personal paths, 0 proprietary prompt bytes), but earlier local commits still contain internal/agyident/system_prompt.txt; rewrite history with git-filter-repo only when ready to publish publicly."
-    }
-  ],
+  "needs_you": [],
   "roadmap": [],
   "artifacts": [
     { "path": "docs/decisions/2026-11-28-final-v1-gaps-and-closure.html", "kind": "html", "contains": "Panel #8 (4-0 unanimous Option A): final v1 durability, protocol, sandbox, TUI, and CLI closure across 4 model families, all implemented and verified.", "open_first": true },
+    { "path": "CLAUDE.md", "kind": "md", "contains": "Agent guidance, verification commands, guardrails, and location/rules for gitignored .local/agyident-backup/.", "open_first": false },
     { "path": "docs/decisions/2026-11-28-codebase-and-test-audit.html", "kind": "html", "contains": "Panel #7 (3-0 Option A): codebase & test audit uncovering 13 verified security/isolation/runtime defects, all fixed with adversarial tests.", "open_first": false },
-    { "path": "docs/decisions/2026-11-27-agyident-embedded-prompt-and-pii.html", "kind": "html", "contains": "Panel #5 (3-1 Option B): removed embedded Google prompt, 76 personal paths, and subscription.present_as_agy.", "open_first": false },
+    { "path": "docs/decisions/2026-11-27-agyident-embedded-prompt-and-pii.html", "kind": "html", "contains": "Panel #5 (3-1 Option B): removed embedded Google prompt, 76 personal paths, and subscription.present_as_agy (now also purged from git history).", "open_first": false },
     { "path": "docs/decisions/2026-11-27-v1-remaining-open-questions.html", "kind": "html", "contains": "Panel #6 (3-1 Option E): privacy doc, WCAG-AA light theme, persisted ceilings, MCP notification IDs, and post-1.0 deferrals.", "open_first": false },
     { "path": "docs/privacy.md", "kind": "md", "contains": "PRIV-1 disclosure of every network destination, local state file/mode, and full purge instructions.", "open_first": false },
     { "path": "docs/wiring-status.md", "kind": "md", "contains": "Honest map of every wired capability, live dual-backend verifications, and parked benchmarks.", "open_first": false }
   ],
   "git": {
     "branch": "main",
-    "commits_ahead": 187,
+    "commits_ahead": 189,
     "worktree_clean": false,
     "pushed": false
   }
