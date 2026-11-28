@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fledgeling-co/gravity/internal/keyring"
 	"github.com/fledgeling-co/gravity/internal/sandbox"
 )
 
@@ -219,5 +220,93 @@ func TestHTTPClientChecksStatusAndID(t *testing.T) {
 	mode = "bad_id"
 	if _, err := c.ListTools(context.Background()); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("expected ID mismatch error, got %v", err)
+	}
+}
+
+// MCP-1: HTTP client resolves ${ENV_VAR} and keyring:<entry> headers and OAuth
+// tokens at dial time without persisting secrets, and decodes SSE responses.
+func TestHTTPClientResolvedHeadersOAuthAndSSE(t *testing.T) {
+	var sawAuth, sawCustom string
+	sseMode := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAuth = r.Header.Get("Authorization")
+		sawCustom = r.Header.Get("X-Custom")
+		var req struct {
+			ID int `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if sseMode {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"sse_tool\",\"description\":\"via sse\"}]}}\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result":  map[string]any{"tools": []any{map[string]any{"name": "hdr_tool", "description": "ok"}}},
+		})
+	}))
+	defer srv.Close()
+
+	kr := keyring.NewMemory()
+	_ = kr.Set(context.Background(), keyring.Service, "mcp-custom", "secret-from-keyring")
+
+	sc := ServerConfig{
+		Name:      "hdrsrv",
+		Transport: HTTP,
+		URL:       srv.URL,
+		Headers: map[string]string{
+			"Authorization": "Bearer ${MCP_TEST_TOKEN}",
+			"X-Custom":      "keyring:mcp-custom",
+		},
+	}
+	cli, err := DialServerWithOptions(context.Background(), sc, []string{"MCP_TEST_TOKEN=env-secret"}, DialOptions{
+		Keyring:    kr,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("DialServerWithOptions: %v", err)
+	}
+	tools, err := cli.ListTools(context.Background())
+	if err != nil || len(tools) != 1 || tools[0].Name != "hdr_tool" {
+		t.Fatalf("ListTools = %+v err=%v", tools, err)
+	}
+	if sawAuth != "Bearer env-secret" || sawCustom != "secret-from-keyring" {
+		t.Fatalf("headers received: Authorization=%q X-Custom=%q", sawAuth, sawCustom)
+	}
+	// References on ServerConfig remain untouched.
+	if sc.Headers["Authorization"] != "Bearer ${MCP_TEST_TOKEN}" || sc.Headers["X-Custom"] != "keyring:mcp-custom" {
+		t.Fatalf("ServerConfig.Headers mutated: %+v", sc.Headers)
+	}
+
+	// Test OAuth Bearer injection from keyring + SSE response decoding.
+	sseMode = true
+	oauthSrv := ServerConfig{
+		Name:      "oauthsrv",
+		Transport: HTTP,
+		URL:       srv.URL,
+		OAuth:     &OAuthConfig{ClientID: "cid"},
+	}
+	if err := SaveOAuthToken(context.Background(), kr, oauthSrv, OAuthToken{
+		AccessToken: "oauth-keyring-access",
+		TokenType:   "Bearer",
+		ExpiresAt:   time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ocli, err := DialServerWithOptions(context.Background(), oauthSrv, nil, DialOptions{
+		Keyring:    kr,
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("DialServerWithOptions oauth: %v", err)
+	}
+	tools, err = ocli.ListTools(context.Background())
+	if err != nil || len(tools) != 1 || tools[0].Name != "sse_tool" {
+		t.Fatalf("SSE ListTools = %+v err=%v", tools, err)
+	}
+	if sawAuth != "Bearer oauth-keyring-access" {
+		t.Fatalf("OAuth Authorization header = %q, want Bearer oauth-keyring-access", sawAuth)
 	}
 }

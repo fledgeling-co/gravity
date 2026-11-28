@@ -269,16 +269,46 @@ func (c *stdioClient) Close() error {
 
 // --- HTTP client ---
 
+// HTTPStatusError is returned when an HTTP MCP endpoint replies with a non-2xx
+// status code, preserving the numeric code for auth/health classification.
+type HTTPStatusError struct {
+	Method     string
+	StatusCode int
+	Body       string
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("mcp %s: HTTP %d: %s", e.Method, e.StatusCode, e.Body)
+}
+
 type httpClient struct {
-	url    string
-	client *http.Client
-	next   int
-	mu     sync.Mutex
+	url     string
+	client  *http.Client
+	headers map[string]string
+	next    int
+	mu      sync.Mutex
 }
 
 // DialHTTP connects to an HTTP MCP endpoint (no child process).
 func DialHTTP(url string) Client {
-	return &httpClient{url: url, client: &http.Client{Timeout: 60 * time.Second}}
+	return DialHTTPWithHeaders(url, nil, nil)
+}
+
+// DialHTTPWithHeaders connects to an HTTP MCP endpoint attaching a defensive
+// copy of headers on every request (MCP-1). If client is nil, a bounded 60s
+// HTTP client is used.
+func DialHTTPWithHeaders(url string, headers map[string]string, client *http.Client) Client {
+	if client == nil {
+		client = &http.Client{Timeout: 60 * time.Second}
+	}
+	var hdrCopy map[string]string
+	if len(headers) > 0 {
+		hdrCopy = make(map[string]string, len(headers))
+		for k, v := range headers {
+			hdrCopy[k] = v
+		}
+	}
+	return &httpClient{url: url, client: client, headers: hdrCopy}
 }
 
 func (c *httpClient) rpc(ctx context.Context, method string, params any) (json.RawMessage, error) {
@@ -293,6 +323,9 @@ func (c *httpClient) rpc(ctx context.Context, method string, params any) (json.R
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	for k, v := range c.headers {
+		req.Header.Set(k, v)
+	}
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err
@@ -307,10 +340,10 @@ func (c *httpClient) rpc(ctx context.Context, method string, params any) (json.R
 		if len(msg) > 200 {
 			msg = msg[:200] + "…"
 		}
-		return nil, fmt.Errorf("mcp %s: HTTP %d: %s", method, resp.StatusCode, msg)
+		return nil, &HTTPStatusError{Method: method, StatusCode: resp.StatusCode, Body: msg}
 	}
-	var r rpcResponse
-	if err := json.Unmarshal(data, &r); err != nil {
+	r, err := decodeHTTPRPCResponse(resp.Header.Get("Content-Type"), data, id)
+	if err != nil {
 		return nil, err
 	}
 	if r.ID != nil && *r.ID != id {
@@ -320,6 +353,64 @@ func (c *httpClient) rpc(ctx context.Context, method string, params any) (json.R
 		return nil, fmt.Errorf("mcp %s: %s", method, r.Error.Message)
 	}
 	return r.Result, nil
+}
+
+// decodeHTTPRPCResponse parses either a direct JSON-RPC response body or a
+// Streamable HTTP `text/event-stream` response containing JSON-RPC `data:` events.
+func decodeHTTPRPCResponse(contentType string, data []byte, wantID int) (rpcResponse, error) {
+	var r rpcResponse
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "text/event-stream") {
+		var fallback rpcResponse
+		hasFallback := false
+		scanner := bufio.NewScanner(bytes.NewReader(data))
+		scanner.Buffer(make([]byte, 0, 64<<10), 8<<20)
+		var eventData strings.Builder
+		flushEvent := func() (rpcResponse, bool) {
+			if eventData.Len() == 0 {
+				return rpcResponse{}, false
+			}
+			raw := strings.TrimSpace(eventData.String())
+			eventData.Reset()
+			var cand rpcResponse
+			if json.Unmarshal([]byte(raw), &cand) != nil {
+				return rpcResponse{}, false
+			}
+			if cand.ID != nil && *cand.ID == wantID {
+				return cand, true
+			}
+			if cand.ID != nil || cand.Error != nil || len(cand.Result) > 0 {
+				fallback = cand
+				hasFallback = true
+			}
+			return rpcResponse{}, false
+		}
+		for scanner.Scan() {
+			line := scanner.Text()
+			if line == "" {
+				if matched, ok := flushEvent(); ok {
+					return matched, nil
+				}
+				continue
+			}
+			if after, ok := strings.CutPrefix(line, "data:"); ok {
+				if eventData.Len() > 0 {
+					eventData.WriteByte('\n')
+				}
+				eventData.WriteString(strings.TrimSpace(after))
+			}
+		}
+		if matched, ok := flushEvent(); ok {
+			return matched, nil
+		}
+		if hasFallback {
+			return fallback, nil
+		}
+		return rpcResponse{}, fmt.Errorf("empty SSE response")
+	}
+	if err := json.Unmarshal(data, &r); err != nil {
+		return rpcResponse{}, err
+	}
+	return r, nil
 }
 
 func (c *httpClient) ListTools(ctx context.Context) ([]ToolDef, error) {

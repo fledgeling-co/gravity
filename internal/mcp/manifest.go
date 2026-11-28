@@ -37,6 +37,16 @@ func ManifestKey(s ServerConfig) string {
 	for _, k := range keys {
 		fmt.Fprintf(h, "env=%s=%s\x00", k, s.Env[k])
 	}
+	if len(s.Headers) > 0 {
+		hkeys := make([]string, 0, len(s.Headers))
+		for k := range s.Headers {
+			hkeys = append(hkeys, k)
+		}
+		sort.Strings(hkeys)
+		for _, k := range hkeys {
+			fmt.Fprintf(h, "hdr=%s=%s\x00", k, s.Headers[k])
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
@@ -45,8 +55,12 @@ func manifestFile(dir, key string) string {
 	return filepath.Join(dir, "mcp-manifests", key+".json")
 }
 
-// LoadManifest reads a server's cached tool list; ok is false when none exists.
+// LoadManifest reads a server's cached tool list; ok is false when none exists
+// or when the server is disabled (MCP-1).
 func LoadManifest(dir string, s ServerConfig) (tools []ToolDef, ok bool) {
+	if s.Disabled {
+		return nil, false
+	}
 	data, err := os.ReadFile(manifestFile(dir, ManifestKey(s)))
 	if err != nil {
 		return nil, false
