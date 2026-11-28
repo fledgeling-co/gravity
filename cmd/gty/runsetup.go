@@ -35,22 +35,46 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 		return nil, nil, outcome.ExitError
 	}
 
+	modelID = resolveModelIDWithNotice(modelID, os.Stderr)
+	think := sessionThinking()
+	modelID, think = resolveFastRouting(modelID, think, fastRoutingEnabled())
+
 	mcpEnv := buildEnvironment(cwd)
 	webSearch := webSearchEnabled() && mode.AllowsExternalTools()
-	surface := runSurface(mcpEnv, modelID) // TOOL-6/7, PLAN-2
+	surface := runSurface(mcpEnv, modelID) // TOOL-6/7, PLAN-2, EDIT-12, MEM-1, CLI-9
+
+	zdrOn := zdrOnlyEnabled()
+	gwURL, gwKey, gwOpenAI := "", "", false
+	if backend == "gateway" {
+		gwURL, gwKey, gwOpenAI = resolveGatewayEndpoint()
+	}
+	if err := checkZDRForBackend(zdrOn, backend, choice.Mode, gwURL, gwOpenAI); err != nil {
+		fmt.Fprintln(os.Stderr, "gty:", err)
+		mcpEnv.Close()
+		return nil, nil, outcome.ExitError
+	}
 
 	var transport model.Transport
 	if backend == "gateway" {
-		// OpenAI-compatible gateway backend (MODEL-10): for running inside a bench
-		// whose rows go through the gateway. Config from env: AI_GATEWAY_URL and
-		// AI_GATEWAY_API_KEY.
-		url, key := os.Getenv("AI_GATEWAY_URL"), os.Getenv("AI_GATEWAY_API_KEY")
-		if url == "" || key == "" {
-			fmt.Fprintln(os.Stderr, "gty: --backend gateway needs AI_GATEWAY_URL and AI_GATEWAY_API_KEY")
+		// Gateway backend (MODEL-10, MODEL-14): OpenAI-compatible / OpenRouter
+		// endpoints use OpenAICompatTransport (supporting ZDR enforcement);
+		// legacy bench gateways continue to use GatewayTransport.
+		if gwURL == "" || gwKey == "" {
+			fmt.Fprintln(os.Stderr, "gty: --backend gateway needs AI_GATEWAY_URL and AI_GATEWAY_API_KEY (or OPENROUTER_API_KEY)")
 			mcpEnv.Close()
 			return nil, nil, outcome.ExitError
 		}
-		transport = &model.GatewayTransport{BaseURL: url, APIKey: key, Retry: retryPolicy()}
+		if gwOpenAI {
+			transport = &model.OpenAICompatTransport{
+				BaseURL: gwURL,
+				APIKey:  gwKey,
+				Tools:   surface.Declarations(),
+				ZDR:     zdrOn,
+				Retry:   retryPolicy(),
+			}
+		} else {
+			transport = &model.GatewayTransport{BaseURL: gwURL, APIKey: gwKey, Retry: retryPolicy()}
+		}
 	} else if choice.Mode == account.Subscription {
 		if driveAgyEnabled() {
 			fmt.Fprintln(os.Stderr, "gty: subscription.drive_agy is enabled (default), so Gravity will not silently fall back to the wire-reconstruction transport; set subscription.drive_agy=false to opt in explicitly, or use --backend=api-key")
@@ -93,8 +117,8 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 		return nil, nil, outcome.ExitError
 	}
 	l.Mode = mode
-	l.Thinking = sessionThinking() // thinking.level (MODEL-5)
-	applySandbox(l.Exec)           // sandbox.mode (SBX-5)
+	l.Thinking = think   // thinking.level (MODEL-5) / /fast (MODEL-14)
+	applySandbox(l.Exec) // sandbox.mode (SBX-5)
 	configureRun(l, surface, modelID, true)
 	l.Logger = diagLog                 // diagnostic log (LOG-1)
 	l.Exec.Redactor = redactorFor(cwd) // WS-6/SEC-2: one redaction path for every tool output
@@ -109,7 +133,14 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 	}
 	l.Limiter = concurrencyLimiter() // MODEL-13
 	l.EnvSnapshot = envSnapshot(cwd) // LOOP-7
-	l.Exec.LSP = lspServers()        // EDIT-8
+	l.Exec.LSP = lspServers()        // EDIT-8/11
+	wave2Close, werr := wireWave2Loop(l, cwd, runAddDirs, nil)
+	if werr != nil {
+		fmt.Fprintln(os.Stderr, "gty:", werr)
+		mcpEnv.Close()
+		return nil, nil, outcome.ExitUsage
+	}
+	mcpEnv.AddCloser(wave2Close)
 	mcpEnv.ApplyTo(l)
 	if delegationEnabled() {
 		l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks, l.Limiter) // AGENT-1/2/4

@@ -77,3 +77,12 @@ on; a command whose sandbox cannot be applied is refused, never run unconfined.
 | `routing.zdr_only` | `false` | `false`, `true` | repo may only tighten (`true`) |
 | `lsp.enabled` | `true` | `true`, `false` | repo may only tighten (`false`) |
 | `test_output.collapse_passing` | `true` | `true`, `false` | repo may override |
+
+## Wave 3 settings (PRD v2)
+
+| Key | Default | Allowed values | Repo layer (CFG-3) |
+|---|---|---|---|
+| `voice.enabled` | `false` | `true`, `false` | repo may only tighten (`false`) |
+| `codemode.enabled` | `false` | `true`, `false` | repo may only tighten (`false`) |
+| `schedule.max_iterations` | `10` | integer `> 0` | repo may only lower |
+| `media.max_attachment_mb` | `20` | integer `> 0` | repo may only lower |

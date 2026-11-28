@@ -44,6 +44,11 @@ const (
 	ReasonJSONSchemaMismatch      Reason = "JSON_SCHEMA_MISMATCH"
 	ReasonUpdateChecksumMismatch  Reason = "UPDATE_CHECKSUM_MISMATCH"
 	ReasonLSPUnavailable          Reason = "LSP_UNAVAILABLE"
+	ReasonMediaTooLarge           Reason = "MEDIA_TOO_LARGE"
+	ReasonMediaUnsupported        Reason = "MEDIA_UNSUPPORTED"
+	ReasonVoiceUnavailable        Reason = "VOICE_UNAVAILABLE"
+	ReasonScheduleLimitExceeded   Reason = "SCHEDULE_LIMIT_EXCEEDED"
+	ReasonDaemonUnavailable       Reason = "DAEMON_UNAVAILABLE"
 )
 
 // entry is one catalogue row.
@@ -223,6 +228,31 @@ var catalogue = map[Reason]entry{
 		Code:    CodeUnavailable,
 		Meaning: "no language server is installed or reachable for this file type",
 		Fix:     "install the language server on PATH or configure it under lsp.servers in settings.yaml",
+	},
+	ReasonMediaTooLarge: {
+		Code:    CodeInvalidArgument,
+		Meaning: "the attached media file exceeds the configured media.max_attachment_mb ceiling",
+		Fix:     "compress or trim the media file, or raise media.max_attachment_mb in user config",
+	},
+	ReasonMediaUnsupported: {
+		Code:    CodeInvalidArgument,
+		Meaning: "the attached media file's MIME type or format is not supported by Gravity",
+		Fix:     "convert the file to a supported image, PDF, audio, or video format and try again",
+	},
+	ReasonVoiceUnavailable: {
+		Code:    CodeUnavailable,
+		Meaning: "voice push-to-talk recording or transcription is unavailable or disabled",
+		Fix:     "enable voice.enabled in user config and verify your microphone and audio capture tool",
+	},
+	ReasonScheduleLimitExceeded: {
+		Code:    CodeResourceExhausted,
+		Meaning: "the scheduled task reached its configured schedule.max_iterations cap",
+		Fix:     "inspect task results and create a new schedule or raise schedule.max_iterations in user config",
+	},
+	ReasonDaemonUnavailable: {
+		Code:    CodeUnavailable,
+		Meaning: "the local Gravity background session daemon is not running or its socket is unreachable",
+		Fix:     "restart the daemon with gty daemon start or inspect status with gty doctor",
 	},
 }
 

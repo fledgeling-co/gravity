@@ -51,7 +51,12 @@ const (
 	phaseMCP
 	phaseResumePicker
 	phaseForkPicker
+	phaseDiff
 )
+
+type initialPromptMsg struct {
+	text string
+}
 
 type tickMsg struct{}
 
@@ -207,12 +212,14 @@ type Model struct {
 	priced        bool
 	contextPct    int
 
-	// extension & MCP management panels (§15.2, MCP-4, EXT-10)
-	ext       ExtensionManager
-	extSnap   ExtensionSnapshot
-	extStatus string
-	mcpMgr    MCPManager
-	mcpPanel  *MCPPanel
+	// extension, MCP & diff management panels (§15.2, MCP-4, EXT-10, GIT-6)
+	ext           ExtensionManager
+	extSnap       ExtensionSnapshot
+	extStatus     string
+	mcpMgr        MCPManager
+	mcpPanel      *MCPPanel
+	diffView      *DiffView
+	initialPrompt string
 }
 
 // Option configures the model.
@@ -380,6 +387,12 @@ func WithMCPManager(mgr MCPManager) Option {
 	return func(m *Model) { m.mcpMgr = mgr }
 }
 
+// WithInitialPrompt pre-seeds an initial prompt submitted automatically when
+// the interactive TUI starts (`gty "<prompt>"` or `gty -i "<prompt>"`, CLI-9).
+func WithInitialPrompt(prompt string) Option {
+	return func(m *Model) { m.initialPrompt = strings.TrimSpace(prompt) }
+}
+
 // WithCopyOptions overrides clipboard transport options for `/copy` (TUI-29).
 func WithCopyOptions(opts CopyOptions) Option {
 	return func(m *Model) { m.copyOpts = opts }
@@ -537,6 +550,10 @@ func (m Model) Init() tea.Cmd {
 	if sc := m.refreshStatuslineCmd(); sc != nil {
 		cmds = append(cmds, sc)
 	}
+	if m.initialPrompt != "" && !m.showKeyEntry() {
+		p := m.initialPrompt
+		cmds = append(cmds, func() tea.Msg { return initialPromptMsg{text: p} })
+	}
 	if len(cmds) == 0 {
 		return nil
 	}
@@ -668,6 +685,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, c)
 			}
 		}
+		if m.phase == phaseDiff && m.diffView != nil {
+			dv, c := m.diffView.Update(msg)
+			updated := dv.(DiffView)
+			m.diffView = &updated
+			if c != nil {
+				cmds = append(cmds, c)
+			}
+		}
 		if widthChanged && m.headerPrinted {
 			if c := m.reflow(); c != nil {
 				cmds = append(cmds, c)
@@ -784,6 +809,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.forkPicker = nil
 		m.forkPendingName = ""
 		return m, nil
+	case DiffClosedMsg:
+		m.phase = phaseFirstRun
+		m.diffView = nil
+		return m, nil
+	case DiffCommitDraftMsg:
+		// GIT-1, GIT-6: pressing `c` in /diff sends a draft-only prompt to the
+		// model and NEVER runs `git commit` automatically.
+		m.phase = phaseFirstRun
+		m.diffView = nil
+		if strings.TrimSpace(msg.Prompt) == "" {
+			return m, nil
+		}
+		mm, cmd := m.submitOrQueuePrompt(msg.Prompt)
+		return mm.flush(cmd)
+	case initialPromptMsg:
+		m.initialPrompt = ""
+		if strings.TrimSpace(msg.text) == "" || m.showKeyEntry() {
+			return m, nil
+		}
+		mm, cmd := m.runPrompt(msg.text)
+		return mm.flush(cmd)
 	case btwEventMsg:
 		mm, cmd := m.handleBtwEvent(msg.ev)
 		return mm.flush(cmd)
@@ -860,11 +906,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			resume = true
 		}
 		switch {
-		case m.phase == phasePlugins || m.phase == phaseMCP || m.phase == phaseResumePicker || m.phase == phaseForkPicker:
+		case m.phase == phasePlugins || m.phase == phaseMCP || m.phase == phaseResumePicker || m.phase == phaseForkPicker || m.phase == phaseDiff:
 			m.phase = phaseFirstRun
 			m.mcpPanel = nil
 			m.resumePicker = nil
 			m.forkPicker = nil
+			m.diffView = nil
 			m.forkPendingName = ""
 			return m, nil
 		case m.reverseSearch != nil && m.reverseSearch.Active():
@@ -914,6 +961,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		fp, cmd := m.forkPicker.Update(msg)
 		updated := fp.(ForkTurnPicker)
 		m.forkPicker = &updated
+		return m, cmd
+	}
+	if m.phase == phaseDiff && m.diffView != nil {
+		dv, cmd := m.diffView.Update(msg)
+		updated := dv.(DiffView)
+		m.diffView = &updated
 		return m, cmd
 	}
 	if m.picker != nil {
@@ -2041,6 +2094,8 @@ func (m Model) footerLines() []string {
 		parts = append(parts, strings.Split(m.resumePicker.View(), "\n")...)
 	case m.phase == phaseForkPicker && m.forkPicker != nil:
 		parts = append(parts, strings.Split(m.forkPicker.View(), "\n")...)
+	case m.phase == phaseDiff && m.diffView != nil:
+		parts = append(parts, strings.Split(m.diffView.View(), "\n")...)
 	case m.picker != nil:
 		parts = append(parts, strings.Split(m.viewPicker(), "\n")...)
 	case m.reverseSearch != nil && m.reverseSearch.Active():

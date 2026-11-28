@@ -39,6 +39,11 @@ var Registry = []Command{
 	{"transcribe", nil, "transcribe audio"},
 	{"files", nil, "manage Gemini API files"},
 	{"agent", []string{"run", "status", "cancel", "list"}, "managed agents, including deep research and custom agents"},
+	{"worktree", []string{"list", "remove", "prune"}, "manage isolated session git worktrees"},
+	{"memory", []string{"list", "view", "add", "forget", "recall", "toggle"}, "inspect and manage cross-project and per-repo persistent memory"},
+	{"init", nil, "analyze this repository and draft AGENTS.md or GEMINI.md"},
+	{"completions", []string{"bash", "zsh", "fish"}, "generate shell completion scripts"},
+	{"update", nil, "check for or install verified Gravity releases"},
 	{"info", nil, "version, paths, backend, sandbox and terminal capabilities"},
 	{"doctor", nil, "checks with a pass or fail line each and a fix for each failure"},
 }

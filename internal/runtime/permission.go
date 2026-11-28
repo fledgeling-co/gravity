@@ -66,10 +66,11 @@ func classify(tool string) toolClass {
 	switch tool {
 	case "view_file", "view_file_outline", "view_code_item",
 		"grep_search", "find_by_name", "list_dir", "list_dir_recursive",
-		"tool_search", "update_plan", "update_topic":
+		"tool_search", "update_plan", "update_topic",
+		"lsp_query", "recall_memory":
 		// Strict allowlist of read-only built-in tools and local plan/topic state.
 		return classRead
-	case "edit", "write_to_file":
+	case "edit", "write_to_file", "save_memory":
 		return classEdit
 	default:
 		// Fail closed: shell commands, credit-spending Gemini API tools (GAPI-2),
@@ -135,6 +136,18 @@ func GateCall(mode PermissionMode, pol policy.Policy, c model.FunctionCall) Verd
 	cmd, _ := c.Args["command"].(string)
 	path := argString(c.Args, "path")
 	act := policy.Action{Tool: c.Name, Command: cmd, Path: path}
+	if c.Name == "run_command" && cmd != "" {
+		// POL-7: evaluate compound shell ASTs across &&, ||, ;, |, subshells,
+		// substitutions, sh -c/eval, and benign workspace-contained `cd` prefixes.
+		switch policy.Mode(mode).PermitCommand(pol, act) {
+		case policy.Deny:
+			return Deny
+		case policy.Allow:
+			return Allow
+		default:
+			return NeedsApproval
+		}
+	}
 	if dec, ok := pol.Evaluate(act); ok {
 		switch dec {
 		case policy.Deny:
@@ -159,11 +172,6 @@ func GateCall(mode PermissionMode, pol policy.Policy, c model.FunctionCall) Verd
 					}
 				}
 			}
-		}
-	}
-	if c.Name == "run_command" && cmd != "" {
-		if destructive, _ := policy.IsDestructive(cmd); destructive && base == Allow {
-			return NeedsApproval
 		}
 	}
 	return base

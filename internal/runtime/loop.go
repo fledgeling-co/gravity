@@ -12,6 +12,7 @@ import (
 
 	"encoding/json"
 
+	"github.com/fledgeling-co/gravity/internal/account"
 	"github.com/fledgeling-co/gravity/internal/config"
 	gctx "github.com/fledgeling-co/gravity/internal/ctx"
 	"github.com/fledgeling-co/gravity/internal/diag"
@@ -88,6 +89,22 @@ type Loop struct {
 	// ViewBudget is the working-view token budget that triggers compaction (CTX-4);
 	// 0 uses ctx.DefaultViewBudgetTokens.
 	ViewBudget int
+	// CompactOpts configures auto-compaction thresholds and working-view budget
+	// (`context.auto_compact`, `context.compact_threshold_pct`,
+	// `context.working_view_tokens`, CTX-11). nil uses legacy ViewBudget.
+	CompactOpts *gctx.CompactOptions
+	// NestedInstructions discovers unseen nested GEMINI.md/AGENTS.md/CLAUDE.md
+	// files as the agent reads or edits subdirectories and injects them strictly
+	// into user-role turns without mutating System (CTX-1, CTX-10).
+	NestedInstructions *gctx.NestedInstructionTracker
+	// MemoryBlock is the bounded, redacted persistent-memory block placed in
+	// user-turn 0 when `memory.enabled=true` (MEM-1, CTX-1).
+	MemoryBlock string
+	// AutoResume enables bounded cancellable rate-limit reset waiting when
+	// `auth.auto_resume_on_reset=true` (MODEL-14).
+	AutoResume *account.AutoResumeOptions
+	// OnAutoResumeTick receives countdown updates while AutoResume is waiting.
+	OnAutoResumeTick func(account.TickEvent)
 	// EnvSnapshot is the turn-0 environment snapshot (LOOP-7) placed in the first
 	// user turn; "" omits it. The cmd layer computes it from EnvSnapshotCommand.
 	EnvSnapshot string
@@ -271,10 +288,14 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 
 	var userParts []model.Part
 	if len(l.History) == 0 {
-		// First turn only: the instructions and environment snapshot sit once at the
-		// head of the conversation (CTX-1/CTX-7, LOOP-7), not repeated every turn.
+		// First turn only: the instructions, persistent memory, and environment
+		// snapshot sit once at the head of the conversation (CTX-1/CTX-7, MEM-1,
+		// LOOP-7), never mutating the cached system prefix.
 		if strings.TrimSpace(l.Instructions) != "" {
 			userParts = append(userParts, model.Part{Text: l.Instructions})
+		}
+		if strings.TrimSpace(l.MemoryBlock) != "" {
+			userParts = append(userParts, model.Part{Text: l.MemoryBlock})
 		}
 		if strings.TrimSpace(l.EnvSnapshot) != "" {
 			userParts = append(userParts, model.Part{Text: "<environment>\n" + l.EnvSnapshot + "\n</environment>"})
@@ -313,7 +334,12 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 		if masked := maskOldObservations(contents); masked > 0 {
 			l.record(session.EventCompaction, map[string]any{"masked": masked})
 		}
-		if compacted, did := compactIfNeeded(contents, l.ViewBudget); did {
+		if l.CompactOpts != nil {
+			if compacted, dropped := gctx.CompactWithOptions(contents, *l.CompactOpts, false); dropped > 0 {
+				contents = compacted
+				l.record(session.EventCompaction, map[string]any{"turns": len(contents), "dropped": dropped})
+			}
+		} else if compacted, did := compactIfNeeded(contents, l.ViewBudget); did {
 			contents = compacted
 			l.record(session.EventCompaction, map[string]any{"turns": len(contents)})
 		}
@@ -334,6 +360,18 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 					l.Transport = next // advance to the next account and retry this turn
 					l.spent.Turns--
 					l.record(session.EventUsage, map[string]any{"failover": true})
+					continue
+				}
+			}
+			if l.AutoResume != nil && l.AutoResume.Enabled {
+				wres, werr := account.WaitForReset(ctx, err, *l.AutoResume, l.OnAutoResumeTick)
+				if werr == nil && wres.Resumed {
+					l.spent.Turns--
+					l.record(session.EventModelRetry, map[string]any{
+						"auto_resume": true,
+						"waited_ms":   wres.Waited.Milliseconds(),
+						"source":      wres.Source,
+					})
 					continue
 				}
 			}
@@ -451,6 +489,14 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 			// so the next prompt or /resume never resends an unpaired call to Gemini.
 			contents = dropUnansweredCalls(contents)
 			return l.end(outcome.NeedsApproval, needs, finalText), nil
+		}
+		// CTX-10: discover any unseen nested GEMINI.md/AGENTS.md/CLAUDE.md files
+		// under subdirectories touched by this tool batch and inject them into the
+		// user-role response turn (never mutating System, preserving CTX-1).
+		if l.NestedInstructions != nil {
+			if nested := l.discoverNestedForCalls(calls); nested != "" {
+				responses = append(responses, gctx.NestedInstructionsPart(nested))
+			}
 		}
 		// Per-turn notes go after the tool results, in the same turn, and stay
 		// there, so the cached prefix keeps matching (CTX-8).
@@ -594,7 +640,7 @@ func (l *Loop) callModel(ctx context.Context, req model.Request) (parts []model.
 // readOnlyTools are the calls that only read the workspace, so consecutive ones
 // in a response run concurrently (LOOP-2).
 var readOnlyTools = map[string]bool{"view_file": true, "view_file_outline": true, "grep_search": true,
-	"find_by_name": true, "list_dir": true, "tool_search": true}
+	"find_by_name": true, "list_dir": true, "tool_search": true, "lsp_query": true, "recall_memory": true}
 
 // toolRun is one call moving through dispatch.
 type toolRun struct {
@@ -654,7 +700,7 @@ func (l *Loop) prepare(ctx context.Context, tr *toolRun) string {
 	if verdict == Allow && l.effectiveMode() == ModeAuto && c.Name == "run_command" && l.Reviewer != nil {
 		cmd, _ := c.Args["command"].(string)
 		explicitAllow := false
-		if dec, ok := l.Policy.Evaluate(policy.Action{Tool: c.Name, Command: cmd, Path: argString(c.Args, "path")}); ok && dec == policy.Allow {
+		if dec, ok := l.Policy.EvaluateCompound(policy.Action{Tool: c.Name, Command: cmd, Path: argString(c.Args, "path")}); ok && dec == policy.Allow {
 			explicitAllow = true
 		}
 		if !explicitAllow && ShouldReviewAutoCommand(l.Exec, l.ReviewAll, cmd) {
@@ -914,14 +960,37 @@ func AssembleLoop(root string, transport model.Transport, systemInstruction, mod
 	exec.SetSandbox(DecideSandbox("auto")) // the caller re-decides with the user's sandbox.mode
 	cfgDir := config.ConfigDir()
 	global, project := gctx.DiscoverInstructions(home, cfgDir, root)
+	nestedTracker, _ := gctx.NewNestedInstructionTracker(root)
 	return &Loop{
-		Transport:    transport,
-		Exec:         exec,
-		System:       systemInstruction,
-		Model:        modelID,
-		Budget:       budget,
-		Instructions: gctx.AssembleInstructions(global, "", project),
+		Transport:          transport,
+		Exec:               exec,
+		System:             systemInstruction,
+		Model:              modelID,
+		Budget:             budget,
+		Instructions:       gctx.AssembleInstructions(global, "", project),
+		NestedInstructions: nestedTracker,
 	}, nil
+}
+
+// discoverNestedForCalls inspects paths touched by read/edit/LSP calls in a
+// batch and returns formatted <directory_instructions> blocks for any unseen
+// nested instruction files (CTX-10). Errors (e.g. outside-workspace paths) are
+// ignored here because the tool executor already enforces containment.
+func (l *Loop) discoverNestedForCalls(calls []model.FunctionCall) string {
+	var blocks []string
+	for _, c := range calls {
+		switch c.Name {
+		case "view_file", "view_file_outline", "edit", "write_to_file", "list_dir", "grep_search", "lsp_query":
+			p := argString(c.Args, "path")
+			if p == "" {
+				continue
+			}
+			if formatted, err := l.NestedInstructions.DiscoverAndFormat(p); err == nil && formatted != "" {
+				blocks = append(blocks, formatted)
+			}
+		}
+	}
+	return strings.Join(blocks, "\n\n")
 }
 
 // dataBearingParts keeps only parts the model API will accept back: a function

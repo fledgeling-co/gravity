@@ -122,6 +122,16 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 		return finish(cmdMarketplace(inv, targetW))
 	case "skills":
 		return finish(cmdSkills(inv, targetW))
+	case "worktree":
+		return finish(cmdWorktree(inv, targetW))
+	case "memory":
+		return finish(cmdMemory(inv, targetW))
+	case "init":
+		return finish(cmdInit(inv, targetW))
+	case "completions":
+		return finish(cmdCompletions(inv, targetW))
+	case "update":
+		return finish(cmdUpdate(inv, targetW))
 	default:
 		// A known group that is not wired in this build must say WHY (a live
 		// credential or endpoint it needs), never a bare "not available". The
@@ -188,6 +198,7 @@ var implementedGroups = map[string]bool{
 	"policy": true, "sessions": true, "auth": true, "usage": true, "models": true,
 	"mcp": true, "migrate": true, "acp": true, "eval": true,
 	"plugin": true, "marketplace": true, "skills": true,
+	"worktree": true, "memory": true, "init": true, "completions": true, "update": true,
 	"research": true, "analyze": true, "image": true, "files": true, "agent": true,
 	"tts": true, "music": true, "video": true, "transcribe": true,
 }

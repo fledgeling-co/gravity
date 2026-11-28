@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/fledgeling-co/gravity/internal/cli"
+	"github.com/fledgeling-co/gravity/internal/config"
 	gctx "github.com/fledgeling-co/gravity/internal/ctx"
 	"github.com/fledgeling-co/gravity/internal/edit"
 	"github.com/fledgeling-co/gravity/internal/errs"
@@ -683,52 +684,66 @@ func (a *sessionManagerAdapter) Export(format, destPath string) (string, error) 
 }
 
 // ContextBreakdown computes bucketed token accounting for the active working
-// view from the assembled system prompt, core tools, live conversation history,
-// and resolved context config keys (TUI-28, TUI-29, CTX-11).
+// view via gctx.EstimateBreakdown (TUI-28, TUI-29, CTX-11).
 func (a *sessionManagerAdapter) ContextBreakdown() tui.ContextStats {
-	sysTok := estimateTokens(prompt.Assemble(false))
+	sysPrompt := prompt.Assemble(false)
 
-	coreToolBytes := 0
-	for _, decl := range tools.Core().All() {
+	var coreToolJSON []string
+	for _, decl := range tools.FunctionDeclarations() {
 		if b, err := json.Marshal(decl); err == nil {
-			coreToolBytes += len(b)
-		}
-	}
-	coreToolTok := (coreToolBytes + 3) / 4
-
-	a.convo.mu.Lock()
-	histCopy := append([]model.Content(nil), a.convo.history...)
-	a.convo.mu.Unlock()
-	histTok := estimateHistoryTokens(histCopy)
-
-	budget := gctx.DefaultViewBudgetTokens
-	autoCompact := true
-	thresholdPct := 80
-	if res := configResolver(); res != nil {
-		if v, err := res.Get("context.working_view_tokens"); err == nil {
-			if n, perr := strconv.Atoi(strings.TrimSpace(v)); perr == nil && n > 0 {
-				budget = n
-			}
-		}
-		if v, err := res.Get("context.auto_compact"); err == nil && strings.TrimSpace(v) == "false" {
-			autoCompact = false
-		}
-		if v, err := res.Get("context.compact_threshold_pct"); err == nil {
-			if n, perr := strconv.Atoi(strings.TrimSpace(v)); perr == nil && n >= 1 && n <= 100 {
-				thresholdPct = n
-			}
+			coreToolJSON = append(coreToolJSON, string(b))
 		}
 	}
 
-	total := sysTok + coreToolTok + histTok
+	var mcpToolJSON []string
+	var skillsText string
+	if a.convo != nil {
+		a.convo.mu.Lock()
+		histCopy := append([]model.Content(nil), a.convo.history...)
+		mcpToolJSON = append([]string(nil), a.convo.mcpToolJSON...)
+		skillsText = a.convo.skillsText
+		a.convo.mu.Unlock()
+
+		home, _ := os.UserHomeDir()
+		global, project := gctx.DiscoverInstructions(home, config.ConfigDir(), a.cwd)
+		instr := gctx.AssembleInstructions(global, "", project)
+
+		bd := gctx.EstimateBreakdown(gctx.BreakdownInput{
+			SystemPrompt: sysPrompt,
+			CoreToolJSON: coreToolJSON,
+			MCPToolJSON:  mcpToolJSON,
+			SkillsText:   skillsText,
+			Instructions: instr,
+			History:      histCopy,
+			Options:      compactOptions(),
+		})
+		return tui.ContextStats{
+			SystemTokens:        bd.SystemTokens,
+			CoreToolTokens:      bd.CoreToolTokens,
+			MCPToolTokens:       bd.MCPToolTokens,
+			SkillTokens:         bd.SkillTokens,
+			InstructionTokens:   bd.InstructionTokens,
+			HistoryTokens:       bd.HistoryTokens,
+			TotalTokens:         bd.TotalTokens,
+			BudgetTokens:        bd.BudgetTokens,
+			CachedPct:           bd.CachedPct,
+			AutoCompact:         bd.AutoCompact,
+			CompactThresholdPct: bd.CompactThresholdPct,
+		}
+	}
+
+	bd := gctx.EstimateBreakdown(gctx.BreakdownInput{
+		SystemPrompt: sysPrompt,
+		CoreToolJSON: coreToolJSON,
+		Options:      compactOptions(),
+	})
 	return tui.ContextStats{
-		SystemTokens:        sysTok,
-		CoreToolTokens:      coreToolTok,
-		HistoryTokens:       histTok,
-		TotalTokens:         total,
-		BudgetTokens:        budget,
-		AutoCompact:         autoCompact,
-		CompactThresholdPct: thresholdPct,
+		SystemTokens:        bd.SystemTokens,
+		CoreToolTokens:      bd.CoreToolTokens,
+		TotalTokens:         bd.TotalTokens,
+		BudgetTokens:        bd.BudgetTokens,
+		AutoCompact:         bd.AutoCompact,
+		CompactThresholdPct: bd.CompactThresholdPct,
 	}
 }
 
@@ -793,39 +808,4 @@ func isFunctionResponseContent(c model.Content) bool {
 		}
 	}
 	return false
-}
-
-func estimateTokens(s string) int {
-	if len(s) == 0 {
-		return 0
-	}
-	return (len(s) + 3) / 4
-}
-
-func estimateHistoryTokens(hist []model.Content) int {
-	if len(hist) == 0 {
-		return 0
-	}
-	totalBytes := 0
-	for _, c := range hist {
-		for _, p := range c.Parts {
-			totalBytes += len(p.Text)
-			if p.FunctionCall != nil {
-				totalBytes += len(p.FunctionCall.Name)
-				if b, err := json.Marshal(p.FunctionCall.Args); err == nil {
-					totalBytes += len(b)
-				}
-			}
-			if p.FunctionResponse != nil {
-				totalBytes += len(p.FunctionResponse.Name)
-				if b, err := json.Marshal(p.FunctionResponse.Response); err == nil {
-					totalBytes += len(b)
-				}
-			}
-		}
-	}
-	if totalBytes == 0 {
-		return 0
-	}
-	return (totalBytes + 3) / 4
 }

@@ -293,3 +293,63 @@ type Notifier interface {
 	// SetFocused records DECSET 1004 terminal focus state to gate desktop alerts.
 	SetFocused(focused bool)
 }
+
+// --- Wave 3 Frozen Contracts (PRD v2 §3, §6.3) ------------------------------
+
+// MediaAttachment describes a validated multimodal file or clipboard attachment
+// (image, PDF, audio, video) queued on the composer for user-turn submission
+// (MEDIA-1).
+type MediaAttachment struct {
+	ID        string // unique attachment identifier within the composer draft
+	Path      string // canonical local path (empty for ephemeral clipboard captures)
+	MIMEType  string // validated MIME type (e.g. "image/png", "application/pdf")
+	Label     string // sanitized display chip label (e.g. "screenshot.png")
+	SizeBytes int64  // validated byte size <= media.max_attachment_mb
+	Data      []byte // bounded raw bytes when inline-loaded (nil when path-backed)
+}
+
+// VoiceTranscriber backs push-to-talk voice input in the TUI composer
+// (VOICE-1). Implementations must gate on `voice.enabled=true` and fail closed
+// with AIP-193 `VOICE_UNAVAILABLE` when disabled or missing capture tools.
+type VoiceTranscriber interface {
+	// Available reports nil if voice capture and transcription are ready, or an
+	// AIP-193 VOICE_UNAVAILABLE error explaining what is missing.
+	Available() error
+	// Transcribe transcribes the recorded audio file at audioPath and returns
+	// redacted plain text suitable for insertion into the composer.
+	Transcribe(ctx context.Context, audioPath string) (string, error)
+}
+
+// PromptSuggester generates opt-in ghost-text next-prompt suggestions when
+// `ui.prompt_suggestions=true` (TUI-32).
+type PromptSuggester interface {
+	// Suggest returns a concise single-line suggested follow-up prompt given the
+	// most recent exchange, or "" when no suggestion applies.
+	Suggest(ctx context.Context, lastUser, lastAssistant string) (string, error)
+}
+
+// BgSessionInfo summarizes one background or scheduled Gravity session managed
+// by the local daemon (AUTO-1, AUTO-2, TUI-31).
+type BgSessionInfo struct {
+	ID        string
+	Title     string
+	WorkDir   string
+	Status    string // "running", "idle", "scheduled", "completed", "failed", "stopped"
+	PID       int
+	StartedAt time.Time
+	UpdatedAt time.Time
+	LastLine  string
+}
+
+// BgSessionManager backs TUI background-session inspection, attach, stop, and
+// log tailing without coupling internal/tui to the daemon RPC layer (AUTO-2).
+type BgSessionManager interface {
+	// List returns known background/daemon sessions.
+	List(ctx context.Context) ([]BgSessionInfo, error)
+	// Attach connects to the named background session and returns a status note.
+	Attach(ctx context.Context, id string) (string, error)
+	// Stop terminates the named background session cleanly.
+	Stop(ctx context.Context, id string) error
+	// Logs returns the last tail lines of redacted output from session id.
+	Logs(ctx context.Context, id string, tail int) (string, error)
+}

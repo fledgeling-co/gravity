@@ -20,8 +20,10 @@ import (
 	"strings"
 	"time"
 
+	gctx "github.com/fledgeling-co/gravity/internal/ctx"
 	"github.com/fledgeling-co/gravity/internal/edit"
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/memory"
 	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/plan"
 	"github.com/fledgeling-co/gravity/internal/redact"
@@ -46,12 +48,13 @@ type ToolResult struct {
 // `delegate` tool is handled by the loop driver, which can build subagents, not
 // here.
 type Executor struct {
-	WS     *workspace.Workspace
-	Edit   *edit.Engine
-	Shell  *shell.Runner
-	Jobs   *shell.JobManager
-	Plan   *plan.Plan
-	Ignore *workspace.Ignorer
+	WS      *workspace.Workspace
+	MultiWS *workspace.MultiWorkspace // optional multi-dir roots (`--add-dir` / `/add-dir`, WS-7)
+	Edit    *edit.Engine
+	Shell   *shell.Runner
+	Jobs    *shell.JobManager
+	Plan    *plan.Plan
+	Ignore  *workspace.Ignorer
 	// OnTopic receives update_topic calls (PROMPT-7); nil ignores them.
 	OnTopic func(title, summary string)
 	// Sandbox is the OS sandbox every command runs under (SBX-1); the zero value
@@ -71,13 +74,25 @@ type Executor struct {
 	// mcp_invoke calls into MCP by name; both are declared in the deferred case.
 	MCPDeferred []MCPToolDoc
 	// AllowedTools, when non-nil, restricts which tools this executor will run
-	// (AGENT-2): a subagent gets only its kind's subset, so a read-only subagent
-	// cannot write. nil means every tool is allowed (the primary agent).
+	// (AGENT-2, CLI-9): a subagent or `--allowed-tools` run gets only its subset.
+	// nil means every non-disallowed tool is allowed.
 	AllowedTools map[string]bool
+	// DisallowedTools, when non-nil, blocks named tools from executing even if
+	// AllowedTools is nil (`--disallowed-tools`, CLI-9).
+	DisallowedTools map[string]bool
 	// LSP is the configured language servers (EDIT-8); after a successful edit the
 	// file is diagnosed with the matching server and the findings are appended to
-	// the tool result. Empty means no diagnostics.
+	// the tool result. Empty means no diagnostics (when LSPPool is nil).
 	LSP []edit.LSPServer
+	// LSPPool is the lazy sandboxed multi-language LSP pool (EDIT-11, EDIT-12).
+	// When non-nil, diagnose() and lsp_query execute through it without spawning
+	// any language server at startup (PERF-3).
+	LSPPool *edit.LSPPool
+	// Memory backs the persistent `save_memory` and `recall_memory` tools (MEM-1).
+	Memory *memory.Store
+	// CollapsePassingTests enables smart passing-test output collapsing on exit 0
+	// (`test_output.collapse_passing`, CTX-12).
+	CollapsePassingTests bool
 	// Redactor scrubs every tool output of secret values before the model, the
 	// session log or the screen sees it — the one redaction path of WS-6 (SEC-2).
 	// nil skips it.
@@ -97,6 +112,35 @@ type Executor struct {
 	GemAPIKey  string
 	GemAPIBin  string
 	SessionDir string
+}
+
+// Close shuts down any pooled language server children held by the executor.
+func (e *Executor) Close() error {
+	if e == nil || e.LSPPool == nil {
+		return nil
+	}
+	return e.LSPPool.Close()
+}
+
+func (e *Executor) resolvePath(path string) (string, error) {
+	if e.MultiWS != nil {
+		return e.MultiWS.Resolve(path)
+	}
+	return e.WS.Resolve(path)
+}
+
+func (e *Executor) viewPath(path string) (workspace.FileView, error) {
+	if e.MultiWS != nil {
+		return e.MultiWS.View(path)
+	}
+	return e.WS.View(path)
+}
+
+func (e *Executor) extraDirs() []string {
+	if e.MultiWS == nil || len(e.MultiWS.ExtraRoots) == 0 {
+		return nil
+	}
+	return e.MultiWS.ExtraRoots
 }
 
 // SetSandbox records the sandbox decision (SBX-5): the boundary commands run
@@ -156,29 +200,14 @@ func (e *Executor) capResult(tool string, res ToolResult) ToolResult {
 }
 
 // diagnose runs the configured LSP for path's language over the file's current
-// contents and returns the rendered, capped diagnostics (EDIT-8), or "" when no
-// server serves the language, none is configured, or the server reports nothing.
+// contents and returns the rendered, capped diagnostics (EDIT-8, EDIT-11), or
+// "" when no server serves the language, none is configured, or the server
+// reports nothing.
 func (e *Executor) diagnose(path string) string {
-	if len(e.LSP) == 0 || e.CommandRefusal != nil {
+	if (e.LSPPool == nil && len(e.LSP) == 0) || e.CommandRefusal != nil {
 		return ""
 	}
-	ext := filepath.Ext(path)
-	var srv *edit.LSPServer
-	for i := range e.LSP {
-		for _, lg := range e.LSP[i].Langs {
-			if lg == ext {
-				srv = &e.LSP[i]
-				break
-			}
-		}
-	}
-	if srv == nil {
-		return ""
-	}
-	// Resolve through the workspace so a path cannot escape it (same validation as
-	// the write), and run the language server under the same sandbox policy as
-	// run_command (SBX-1) so a configured server is not an unsandboxed subprocess.
-	abs, err := e.WS.Resolve(path)
+	abs, err := e.resolvePath(path)
 	if err != nil {
 		return ""
 	}
@@ -186,24 +215,45 @@ func (e *Executor) diagnose(path string) string {
 	if err != nil {
 		return ""
 	}
-	run := *srv
-	run.Dir = e.WS.Root
-	if e.Sandbox == sandbox.StateBwrap || e.Sandbox == sandbox.StatePartial {
-		state, root, home := e.Sandbox, e.WS.Root, e.Home
-		run.Wrap = func(argv []string) ([]string, error) {
-			wrapped, inProc, werr := sandbox.WrapCommand(state, root, home, sandbox.NetworkPolicy{}, argv)
-			if werr != nil {
-				return nil, werr
-			}
-			if inProc {
-				return nil, fmt.Errorf("in-process Landlock sandbox (StatePartial) is not implemented on this build; refusing to run unwrapped (SBX-5)")
-			}
-			return wrapped, nil
+	var ds []edit.LSPDiagnostic
+	if e.LSPPool != nil {
+		ds, err = e.LSPPool.DiagnoseFile(context.Background(), abs, string(data), 10*time.Second)
+		if err != nil || len(ds) == 0 {
+			return ""
 		}
-	}
-	ds, err := run.Diagnose(context.Background(), "file://"+abs, string(data), 10*time.Second)
-	if err != nil || len(ds) == 0 {
-		return ""
+	} else {
+		ext := filepath.Ext(path)
+		var srv *edit.LSPServer
+		for i := range e.LSP {
+			for _, lg := range e.LSP[i].Langs {
+				if lg == ext {
+					srv = &e.LSP[i]
+					break
+				}
+			}
+		}
+		if srv == nil {
+			return ""
+		}
+		run := *srv
+		run.Dir = e.WS.Root
+		if e.Sandbox == sandbox.StateBwrap || e.Sandbox == sandbox.StatePartial {
+			state, root, home := e.Sandbox, e.WS.Root, e.Home
+			run.Wrap = func(argv []string) ([]string, error) {
+				wrapped, inProc, werr := sandbox.WrapCommand(state, root, home, sandbox.NetworkPolicy{}, argv)
+				if werr != nil {
+					return nil, werr
+				}
+				if inProc {
+					return nil, fmt.Errorf("in-process Landlock sandbox (StatePartial) is not implemented on this build; refusing to run unwrapped (SBX-5)")
+				}
+				return wrapped, nil
+			}
+		}
+		ds, err = run.Diagnose(context.Background(), "file://"+abs, string(data), 10*time.Second)
+		if err != nil || len(ds) == 0 {
+			return ""
+		}
 	}
 	out := edit.RenderDiagnostics(path, ds)
 	const cap = 8000 // TOOL-4: bound what reaches the model
@@ -220,6 +270,9 @@ const grepMatchCap = 200
 // an error result, not a panic, so a hallucinated tool name ends the call
 // cleanly.
 func (e *Executor) execute(ctx context.Context, call model.FunctionCall) ToolResult {
+	if e.DisallowedTools != nil && e.DisallowedTools[call.Name] {
+		return errResult("tool %q is disallowed for this run", call.Name)
+	}
 	if e.AllowedTools != nil && !e.AllowedTools[call.Name] {
 		return errResult("tool %q is not available to this subagent", call.Name)
 	}
@@ -249,6 +302,12 @@ func (e *Executor) execute(ctx context.Context, call model.FunctionCall) ToolRes
 		return e.updatePlan(call.Args)
 	case "update_topic":
 		return e.updateTopic(call.Args)
+	case "lsp_query":
+		return e.lspQuery(ctx, call.Args)
+	case "save_memory":
+		return e.saveMemory(call.Args)
+	case "recall_memory":
+		return e.recallMemory(call.Args)
 	case "tool_search":
 		return e.toolSearch(call.Args)
 	case "mcp_invoke":
@@ -268,18 +327,60 @@ func (e *Executor) execute(ctx context.Context, call model.FunctionCall) ToolRes
 	}
 }
 
+func (e *Executor) lspQuery(ctx context.Context, args map[string]any) ToolResult {
+	if e.CommandRefusal != nil {
+		return errResult("%v", e.CommandRefusal)
+	}
+	if e.LSPPool == nil {
+		return errResult("%v", errs.New(errs.ReasonLSPUnavailable, "LSP is disabled or no language server pool is configured", nil))
+	}
+	req := edit.LSPQueryRequest{
+		Action: edit.LSPAction(strings.TrimSpace(argString(args, "action"))),
+		Path:   strings.TrimSpace(argString(args, "path")),
+		Line:   argInt(args, "line"),
+		Col:    argInt(args, "col"),
+	}
+	res, err := edit.Query(ctx, e.LSPPool, req)
+	if err != nil {
+		return errResult("%v", err)
+	}
+	return ToolResult{Output: res.Text}
+}
+
+func (e *Executor) saveMemory(args map[string]any) ToolResult {
+	if e.Memory == nil {
+		return errResult("persistent memory is disabled for this run")
+	}
+	out, err := e.Memory.ExecuteSaveTool(args)
+	if err != nil {
+		return errResult("%v", err)
+	}
+	return ToolResult{Output: out}
+}
+
+func (e *Executor) recallMemory(args map[string]any) ToolResult {
+	if e.Memory == nil {
+		return errResult("persistent memory is disabled for this run")
+	}
+	out, err := e.Memory.ExecuteRecallTool(args)
+	if err != nil {
+		return errResult("%v", err)
+	}
+	return ToolResult{Output: out}
+}
+
 func (e *Executor) viewFile(args map[string]any) ToolResult {
 	path := argString(args, "path")
 	if path == "" {
 		return errResult("view_file needs a path")
 	}
-	v, err := e.WS.View(path)
+	v, err := e.viewPath(path)
 	if err != nil {
 		return errResult("%v", err)
 	}
 	if v.Binary {
 		// WS-4: UTF-16 text carries NUL bytes and looks binary; read it as text.
-		if real, rerr := e.WS.Resolve(path); rerr == nil {
+		if real, rerr := e.resolvePath(path); rerr == nil {
 			if raw, derr := os.ReadFile(real); derr == nil {
 				if enc := workspace.DetectEncoding(raw); enc == workspace.EncUTF16LE || enc == workspace.EncUTF16BE {
 					text, _, _ := workspace.Normalize(raw)
@@ -308,7 +409,7 @@ func (e *Executor) viewFile(args map[string]any) ToolResult {
 	// allowed (EDIT-1) and a change on disk since is caught (EDIT-2). Only a whole
 	// text file is recorded; a truncated or binary one cannot be edited anyway.
 	if e.Edit != nil {
-		if real, rerr := e.WS.Resolve(path); rerr == nil {
+		if real, rerr := e.resolvePath(path); rerr == nil {
 			if data, derr := os.ReadFile(real); derr == nil {
 				e.Edit.NoteRead(path, data)
 			}
@@ -325,7 +426,7 @@ func (e *Executor) viewFile(args map[string]any) ToolResult {
 
 func (e *Executor) outline(args map[string]any) ToolResult {
 	path := argString(args, "path")
-	real, err := e.WS.Resolve(path)
+	real, err := e.resolvePath(path)
 	if err != nil {
 		return errResult("%v", err)
 	}
@@ -416,7 +517,7 @@ func (e *Executor) grep(args map[string]any) ToolResult {
 	if err != nil {
 		return errResult("invalid regex: %v", err)
 	}
-	root, err := e.WS.Resolve(argStringOr(args, "path", "."))
+	root, err := e.resolvePath(argStringOr(args, "path", "."))
 	if err != nil {
 		return errResult("%v", err)
 	}
@@ -438,7 +539,7 @@ func (e *Executor) grep(args map[string]any) ToolResult {
 		}
 		// Resolve symlinks on every candidate file so a benignly named symlink
 		// cannot pull external or credential files (SBX-3, WS-5) into grep output.
-		real, rerr := e.WS.Resolve(p)
+		real, rerr := e.resolvePath(p)
 		if rerr != nil || sandbox.ReadDenied(real, e.Home) {
 			return nil
 		}
@@ -516,7 +617,7 @@ func (e *Executor) findByName(args map[string]any) ToolResult {
 }
 
 func (e *Executor) listDir(args map[string]any) ToolResult {
-	real, err := e.WS.Resolve(argStringOr(args, "path", "."))
+	real, err := e.resolvePath(argStringOr(args, "path", "."))
 	if err != nil {
 		return errResult("%v", err)
 	}
@@ -549,8 +650,8 @@ func (e *Executor) secretMeta(path string) (isSecret, isRawKey bool, label strin
 	label = reqBase
 	isRawKey = workspace.RawKeyFile(reqBase)
 	isSecret = workspace.IsSecretFile(reqBase)
-	if e.WS != nil {
-		if abs, err := e.WS.Resolve(path); err == nil {
+	if e.MultiWS != nil || e.WS != nil {
+		if abs, err := e.resolvePath(path); err == nil {
 			realBase := filepath.Base(abs)
 			if workspace.RawKeyFile(realBase) {
 				isRawKey = true
@@ -572,7 +673,7 @@ func (e *Executor) secretMeta(path string) (isSecret, isRawKey bool, label strin
 // agent even inside the workspace. The edit tools write in-process, outside the
 // OS sandbox, so they check the same list.
 func (e *Executor) writeGuard(path string) (ToolResult, bool) {
-	abs, err := e.WS.Resolve(path)
+	abs, err := e.resolvePath(path)
 	if err != nil {
 		return errResult("%v", err), false
 	}
@@ -680,11 +781,11 @@ func (e *Executor) runCommand(ctx context.Context, args map[string]any) ToolResu
 	if command == "" {
 		return errResult("run_command needs a command")
 	}
-	// cwd must stay inside the workspace (§9.3): resolve it like any path, and
-	// default to the workspace root rather than the process's own cwd.
+	// cwd must stay inside an authorized workspace root (§9.3, WS-7): resolve it
+	// like any path, and default to the primary workspace root.
 	dir := e.WS.Root
 	if c := argString(args, "cwd"); c != "" {
-		resolved, err := e.WS.Resolve(c)
+		resolved, err := e.resolvePath(c)
 		if err != nil {
 			return errResult("cwd %q is outside the workspace: %v", c, err)
 		}
@@ -692,7 +793,7 @@ func (e *Executor) runCommand(ctx context.Context, args map[string]any) ToolResu
 	}
 	opts := shell.Options{Dir: dir}
 	if e.Sandbox == sandbox.StateBwrap || e.Sandbox == sandbox.StatePartial {
-		state, root, home, network := e.Sandbox, e.WS.Root, e.Home, e.Network
+		state, root, extras, home, network := e.Sandbox, e.WS.Root, append([]string(nil), e.extraDirs()...), e.Home, e.Network
 		opts.Env = append(opts.Env, network.ProxyEnv()...) // SBX-4: clients go through the allowlist proxy
 		// Keep build/tool caches inside the writable temp boundary so language
 		// toolchains (e.g. `go test`) succeed on turn 1 under read-only $HOME.
@@ -705,7 +806,16 @@ func (e *Executor) runCommand(ctx context.Context, args map[string]any) ToolResu
 			"XDG_CACHE_HOME="+cacheBase,
 		)
 		opts.Wrap = func(argv []string) ([]string, error) {
-			wrapped, inProc, err := sandbox.WrapCommand(state, root, home, network, argv)
+			var (
+				wrapped []string
+				inProc  bool
+				err     error
+			)
+			if len(extras) > 0 {
+				wrapped, inProc, err = sandbox.WrapCommandWithExtraDirs(state, root, extras, home, network, argv)
+			} else {
+				wrapped, inProc, err = sandbox.WrapCommand(state, root, home, network, argv)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -727,12 +837,50 @@ func (e *Executor) runCommand(ctx context.Context, args map[string]any) ToolResu
 		return ToolResult{Output: "started background job " + id}
 	}
 	res := e.Shell.Run(ctx, command, opts)
+	// CTX-12: collapse verbose passing test output on exit 0 while saving full
+	// redacted log to an artifact and preserving warnings/stderr verbatim.
+	if e.CollapsePassingTests && res.ExitCode == 0 && !res.TimedOut {
+		if _, ok := gctx.CollapsePassingTestOutput(command, res.ExitCode, res.Output, "", ""); ok {
+			artPath := e.saveCommandArtifact(res.Output)
+			if collapsed, ok2 := gctx.CollapsePassingTestOutput(command, res.ExitCode, res.Output, "", artPath); ok2 {
+				return ToolResult{
+					Output:   fmt.Sprintf("exit 0\n--- output ---\n%s", collapsed),
+					Artifact: artPath,
+				}
+			}
+		}
+	}
 	out := shell.ShapeOutput(res.Output, 200)
 	status := fmt.Sprintf("exit %d", res.ExitCode)
 	if res.TimedOut {
 		status = "timed out"
 	}
 	return ToolResult{Output: fmt.Sprintf("%s\n--- output ---\n%s", status, out), IsError: res.ExitCode != 0 || res.TimedOut}
+}
+
+func (e *Executor) saveCommandArtifact(raw string) string {
+	text := raw
+	if e.Redactor != nil {
+		text = e.Redactor.Redact(text)
+	}
+	dir := e.ArtifactDir
+	if dir == "" {
+		dir = filepath.Join(os.TempDir(), "gravity-artifacts")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ""
+	}
+	f, err := os.CreateTemp(dir, "run_command-*.txt")
+	if err != nil {
+		return ""
+	}
+	_, werr := f.WriteString(text)
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(f.Name())
+		return ""
+	}
+	return f.Name()
 }
 
 func (e *Executor) commandStatus(args map[string]any) ToolResult {

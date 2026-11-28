@@ -78,6 +78,19 @@ func (tc *tuiTurnController) Start(rctx context.Context, promptText string) <-ch
 	ch := make(chan tui.SessionEvent, 64)
 	mode := runtime.PermissionMode(tc.set.mode())
 	modelID := tc.set.model()
+	think := model.ThinkingLevel(tc.set.think())
+	if tc.set.zdr != nil && tc.set.zdr() && tc.set.checkZDR != nil {
+		if zerr := tc.set.checkZDR(); zerr != nil {
+			go func() {
+				defer close(ch)
+				ch <- tui.EvErr{Err: zerr}
+			}()
+			return ch
+		}
+	}
+	if tc.set.fast != nil && tc.set.fast() {
+		modelID, think = resolveFastRouting(modelID, think, true)
+	}
 
 	transport, terr := tc.newTransport(modelID, mode.AllowsExternalTools())
 	if terr != nil {
@@ -98,7 +111,7 @@ func (tc *tuiTurnController) Start(rctx context.Context, promptText string) <-ch
 	l.Mode = mode
 	configureRun(l, runSurface(tc.mcpEnv, modelID), modelID, false)
 	applySandbox(l.Exec)
-	l.Thinking = model.ThinkingLevel(tc.set.think())
+	l.Thinking = think
 	l.Logger = diagLog
 	l.Exec.Redactor = redactorFor(tc.cwd)
 	l.Exec.Rescan = secretRescan(tc.cwd)
@@ -122,6 +135,14 @@ func (tc *tuiTurnController) Start(rctx context.Context, promptText string) <-ch
 	l.Session, l.SessionID = curSess, curSessID
 	l.EnvSnapshot = tc.tuiEnv
 	l.Exec.LSP = lspServers()
+	wave2Close, werr := wireWave2Loop(l, tc.cwd, tc.convo.getExtraDirs(), tc.convo.getLSPPool())
+	if werr != nil {
+		go func() {
+			defer close(ch)
+			ch <- tui.EvErr{Err: werr}
+		}()
+		return ch
+	}
 	if tc.mcpEnv != nil {
 		tc.mcpEnv.ApplyTo(l)
 	}
@@ -205,6 +226,7 @@ func (tc *tuiTurnController) Start(rctx context.Context, promptText string) <-ch
 	// Steer immediately after Start observes the active turn without a race.
 	tc.steer.SetActive(true)
 	go func() {
+		defer wave2Close()
 		defer close(ch)
 		res, runErr := runtime.RunWithSteer(rctx, l, promptText, tc.steer)
 		tc.convo.commit(l.History)

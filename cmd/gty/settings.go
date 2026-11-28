@@ -25,6 +25,12 @@ var (
 	// flagLayer holds the settings the command line sets (--no-sandbox,
 	// --host-is-sandboxed, --permission, --model …), the highest layer.
 	flagLayer = map[string]string{}
+	// Wave 2 run-scoped scripting flags reset at the start of run().
+	runAllowedTools       []string
+	runDisallowedTools    []string
+	runAddDirs            []string
+	runAppendSystemPrompt string
+	runSystemPromptFile   string
 )
 
 // configResolver is the resolver for the current directory. A refused value

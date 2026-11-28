@@ -30,6 +30,8 @@ import (
 // tuiSettings are the per-turn session settings the TUI controls.
 type tuiSettings struct {
 	mode, model, think func() string
+	fast, zdr          func() bool
+	checkZDR           func() error
 }
 
 func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (model.Transport, error), mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), set tuiSettings, convo *tuiConvo) tui.Runner {
@@ -45,6 +47,16 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 		ch := make(chan tui.SessionEvent, 64)
 		mode := runtime.PermissionMode(set.mode())
 		modelID := set.model()
+		think := model.ThinkingLevel(set.think())
+		if set.zdr != nil && set.zdr() && set.checkZDR != nil {
+			if zerr := set.checkZDR(); zerr != nil {
+				go func() { ch <- tui.EvErr{Err: zerr}; close(ch) }()
+				return ch
+			}
+		}
+		if set.fast != nil && set.fast() {
+			modelID, think = resolveFastRouting(modelID, think, true)
+		}
 		// Rebuild the transport for the current model and mode, so /model applies and
 		// a switch to plan drops the server-side web tools (TOOL-3, §12.2).
 		transport, terr := newTransport(modelID, mode.AllowsExternalTools())
@@ -59,10 +71,10 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 		}
 		l.Mode = mode // the mode the user chose (TUI-11)
 		configureRun(l, runSurface(mcpEnv, modelID), modelID, false)
-		applySandbox(l.Exec)                          // sandbox.mode (SBX-5)
-		l.Thinking = model.ThinkingLevel(set.think()) // the thinking level the user chose (MODEL-5)
-		l.Logger = diagLog                            // diagnostic log (LOG-1)
-		l.Exec.Redactor = redactorFor(cwd)            // WS-6/SEC-2: one redaction path
+		applySandbox(l.Exec)               // sandbox.mode (SBX-5)
+		l.Thinking = think                 // the thinking level the user chose (MODEL-5 / MODEL-14)
+		l.Logger = diagLog                 // diagnostic log (LOG-1)
+		l.Exec.Redactor = redactorFor(cwd) // WS-6/SEC-2: one redaction path
 		l.Exec.Rescan = secretRescan(cwd)
 		l.Exec.GemAPIKey = resolveAPIKey() // GAPI-2
 		l.Exec.GemAPIBin = os.Getenv("GEMINI_API_BIN")
@@ -85,7 +97,12 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 		convo.shareTracker(l)
 		l.Session, l.SessionID = curSess, curSessID
 		l.EnvSnapshot = tuiEnv    // turn-0 environment context (LOOP-7)
-		l.Exec.LSP = lspServers() // EDIT-8
+		l.Exec.LSP = lspServers() // EDIT-8/11
+		wave2Close, werr := wireWave2Loop(l, cwd, convo.getExtraDirs(), convo.getLSPPool())
+		if werr != nil {
+			go func() { ch <- tui.EvErr{Err: werr}; close(ch) }()
+			return ch
+		}
 		if mcpEnv != nil {
 			mcpEnv.ApplyTo(l)
 		}
@@ -167,6 +184,7 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 			sendEv(tui.EvRetry{Attempt: ev.Attempt, Max: ev.Max, Status: ev.Status, Delay: ev.Delay, Message: ev.Message})
 		}
 		go func() {
+			defer wave2Close()
 			defer close(ch)
 			res, runErr := l.Run(rctx, promptText)
 			convo.commit(l.History) // retain the exchange for the next prompt and /rewind
@@ -198,7 +216,7 @@ func argOf(c model.FunctionCall, k string) string {
 // deterministically about it (the reviewer's fields, POL-3, when it runs).
 func commandDetail(c model.FunctionCall, cwd string) string {
 	var parts []string
-	if d, why := policy.IsDestructive(argOf(c, "command")); d {
+	if d, why := policy.IsDestructiveCompound(argOf(c, "command")); d {
 		parts = append(parts, "destructive: "+why) // the reason it is asked first
 	}
 	dir := displayDir(cwd)

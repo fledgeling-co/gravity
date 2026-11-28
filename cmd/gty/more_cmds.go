@@ -22,15 +22,31 @@ import (
 	"github.com/fledgeling-co/gravity/internal/runtime"
 )
 
-// cmdModels lists or describes the models in Gravity's registry (MODEL-11),
-// showing thinking levels, per-1M pricing, and the configured default model.
+// cmdModels lists or describes the models in Gravity's registry (MODEL-11,
+// MODEL-14), showing thinking levels, per-1M pricing, and the configured
+// default model. Passing --live queries the active backend's dynamic catalog
+// (falling back cleanly to the static registry with an honest notice).
 func cmdModels(inv cli.Invocation, w io.Writer) int {
 	reg := model.NewRegistry()
 	if inv.Command == "describe" && len(inv.Positionals) > 0 {
-		m, ok := reg.Get(inv.Positionals[0])
+		raw := inv.Positionals[0]
+		m, ok := reg.Get(raw)
 		if !ok {
-			fmt.Fprintf(os.Stderr, "gty models describe: unknown model %q\n", inv.Positionals[0])
-			return outcome.ExitError
+			var known []string
+			for _, item := range reg.List() {
+				known = append(known, item.ID)
+			}
+			res := model.ResolveModelSlug(raw, known)
+			if res.AutoCorrected {
+				if cm, ok2 := reg.Get(res.Resolved); ok2 {
+					fmt.Fprintf(w, "note: %s\n", res.Notice)
+					m, ok = cm, true
+				}
+			}
+			if !ok {
+				fmt.Fprintf(os.Stderr, "gty models describe: %s\n", res.Notice)
+				return outcome.ExitError
+			}
 		}
 		fmt.Fprintf(w, "id:          %s\n", m.ID)
 		fmt.Fprintf(w, "description: %s\n", m.Description)
@@ -40,6 +56,32 @@ func cmdModels(inv cli.Invocation, w io.Writer) int {
 		return outcome.ExitDone
 	}
 	fmt.Fprintf(w, "default model: %s (override with model.default or GRAVITY_MODEL_DEFAULT)\n\n", defaultModelID())
+	if inv.Bools["live"] {
+		cfg := model.CatalogConfig{Static: reg}
+		if selectedBackend == "gateway" {
+			ep, key, _ := resolveGatewayEndpoint()
+			cfg.Backend = model.BackendGateway
+			cfg.Endpoint = ep
+			cfg.APIKey = key
+		} else if key := resolveAPIKey(); key != "" {
+			cfg.Backend = model.BackendAPIKey
+			cfg.Endpoint = apiHost()
+			cfg.APIKey = key
+		}
+		cat := model.NewCatalog(cfg)
+		entries, fromLive, ferr := cat.List(context.Background())
+		if ferr != nil {
+			fmt.Fprintf(w, "note: live catalog fetch failed (%v); showing static registry\n\n", ferr)
+		} else if fromLive {
+			fmt.Fprintf(w, "source: live catalog (%d models)\n\n", len(entries))
+		}
+		for _, e := range entries {
+			fmt.Fprintf(w, "%-30s  in=$%-4.2f out=$%-5.2f cached=$%-4.2f  [%s]  %s\n",
+				e.ID, e.Price.InputPerM, e.Price.OutputPerM, e.Price.CachedInputPerM,
+				joinLevels(e.Levels), e.Description)
+		}
+		return outcome.ExitDone
+	}
 	for _, m := range reg.List() {
 		fmt.Fprintf(w, "%-22s  in=$%-4.2f out=$%-5.2f cached=$%-4.2f  [%s]  %s\n",
 			m.ID, m.Price.InputPerM, m.Price.OutputPerM, m.Price.CachedInputPerM,

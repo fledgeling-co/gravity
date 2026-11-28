@@ -64,7 +64,14 @@ func cmdACPTools(args []string) int {
 	l.Exec.Rescan = secretRescan(cwd)
 	l.Policy = loadPolicy(cwd)            // POL-1
 	l.Exec.Network = networkFor(l.Policy) // SBX-4
-	l.Exec.LSP = lspServers()             // EDIT-8
+	l.Exec.LSP = lspServers()             // EDIT-8/11
+	l.Exec.CollapsePassingTests = collapsePassingTestsEnabled()
+	wave2Close, werr := wireWave2Loop(l, cwd, runAddDirs, nil)
+	if werr != nil {
+		fmt.Fprintln(os.Stderr, "gty:", werr)
+		return outcome.ExitError
+	}
+	defer wave2Close()
 
 	// Load lifecycle hooks (EXT-9) the light way: enumerate the local plugin store
 	// and read each plugin's hook file. This is the hook half of buildEnvironment

@@ -45,3 +45,8 @@ Reasons are `UPPER_SNAKE_CASE`, at most 63 characters, matching
 | `JSON_SCHEMA_MISMATCH` | `FAILED_PRECONDITION` | the model output did not conform to the required `--json-schema` constraint | retry the prompt, inspect the schema passed to `--json-schema`, or simplify its constraints |
 | `UPDATE_CHECKSUM_MISMATCH` | `FAILED_PRECONDITION` | the downloaded release archive did not match its published SHA-256 checksum | do not install the downloaded binary; retry `gty update` and verify the release checksums |
 | `LSP_UNAVAILABLE` | `UNAVAILABLE` | no language server is installed or reachable for this file type | install the language server on `PATH` or configure it under `lsp.servers` in `settings.yaml` |
+| `MEDIA_TOO_LARGE` | `INVALID_ARGUMENT` | the attached media file exceeds the configured `media.max_attachment_mb` ceiling | compress or trim the media file, or raise `media.max_attachment_mb` in user config |
+| `MEDIA_UNSUPPORTED` | `INVALID_ARGUMENT` | the attached media file's MIME type or format is not supported by Gravity | convert the file to a supported image, PDF, audio, or video format and try again |
+| `VOICE_UNAVAILABLE` | `UNAVAILABLE` | voice push-to-talk recording or transcription is unavailable or disabled | enable `voice.enabled` in user config and verify your microphone and audio capture tool |
+| `SCHEDULE_LIMIT_EXCEEDED` | `RESOURCE_EXHAUSTED` | the scheduled task reached its configured `schedule.max_iterations` cap | inspect task results and create a new schedule or raise `schedule.max_iterations` in user config |
+| `DAEMON_UNAVAILABLE` | `UNAVAILABLE` | the local Gravity background session daemon is not running or its socket is unreachable | restart the daemon with `gty daemon start` or inspect status with `gty doctor` |

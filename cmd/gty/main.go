@@ -23,7 +23,9 @@ import (
 	"github.com/fledgeling-co/gravity/internal/agents"
 	"github.com/fledgeling-co/gravity/internal/cli"
 	"github.com/fledgeling-co/gravity/internal/config"
+	gctx "github.com/fledgeling-co/gravity/internal/ctx"
 	"github.com/fledgeling-co/gravity/internal/edit"
+	"github.com/fledgeling-co/gravity/internal/git"
 	"github.com/fledgeling-co/gravity/internal/keyring"
 	"github.com/fledgeling-co/gravity/internal/mcp"
 	"github.com/fledgeling-co/gravity/internal/model"
@@ -31,6 +33,7 @@ import (
 	"github.com/fledgeling-co/gravity/internal/perf"
 	"github.com/fledgeling-co/gravity/internal/plan"
 	"github.com/fledgeling-co/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/runtime"
 	"github.com/fledgeling-co/gravity/internal/sandbox"
 	"github.com/fledgeling-co/gravity/internal/session"
@@ -58,205 +61,40 @@ func main() {
 
 func run(args []string) int {
 	mcp.ClientVersion = version
-	promptText := ""
-	format := "text"
-	permission := ""      // --permission; "" takes permission.mode (default ask, §12.2)
-	backend := ""         // --backend override: "", "subscription", "api-key", or "gateway"
-	screenReader := false // --screen-reader: linear accessible session (TUI-13)
-	review := false       // --review: post-run diff review subagent (VER-2)
-	attempts := 1         // --attempts: independent attempts (VER-3, 1..5)
-	var attemptModels []string
-	verbosity := "info" // --verbosity: diagnostic log level (CLI-2, LOG-1)
-	logFile := ""       // --log-file: diagnostic log destination (LOG-1)
-	noSplash := false   // --no-splash: skip the launch animation (TUI-19)
-	continueLast := false
-	resumeFlag := false
-	resumeTarget := ""
-	helpWanted := false
-	var rest []string
 
 	selectedConfig = ""
 	selectedBackend = ""
 	flagLayer = map[string]string{}
+	runAllowedTools = nil
+	runDisallowedTools = nil
+	runAddDirs = nil
+	runAppendSystemPrompt = ""
+	runSystemPromptFile = ""
 
-	nextVal := func(flagName string, i *int) (string, bool) {
-		if *i+1 >= len(args) {
-			fmt.Fprintf(os.Stderr, "gty: %s requires a value\n", flagName)
-			return "", false
-		}
-		*i++
-		return args[*i], true
-	}
-
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "--no-splash":
-			noSplash = true
-		case a == "-c" || a == "--continue":
-			continueLast = true
-		case a == "-r" || a == "--resume":
-			resumeFlag = true
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				if _, isGroup := cli.LookupCommand(args[i+1]); !isGroup {
-					i++
-					resumeTarget = args[i]
-				}
-			}
-		case strings.HasPrefix(a, "-r="):
-			resumeFlag = true
-			resumeTarget = a[len("-r="):]
-		case strings.HasPrefix(a, "--resume="):
-			resumeFlag = true
-			resumeTarget = a[len("--resume="):]
-		case a == "--version" || (a == "version" && len(rest) == 0):
-			fmt.Println("gty", version)
-			return 0
-		case a == "-h" || a == "--help":
-			helpWanted = true
-		case a == "help" && len(rest) == 0:
-			group := ""
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				group = args[i+1]
-			}
-			return printHelp(group, os.Stdout)
-		case a == "-p" || a == "--prompt":
-			v, ok := nextVal(a, &i)
-			if !ok {
-				return outcome.ExitUsage
-			}
-			promptText = v
-		case strings.HasPrefix(a, "-p="):
-			promptText = a[len("-p="):]
-		case strings.HasPrefix(a, "--prompt="):
-			promptText = a[len("--prompt="):]
-		case a == "--output-format":
-			v, ok := nextVal(a, &i)
-			if !ok {
-				return outcome.ExitUsage
-			}
-			format = v
-		case strings.HasPrefix(a, "--output-format="):
-			format = a[len("--output-format="):]
-		case a == "--permission":
-			v, ok := nextVal(a, &i)
-			if !ok {
-				return outcome.ExitUsage
-			}
-			permission = v
-			flagLayer["permission.mode"] = permission
-		case strings.HasPrefix(a, "--permission="):
-			permission = a[len("--permission="):]
-			flagLayer["permission.mode"] = permission
-		case a == "--backend":
-			v, ok := nextVal(a, &i)
-			if !ok {
-				return outcome.ExitUsage
-			}
-			backend = v
-			selectedBackend = backend
-		case strings.HasPrefix(a, "--backend="):
-			backend = a[len("--backend="):]
-			selectedBackend = backend
-		case a == "--model":
-			v, ok := nextVal(a, &i)
-			if !ok {
-				return outcome.ExitUsage
-			}
-			flagLayer["model.default"] = v
-			rest = append(rest, "--model="+v) // preserve for subcommands like analyze/image/eval
-		case strings.HasPrefix(a, "--model="):
-			flagLayer["model.default"] = a[len("--model="):]
-			rest = append(rest, a) // preserve for subcommands like analyze/image/eval
-		case a == "--verbosity":
-			v, ok := nextVal(a, &i)
-			if !ok {
-				return outcome.ExitUsage
-			}
-			verbosity = v
-		case strings.HasPrefix(a, "--verbosity="):
-			verbosity = a[len("--verbosity="):]
-		case a == "--log-file":
-			v, ok := nextVal(a, &i)
-			if !ok {
-				return outcome.ExitUsage
-			}
-			logFile = v
-		case strings.HasPrefix(a, "--log-file="):
-			logFile = a[len("--log-file="):]
-		case strings.HasPrefix(a, "--config="):
-			selectedConfig = a[len("--config="):] // CFG-2: one configuration for this command
-		case a == "--config":
-			v, ok := nextVal(a, &i)
-			if !ok {
-				return outcome.ExitUsage
-			}
-			selectedConfig = v
-		case a == "--no-sandbox":
-			flagLayer["sandbox.mode"] = "none" // SBX-5: the recorded "I accept no boundary"
-		case a == "--host-is-sandboxed":
-			flagLayer["sandbox.mode"] = "host" // SBX-5: an external boundary exists
-		case a == "--screen-reader":
-			screenReader = true
-		case a == "--review":
-			review = true
-		case a == "--attempts" || strings.HasPrefix(a, "--attempts="):
-			var raw string
-			if a == "--attempts" {
-				v, ok := nextVal(a, &i)
-				if !ok {
-					return outcome.ExitUsage
-				}
-				raw = v
-			} else {
-				raw = a[len("--attempts="):]
-			}
-			n, err := strconv.Atoi(strings.TrimSpace(raw))
-			if err != nil || !(verify.Attempts{N: n}).Valid() {
-				fmt.Fprintf(os.Stderr, "gty: --attempts must be an integer between 1 and %d\n", verify.MaxAttempts)
-				return outcome.ExitUsage
-			}
-			attempts = n
-		case a == "--attempts-models" || strings.HasPrefix(a, "--attempts-models="):
-			var raw string
-			if a == "--attempts-models" {
-				v, ok := nextVal(a, &i)
-				if !ok {
-					return outcome.ExitUsage
-				}
-				raw = v
-			} else {
-				raw = a[len("--attempts-models="):]
-			}
-			for _, m := range strings.Split(raw, ",") {
-				if m = strings.TrimSpace(m); m != "" {
-					attemptModels = append(attemptModels, m)
-				}
-			}
-		default:
-			rest = append(rest, a)
-		}
-	}
-
-	if helpWanted {
-		group := ""
-		if len(rest) > 0 {
-			group = rest[0]
-		}
-		return printHelp(group, os.Stdout)
-	}
-
-	if permission != "" && !runtime.ValidMode(runtime.PermissionMode(permission)) {
-		fmt.Fprintf(os.Stderr, "gty: unknown --permission %q (use auto, accept-edits, ask or plan)\n", permission)
+	tf, err := ParseTopFlags(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gty:", err)
 		return outcome.ExitUsage
 	}
-	if backend != "" && backend != "subscription" && backend != "api-key" && backend != "gateway" {
-		fmt.Fprintf(os.Stderr, "gty: unknown --backend %q (use subscription, api-key or gateway)\n", backend)
-		return outcome.ExitUsage
+	if tf.Version {
+		fmt.Println("gty", version)
+		return 0
+	}
+	if tf.Help {
+		return printHelp(tf.HelpGroup, os.Stdout)
 	}
 
-	if len(rest) > 0 && rest[0] == "splash" {
-		runSplashDemo(rest[1:])
+	selectedConfig = tf.Config
+	selectedBackend = tf.Backend
+	flagLayer = tf.FlagLayer
+	runAllowedTools = tf.AllowedTools
+	runDisallowedTools = tf.DisallowedTools
+	runAddDirs = tf.AddDirs
+	runAppendSystemPrompt = tf.AppendSystemPrompt
+	runSystemPromptFile = tf.SystemPromptFile
+
+	if len(tf.Rest) > 0 && tf.Rest[0] == "splash" {
+		runSplashDemo(tf.Rest[1:])
 		return 0
 	}
 
@@ -265,39 +103,66 @@ func run(args []string) int {
 	if !reportConfigProblems(os.Stderr) {
 		return outcome.ExitUsage
 	}
+	permission := tf.Permission
 	if permission == "" {
 		permission = defaultPermission()
 	}
+	noSplash := tf.NoSplash
 	if !splashEnabled() {
 		noSplash = true
 	}
 
 	// Open the diagnostic log (LOG-1) before any run; a bad --verbosity is a usage
 	// error, everything else degrades to a discarding logger.
-	closeLog, logErr := initLogging(verbosity, logFile)
+	closeLog, logErr := initLogging(tf.Verbosity, tf.LogFile)
 	if logErr != nil {
 		fmt.Fprintln(os.Stderr, "gty:", logErr)
 		return outcome.ExitUsage
 	}
 	defer closeLog()
 
-	// Headless run (CLI-4): -p drives a task with no TUI.
-	if promptText != "" {
-		for _, tok := range rest {
-			if strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--model=") {
-				fmt.Fprintf(os.Stderr, "gty: unknown flag %q\n", tok)
-				return outcome.ExitUsage
-			}
+	// Subcommand dispatch (CLI-4): a known group routes to its package.
+	if tf.IsSubcommand {
+		if handled, code := dispatchSubcommand(tf.Rest, os.Stdout); handled {
+			return code
 		}
-		if attempts > 1 {
+	}
+
+	// GIT-5: launch inside a dedicated managed git worktree when -w/--worktree is set.
+	if tf.Worktree {
+		cwd, cwdErr := os.Getwd()
+		if cwdErr != nil {
+			fmt.Fprintln(os.Stderr, "gty:", cwdErr)
+			return outcome.ExitError
+		}
+		wt, wtErr := git.CreateSessionWorktree(context.Background(), cwd, tf.WorktreeName, tf.WorktreeRef)
+		if wtErr != nil {
+			fmt.Fprintln(os.Stderr, "gty --worktree:", wtErr)
+			return outcome.ExitError
+		}
+		if chErr := os.Chdir(wt.Path); chErr != nil {
+			fmt.Fprintln(os.Stderr, "gty --worktree:", chErr)
+			return outcome.ExitError
+		}
+		fmt.Fprintf(os.Stderr, "gty: worktree %s (%s) → %s\n", wt.Name, wt.Branch, wt.Path)
+	}
+
+	// Multi-turn NDJSON stdin driver (`--input-format stream-json`, CLI-9).
+	if tf.InputFormat == "stream-json" {
+		return runStreamJSONStdin(permission, tf.Backend, tf.JSONSchema)
+	}
+
+	// Headless run (CLI-4, CLI-9): -p drives a task with no TUI.
+	if tf.HasPrompt || tf.Prompt != "" {
+		if tf.Attempts > 1 {
 			mode := runtime.PermissionMode(permission)
 			if !runtime.ValidMode(mode) {
 				fmt.Fprintf(os.Stderr, "gty: unknown --permission %q (use auto, accept-edits, ask or plan)\n", permission)
 				return outcome.ExitUsage
 			}
-			f := runtime.OutputFormat(format)
+			f := runtime.OutputFormat(tf.OutputFormat)
 			if !runtime.ValidFormat(f) {
-				fmt.Fprintf(os.Stderr, "gty: unknown --output-format %q (use text, json or stream-json)\n", format)
+				fmt.Fprintf(os.Stderr, "gty: unknown --output-format %q (use text, json or stream-json)\n", tf.OutputFormat)
 				return outcome.ExitUsage
 			}
 			cwd, err := os.Getwd()
@@ -305,31 +170,22 @@ func run(args []string) int {
 				fmt.Fprintln(os.Stderr, "gty:", err)
 				return outcome.ExitError
 			}
-			return runMultiAttempts(context.Background(), cwd, promptText, f, mode, backend, review,
-				verify.Attempts{N: attempts, Models: attemptModels}, os.Stdout)
+			return runMultiAttempts(context.Background(), cwd, tf.Prompt, f, mode, tf.Backend, tf.Review,
+				verify.Attempts{N: tf.Attempts, Models: tf.AttemptModels}, os.Stdout)
 		}
-		return runHeadless(promptText, format, permission, backend, review)
+		return runHeadlessWithSchema(tf.Prompt, tf.OutputFormat, permission, tf.Backend, tf.Review, tf.JSONSchema)
 	}
-	if screenReader {
-		return runScreenReader(permission, backend)
-	}
-
-	// Subcommand dispatch (CLI-4): a known group routes to its package.
-	if handled, code := dispatchSubcommand(rest, os.Stdout); handled {
-		return code
+	if tf.ScreenReader {
+		return runScreenReader(permission, tf.Backend)
 	}
 
-	if continueLast && resumeFlag {
-		fmt.Fprintln(os.Stderr, "gty: cannot combine --continue (-c) with --resume (-r)")
-		return outcome.ExitUsage
-	}
-	if continueLast || resumeFlag {
+	if tf.Continue || tf.Resume {
 		cwd, err := os.Getwd()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "gty:", err)
 			return outcome.ExitError
 		}
-		return runResumeCLI(session.DefaultRoot(), cwd, continueLast, resumeTarget, noSplash, os.Stderr, launchResumedSessionTUIWithSplash)
+		return runResumeCLI(session.DefaultRoot(), cwd, tf.Continue, tf.ResumeTarget, noSplash, os.Stderr, launchResumedSessionTUIWithSplash)
 	}
 
 	// Inline renderer (no alt-screen) so the conversation stays in the normal
@@ -337,6 +193,9 @@ func run(args []string) int {
 	// is alt-screen-only, so the inline TUI starts on the first-run screen.
 	opts, cleanupTUI := tuiOptions()
 	defer cleanupTUI()
+	if tf.InteractivePrompt != "" {
+		opts = append(opts, tui.WithInitialPrompt(tf.InteractivePrompt))
+	}
 	p := tea.NewProgram(tui.New(noSplash, opts...), tea.WithReportFocus())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
@@ -463,7 +322,7 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 		return v
 	}
 
-	modelID := getSetting("model.default")
+	modelID := resolveModelIDWithNotice(getSetting("model.default"), os.Stderr)
 	if modelID == "" {
 		modelID = defaultModel
 	}
@@ -480,19 +339,69 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 	pol := loadPolicy(workDir)
 	sbxState, sbxRefusal := runtime.DecideSandbox(getSetting("sandbox.mode"))
 
+	// Resolve backend early so ZDR checks and /zdr status reflect the live path.
+	store, _ := account.Load(accountsPath())
+	active, hasActive := account.Account{}, false
+	if store != nil {
+		active, hasActive = store.Active()
+	}
+	choice := resolveBackend(active, hasActive, selectedBackend)
+	gwURL, gwKey, gwOpenAI := "", "", false
+	if selectedBackend == "gateway" {
+		gwURL, gwKey, gwOpenAI = resolveGatewayEndpoint()
+	}
+
 	// Session settings the user changes from the TUI; the runner reads each at the
 	// start of a turn, so a change applies to the next prompt.
 	var curMode, curModel, curThink atomic.Value
+	var curFast, curZDR atomic.Bool
 	curMode.Store(initMode)
 	curModel.Store(modelID)
 	curThink.Store(initThink)
+	curFast.Store(fastRoutingEnabled())
+	curZDR.Store(zdrOnlyEnabled())
 	modeOf := func() string { return curMode.Load().(string) }
 	modelOf := func() string { return curModel.Load().(string) }
 	thinkOf := func() string { return curThink.Load().(string) }
-	settings := tuiSettings{mode: modeOf, model: modelOf, think: thinkOf}
+	fastOf := func() bool { return curFast.Load() }
+	zdrOf := func() bool { return curZDR.Load() }
+	checkZDR := func() error {
+		return checkZDRForBackend(true, selectedBackend, choice.Mode, gwURL, gwOpenAI)
+	}
+	settings := tuiSettings{
+		mode:     modeOf,
+		model:    modelOf,
+		think:    thinkOf,
+		fast:     fastOf,
+		zdr:      zdrOf,
+		checkZDR: checkZDR,
+	}
 
 	// The conversation and edit history threaded across prompts (memory + /rewind).
 	convo := newTuiConvo(workDir)
+	for _, d := range runAddDirs {
+		if _, derr := convo.addDir(d); derr != nil {
+			fmt.Fprintf(os.Stderr, "gty --add-dir %q: %v\n", d, derr)
+		}
+	}
+	if mcpEnv != nil {
+		convo.setContextMeta(mcpEnv)
+	}
+	if lspEnabled() {
+		if srvs := lspServers(); len(srvs) > 0 {
+			convo.setLSPPool(edit.NewLSPPool(edit.LSPPoolConfig{
+				WorkspaceRoot: workDir,
+				Servers:       srvs,
+				Sandbox: edit.LSPSandboxOptions{
+					Enforce:   true,
+					Outcome:   sandbox.Outcome{State: sbxState, CommandsAllowed: sbxRefusal == nil},
+					Workspace: workDir,
+					Home:      home,
+				},
+				Redactor: red,
+			}))
+		}
+	}
 	if resumed != nil {
 		convo.setSession(resumed)
 		applyRestoredHistory(convo, restored)
@@ -501,6 +410,7 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 	compCtx, cancelComp := context.WithCancel(context.Background())
 	baseCleanup := func() {
 		cancelComp()
+		convo.closeLSPPool()
 		convo.closeSession()
 		mcpEnv.Close()
 	}
@@ -605,10 +515,10 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 		tui.WithMCPManager(newMCPManager(workDir)),
 		tui.WithExtensionsV2(newExtManager(workDir).V2()), // 4-tab /plugins modal (EXT-10)
 		tui.WithTurnKeyEntry(keyTurnSink),                 // /login rotation and first-run key capture
-		tui.WithCommandInfo(commandInfoWithContext(workDir, modelOf, modeOf, gitBranch, sbxState, mcpEnv, convo)), // read-only slash commands
-		tui.WithModeControl(modeOf(), func(s string) { curMode.Store(s) }),                                        // /mode and shift+tab (TUI-11)
-		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),                                       // /model picker
-		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }),                                   // /think picker (MODEL-5)
+		tui.WithCommandInfo(commandInfoWithWave2(workDir, modelOf, modeOf, gitBranch, sbxState, mcpEnv, convo, red, &curFast, &curZDR, checkZDR)), // read-only & Wave 2 slash commands
+		tui.WithModeControl(modeOf(), func(s string) { curMode.Store(s) }),                                                                        // /mode and shift+tab (TUI-11)
+		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),                                                                       // /model picker
+		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }),                                                                   // /think picker (MODEL-5)
 		tui.WithRewind(convo.rewind),               // /rewind (EDIT-10, SESS-3)
 		tui.WithClear(convo.clear),                 // /clear (SESS-7)
 		tui.WithCommands(markdownCommands(mcpEnv)), // EXT-8: Markdown slash commands
@@ -618,19 +528,29 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 	// Select the backend by the active account's mode (decision 2026-11-24). A
 	// subscription account latched for a ToS violation is blocked; an account with
 	// no credential falls through to the key capture wired above.
-	store, _ := account.Load(accountsPath())
-	active, hasActive := account.Account{}, false
-	if store != nil {
-		active, hasActive = store.Active()
-	}
-	choice := resolveBackend(active, hasActive, selectedBackend)
 	if choice.Blocked != "" {
 		return opts, baseCleanup
 	}
 
 	var newTransport func(id string, allowExternal bool) (model.Transport, error)
 	var failover func(error) (model.Transport, string)
-	if choice.Mode == account.Subscription {
+	if selectedBackend == "gateway" {
+		if gwURL == "" || gwKey == "" {
+			return opts, baseCleanup
+		}
+		newTransport = func(id string, _ bool) (model.Transport, error) {
+			if gwOpenAI {
+				return &model.OpenAICompatTransport{
+					BaseURL: gwURL,
+					APIKey:  gwKey,
+					Tools:   runSurface(mcpEnv, id).Declarations(),
+					ZDR:     zdrOf(),
+					Retry:   retryPolicy(),
+				}, nil
+			}
+			return &model.GatewayTransport{BaseURL: gwURL, APIKey: gwKey, Retry: retryPolicy()}, nil
+		}
+	} else if choice.Mode == account.Subscription {
 		if driveAgyEnabled() {
 			r, driveCleanup := tuiDriveRunner(workDir, settings, convo)
 			return append(opts, tui.WithRunner(r), tui.WithPromptQueue(runtime.NewPromptQueue())), func() {
@@ -785,6 +705,20 @@ func commandInfo(cwd string, modelOf func() string, convo *tuiConvo) func(name, 
 }
 
 func commandInfoWithContext(cwd string, modelOf, modeOf func() string, gitBranch string, sbxState sandbox.State, mcpEnv *runtime.Environment, convo *tuiConvo) func(name, arg string) (string, bool) {
+	return commandInfoWithWave2(cwd, modelOf, modeOf, gitBranch, sbxState, mcpEnv, convo, redactorFor(cwd), nil, nil, nil)
+}
+
+func commandInfoWithWave2(
+	cwd string,
+	modelOf, modeOf func() string,
+	gitBranch string,
+	sbxState sandbox.State,
+	mcpEnv *runtime.Environment,
+	convo *tuiConvo,
+	red *redact.Redactor,
+	curFast, curZDR *atomic.Bool,
+	checkZDR func() error,
+) func(name, arg string) (string, bool) {
 	return func(name, arg string) (string, bool) {
 		var b strings.Builder
 		switch name {
@@ -918,6 +852,70 @@ func commandInfoWithContext(cwd string, modelOf, modeOf func() string, gitBranch
 			}
 		case "/tts", "/music", "/video", "/transcribe": // GAPI-1: media tools via gemini-api CLI
 			runMediaCmd(strings.TrimPrefix(name, "/"), strings.Fields(arg), &b, &b)
+		case "/memory": // MEM-1: persistent global & per-repo memory
+			fmt.Fprint(&b, handleMemorySlashCommand(cwd, arg, red))
+		case "/init": // MEM-2: repo analyzer & AGENTS.md/GEMINI.md draft (preview-first)
+			fmt.Fprint(&b, handleInitSlashCommand(cwd, arg))
+		case "/add-dir": // WS-7: authorize companion workspace directory
+			if strings.TrimSpace(arg) == "" {
+				dirs := convo.getExtraDirs()
+				if len(dirs) == 0 {
+					fmt.Fprint(&b, "no extra directories added — usage: /add-dir <path>")
+				} else {
+					fmt.Fprintf(&b, "extra workspace directories (%d):\n  %s", len(dirs), strings.Join(dirs, "\n  "))
+				}
+			} else if added, err := convo.addDir(arg); err != nil {
+				fmt.Fprintf(&b, "add-dir refused: %v", err)
+			} else {
+				fmt.Fprintf(&b, "added workspace directory: %s", added)
+			}
+		case "/fast": // MODEL-14: toggle low-latency fast routing
+			next := true
+			if curFast != nil {
+				switch strings.ToLower(strings.TrimSpace(arg)) {
+				case "on", "true", "enable":
+					next = true
+				case "off", "false", "disable":
+					next = false
+				default:
+					next = !curFast.Load()
+				}
+				curFast.Store(next)
+			} else if strings.EqualFold(strings.TrimSpace(arg), "off") {
+				next = false
+			}
+			if next {
+				fastModel, _ := resolveFastRouting(modelOf(), "", true)
+				fmt.Fprintf(&b, "fast routing: on (tier: %s, thinking: low)", fastModel)
+			} else {
+				fmt.Fprint(&b, "fast routing: off")
+			}
+		case "/zdr": // MODEL-14: toggle Zero Data Retention fail-closed routing
+			next := true
+			if curZDR != nil {
+				switch strings.ToLower(strings.TrimSpace(arg)) {
+				case "on", "true", "enable":
+					next = true
+				case "off", "false", "disable":
+					next = false
+				default:
+					next = !curZDR.Load()
+				}
+				curZDR.Store(next)
+			} else if strings.EqualFold(strings.TrimSpace(arg), "off") {
+				next = false
+			}
+			if next {
+				if checkZDR != nil {
+					if zerr := checkZDR(); zerr != nil {
+						fmt.Fprintf(&b, "zdr routing: on (will fail closed on active backend: %v)", zerr)
+						break
+					}
+				}
+				fmt.Fprint(&b, "zdr routing: on (Zero Data Retention enforced)")
+			} else {
+				fmt.Fprint(&b, "zdr routing: off")
+			}
 		default:
 			return "", false
 		}
@@ -949,6 +947,88 @@ type tuiConvo struct {
 	resumeRoot  string           // where a resumable session lives (TUI-15)
 	resumeID    string           // the resumable session's id, "" when none
 	resumeTurns int              // how many turns it holds, for the offer
+
+	// Wave 2 per-session state shared across TUI turns (EDIT-11, CTX-10/11, WS-7).
+	extraDirs     []string
+	lspPool       *edit.LSPPool
+	nestedTracker *gctx.NestedInstructionTracker
+	mcpToolJSON   []string
+	skillsText    string
+}
+
+func (c *tuiConvo) setContextMeta(env *runtime.Environment) {
+	if env == nil {
+		return
+	}
+	var mcpJSON []string
+	for _, d := range env.MCPDecls {
+		if b, err := json.Marshal(d); err == nil {
+			mcpJSON = append(mcpJSON, string(b))
+		}
+	}
+	c.mu.Lock()
+	c.mcpToolJSON = mcpJSON
+	c.skillsText = env.SkillsText
+	c.mu.Unlock()
+}
+
+func (c *tuiConvo) setLSPPool(p *edit.LSPPool) {
+	c.mu.Lock()
+	old := c.lspPool
+	c.lspPool = p
+	c.mu.Unlock()
+	if old != nil && old != p {
+		_ = old.Close()
+	}
+}
+
+func (c *tuiConvo) getLSPPool() *edit.LSPPool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lspPool
+}
+
+func (c *tuiConvo) closeLSPPool() {
+	c.setLSPPool(nil)
+}
+
+func (c *tuiConvo) addDir(raw string) (string, error) {
+	c.mu.Lock()
+	cwd := c.cwd
+	cur := append([]string(nil), c.extraDirs...)
+	c.mu.Unlock()
+
+	target := strings.TrimSpace(raw)
+	if target != "" && !filepath.IsAbs(target) && cwd != "" {
+		target = filepath.Join(cwd, target)
+	}
+	home, _ := os.UserHomeDir()
+	mw, err := workspace.NewMultiWithHome(cwd, home, cur...)
+	if err != nil {
+		return "", err
+	}
+	if err := mw.AddDir(target); err != nil {
+		return "", err
+	}
+	added := ""
+	if len(mw.ExtraRoots) > 0 {
+		added = mw.ExtraRoots[len(mw.ExtraRoots)-1]
+	} else {
+		added = mw.Primary.Root
+	}
+	c.mu.Lock()
+	c.extraDirs = append([]string(nil), mw.ExtraRoots...)
+	c.mu.Unlock()
+	return added, nil
+}
+
+func (c *tuiConvo) getExtraDirs() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.extraDirs) == 0 {
+		return nil
+	}
+	return append([]string(nil), c.extraDirs...)
 }
 
 // shareTracker gives the loop's edit engine the conversation's read tracker, so
@@ -962,9 +1042,8 @@ func (c *tuiConvo) shareTracker(l *runtime.Loop) {
 	l.Exec.Edit = edit.NewEngine(l.Exec.WS, c.tracker)
 	l.Exec.Edit.Hist = c.editHist
 	l.Exec.Edit.Turn = c.turn
-	// Background jobs and the plan persist across prompts (SHELL-2, PLAN-1): a job
-	// started on one turn is still listed by /jobs on the next, and the plan the
-	// model maintains survives between prompts.
+	// Background jobs, plan, and nested-instruction deduplication persist across
+	// prompts (SHELL-2, PLAN-1, CTX-10).
 	if c.jobs == nil {
 		c.jobs = l.Exec.Jobs
 	} else {
@@ -974,6 +1053,11 @@ func (c *tuiConvo) shareTracker(l *runtime.Loop) {
 		c.plan = l.Exec.Plan
 	} else {
 		l.Exec.Plan = c.plan
+	}
+	if c.nestedTracker == nil && l.NestedInstructions != nil {
+		c.nestedTracker = l.NestedInstructions
+	} else if c.nestedTracker != nil {
+		l.NestedInstructions = c.nestedTracker
 	}
 }
 
@@ -1119,6 +1203,9 @@ func (c *tuiConvo) clear() error {
 		c.plan.Replace(nil)
 	}
 	c.plan = &plan.Plan{}
+	if c.nestedTracker != nil {
+		c.nestedTracker.Reset()
+	}
 	c.resumeID = ""
 	c.resumeTurns = 0
 	c.gen++
@@ -1275,12 +1362,12 @@ func (c *tuiConvo) rewind() (string, error) {
 	return "rewound the last turn — files and conversation restored", nil
 }
 
-// destructiveCall reports whether a tool call is a POL-4 destructive command, so
-// the TUI always asks for it and never auto-approves it (TUI-10).
+// destructiveCall reports whether a tool call is a POL-4/POL-7 destructive
+// command, so the TUI always asks for it and never auto-approves it (TUI-10).
 func destructiveCall(c model.FunctionCall) bool {
 	if c.Name == "run_command" {
 		if cmd, _ := c.Args["command"].(string); cmd != "" {
-			d, _ := policy.IsDestructive(cmd)
+			d, _ := policy.IsDestructiveCompound(cmd)
 			return d
 		}
 	}
@@ -1331,7 +1418,9 @@ func sanitizeApproval(s string) string {
 // runHeadless assembles the loop and runs one prompt, returning the CLI-5 exit
 // code. It uses the api-key backend from GEMINI_API_KEY (the simplest real path);
 // without a key it reports that auth is needed rather than failing opaquely.
-func runHeadless(promptText, format, permission, backend string, review bool) int {
+// runHeadlessWithSchema assembles the loop and runs one prompt (with optional
+// `--json-schema` enforcement), returning the CLI-5 exit code.
+func runHeadlessWithSchema(promptText, format, permission, backend string, review bool, schemaSpec string) int {
 	mode := runtime.PermissionMode(permission)
 	if !runtime.ValidMode(mode) {
 		fmt.Fprintf(os.Stderr, "gty: unknown --permission %q (use auto, accept-edits, ask or plan)\n", permission)
@@ -1346,6 +1435,15 @@ func runHeadless(promptText, format, permission, backend string, review bool) in
 		fmt.Fprintf(os.Stderr, "gty: unknown --backend %q (use subscription, api-key or gateway)\n", backend)
 		return outcome.ExitUsage
 	}
+	var schema *runtime.JSONSchema
+	if strings.TrimSpace(schemaSpec) != "" {
+		s, err := runtime.LoadJSONSchema(schemaSpec)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gty --json-schema:", err)
+			return outcome.ExitUsage
+		}
+		schema = s
+	}
 	modelID := defaultModelID() // model.default (MODEL-11)
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -1354,10 +1452,9 @@ func runHeadless(promptText, format, permission, backend string, review bool) in
 	}
 
 	// Default subscription path: drive the real agy binary (MODEL-9) for all
-	// headless formats (text, json, stream-json) and --review, so the request to
-	// Google is genuinely agy's rather than reconstructed. subscription.drive_agy=false
-	// opts back to the reconstruct transport explicitly.
-	if backend != "gateway" && driveAgyEnabled() {
+	// headless formats (text, json, stream-json) and --review when no --json-schema
+	// or --zdr enforcement requires Gravity's direct loop.
+	if backend != "gateway" && schema == nil && !zdrOnlyEnabled() && driveAgyEnabled() {
 		store, _ := account.Load(accountsPath())
 		active, hasActive := account.Account{}, false
 		if store != nil {
@@ -1378,11 +1475,52 @@ func runHeadless(promptText, format, permission, backend string, review bool) in
 		l.SessionID = sid
 		defer sess.Close()
 	}
-	code = runtime.RunHeadless(context.Background(), l, promptText, f, os.Stdout)
+	if schema != nil {
+		code = runtime.RunHeadlessStructured(context.Background(), l, promptText, schema, f, os.Stdout)
+	} else {
+		code = runtime.RunHeadless(context.Background(), l, promptText, f, os.Stdout)
+	}
 	if review && code == outcome.ExitDone {
 		fmt.Fprintln(os.Stdout, runReview(l.Transport, cwd, modelID, promptText))
 	}
 	return code
+}
+
+// runStreamJSONStdin drives multi-turn NDJSON stdin sessions (`--input-format
+// stream-json`, CLI-9) with optional `--json-schema` enforcement.
+func runStreamJSONStdin(permission, backend, schemaSpec string) int {
+	mode := runtime.PermissionMode(permission)
+	if !runtime.ValidMode(mode) {
+		fmt.Fprintf(os.Stderr, "gty: unknown --permission %q (use auto, accept-edits, ask or plan)\n", permission)
+		return outcome.ExitUsage
+	}
+	var schema *runtime.JSONSchema
+	if strings.TrimSpace(schemaSpec) != "" {
+		s, err := runtime.LoadJSONSchema(schemaSpec)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gty --json-schema:", err)
+			return outcome.ExitUsage
+		}
+		schema = s
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gty:", err)
+		return outcome.ExitError
+	}
+	l, mcpEnv, code := prepareLoop(cwd, defaultModelID(), mode, backend)
+	if code != 0 {
+		return code
+	}
+	defer mcpEnv.Close()
+	if sess, sid := startSession(cwd); sess != nil {
+		l.Session = sess
+		l.SessionID = sid
+		defer sess.Close()
+	}
+	return runtime.RunStreamJSONInput(context.Background(), l, os.Stdin, os.Stdout, runtime.StreamInputOptions{
+		Schema: schema,
+	})
 }
 
 // runSplashDemo renders the launch sequence to stdout without the alt-screen:

@@ -130,6 +130,7 @@ func ApplyEditsRepair(content string, edits []Edit) (string, []Repair, error) {
 // guarantees of §10.
 type Engine struct {
 	ws      *workspace.Workspace
+	MultiWS *workspace.MultiWorkspace // optional multi-dir roots (`--add-dir` / `/add-dir`, WS-7)
 	tracker *Tracker
 	// AutoRevertOnSyntaxError is EDIT-9: when true, an edit that introduces a
 	// syntax error is rolled back to the pre-edit content and reported, rather
@@ -140,6 +141,20 @@ type Engine struct {
 	// conversation turn.
 	Hist *History
 	Turn int
+}
+
+func (e *Engine) resolve(path string) (string, error) {
+	if e.MultiWS != nil {
+		return e.MultiWS.Resolve(path)
+	}
+	return e.ws.Resolve(path)
+}
+
+func (e *Engine) statRegular(path string) (string, os.FileInfo, error) {
+	if e.MultiWS != nil {
+		return e.MultiWS.StatRegular(path)
+	}
+	return e.ws.StatRegular(path)
 }
 
 // NewEngine builds an engine.
@@ -163,7 +178,7 @@ type ApplyResult struct {
 // unless AutoRevertOnSyntaxError is set; either way it is reported in the result,
 // so the model sees the error location in the same tool result.
 func (e *Engine) ApplyGated(path string, edits []Edit) (ApplyResult, error) {
-	real, fi, err := e.ws.StatRegular(path)
+	real, fi, err := e.statRegular(path)
 	if err != nil {
 		return ApplyResult{}, err
 	}
@@ -213,7 +228,7 @@ func (e *Engine) ApplyGated(path string, edits []Edit) (ApplyResult, error) {
 // Read reads a file and records it so later edits are allowed (EDIT-1). It
 // refuses a non-regular or over-ceiling file, which cannot be edited whole.
 func (e *Engine) Read(path string) ([]byte, error) {
-	real, fi, err := e.ws.StatRegular(path)
+	real, fi, err := e.statRegular(path)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +246,7 @@ func (e *Engine) Read(path string) ([]byte, error) {
 
 // Apply applies edits to a file, enforcing EDIT-1/2/3/4.
 func (e *Engine) Apply(path string, edits []Edit) error {
-	real, fi, err := e.ws.StatRegular(path)
+	real, fi, err := e.statRegular(path)
 	if err != nil {
 		return err
 	}
@@ -295,7 +310,7 @@ func atomicWrite(path string, data []byte) error {
 // same guard Apply uses, so write_to_file cannot clobber an unseen or
 // externally-changed file.
 func (e *Engine) Write(path string, content []byte) error {
-	real, err := e.ws.Resolve(path)
+	real, err := e.resolve(path)
 	if err != nil {
 		return err
 	}

@@ -117,6 +117,12 @@ var registry = map[string]Spec{
 	"routing.zdr_only":                {Default: "false", Doc: "require zero-data-retention model endpoints and fail closed otherwise (MODEL-14)", Enum: []string{"false", "true"}, Sensitive: true},
 	"lsp.enabled":                     {Default: "true", Doc: "enable sandboxed multi-language LSP diagnostics and symbol queries (EDIT-11, EDIT-12)", Enum: []string{"true", "false"}, Sensitive: true},
 	"test_output.collapse_passing":    {Default: "true", Doc: "collapse verbose passing-test lines on exit 0 while keeping failures and artifact links (CTX-12)", Enum: []string{"true", "false"}},
+
+	// Wave 3 pre-registered settings (PRD v2 §3, §8.2).
+	"voice.enabled":           {Default: "false", Doc: "enable voice push-to-talk audio transcription (VOICE-1); off by default", Enum: []string{"true", "false"}, Sensitive: true},
+	"codemode.enabled":        {Default: "false", Doc: "enable sandboxed multi-tool code-mode execution (EXT-14); off by default", Enum: []string{"true", "false"}, Sensitive: true},
+	"schedule.max_iterations": {Default: "10", Doc: "maximum iterations for a scheduled recurring task (AUTO-1)", Sensitive: true},
+	"media.max_attachment_mb": {Default: "20", Doc: "maximum multimodal attachment size in megabytes (MEDIA-1)", Sensitive: true},
 }
 
 // Register adds a key to the schema. It panics on a duplicate, a programmer
@@ -200,7 +206,7 @@ func validValue(key string, spec Spec, v string) bool {
 		n, err := strconv.ParseInt(s, 10, 64)
 		return err == nil && n >= 1 && n <= 100
 	}
-	if key == "context.working_view_tokens" {
+	if key == "context.working_view_tokens" || key == "schedule.max_iterations" || key == "media.max_attachment_mb" {
 		n, err := strconv.ParseInt(s, 10, 64)
 		return err == nil && n > 0
 	}
@@ -280,7 +286,7 @@ func repoStricter(key string, spec Spec, rv, tv string) bool {
 		tn, err2 := strconv.ParseInt(strings.TrimSpace(tv), 10, 64)
 		return err1 == nil && err2 == nil && rn >= 0 && tn >= 0 && rn < tn
 	}
-	if key == "context.working_view_tokens" {
+	if key == "context.working_view_tokens" || key == "schedule.max_iterations" || key == "media.max_attachment_mb" {
 		rn, err1 := strconv.ParseInt(strings.TrimSpace(rv), 10, 64)
 		tn, err2 := strconv.ParseInt(strings.TrimSpace(tv), 10, 64)
 		return err1 == nil && err2 == nil && rn > 0 && tn > 0 && rn < tn

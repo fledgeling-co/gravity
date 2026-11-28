@@ -1,19 +1,27 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"math"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/fledgeling-co/gravity/internal/account"
+	gctx "github.com/fledgeling-co/gravity/internal/ctx"
+	"github.com/fledgeling-co/gravity/internal/edit"
 	"github.com/fledgeling-co/gravity/internal/gemapi"
 	gloop "github.com/fledgeling-co/gravity/internal/loop"
+	"github.com/fledgeling-co/gravity/internal/memory"
 	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/plan"
 	"github.com/fledgeling-co/gravity/internal/prompt"
 	"github.com/fledgeling-co/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
 	"github.com/fledgeling-co/gravity/internal/tools"
+	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
 // The run's settings read from config: the tool surface (TOOL-6, TOOL-7,
@@ -21,7 +29,13 @@ import (
 // (LOOP-9). Every run path — headless, the TUI, subagents — reads them here, so
 // a setting cannot apply to one path and silently not another.
 
-func geminiAPIToolsEnabled() bool { return setting("tools.gemini_api") == "true" }
+func geminiAPIToolsEnabled() bool       { return setting("tools.gemini_api") == "true" }
+func lspEnabled() bool                  { return setting("lsp.enabled") != "false" }
+func memoryEnabled() bool               { return setting("memory.enabled") != "false" }
+func collapsePassingTestsEnabled() bool { return setting("test_output.collapse_passing") != "false" }
+func fastRoutingEnabled() bool          { return setting("routing.fast") == "true" }
+func zdrOnlyEnabled() bool              { return setting("routing.zdr_only") == "true" }
+func autoResumeEnabled() bool           { return setting("auth.auto_resume_on_reset") == "true" }
 func autoReviewerMode() string {
 	switch setting("policy.auto_reviewer") {
 	case "false":
@@ -33,10 +47,43 @@ func autoReviewerMode() string {
 	}
 }
 
+// compactOptions resolves CTX-11 compaction config keys.
+func compactOptions() gctx.CompactOptions {
+	opts := gctx.DefaultCompactOptions()
+	r := configResolver()
+	if r == nil {
+		return opts
+	}
+	if v, err := r.Get("context.auto_compact"); err == nil && strings.TrimSpace(v) == "false" {
+		opts.AutoCompact = false
+	}
+	if v, err := r.Get("context.compact_threshold_pct"); err == nil {
+		if n, perr := strconv.Atoi(strings.TrimSpace(v)); perr == nil && n >= 1 && n <= 100 {
+			opts.ThresholdPct = n
+		}
+	}
+	if v, err := r.Get("context.working_view_tokens"); err == nil {
+		if n, perr := strconv.Atoi(strings.TrimSpace(v)); perr == nil && n > 0 {
+			opts.WorkingViewTokens = n
+		}
+	}
+	return opts
+}
+
 // runSurface is the tool surface for a run on modelID.
 func runSurface(env *runtime.Environment, modelID string) runtime.ToolSurface {
 	r := configResolver()
-	s := runtime.ToolSurface{Extra: allModelDecls(env)}
+	s := runtime.ToolSurface{
+		Extra:            allModelDecls(env),
+		AllowedFilter:    append([]string(nil), runAllowedTools...),
+		DisallowedFilter: append([]string(nil), runDisallowedTools...),
+	}
+	if lspEnabled() {
+		s.Extra = append(s.Extra, edit.LSPQueryDeclaration())
+	}
+	if memoryEnabled() {
+		s.Extra = append(s.Extra, memory.MemoryToolDeclarations()...)
+	}
 	if delegationEnabled() {
 		s.Extra = append(s.Extra, delegateDeclaration())
 	}
@@ -165,8 +212,189 @@ func retryPolicy() *model.RetryPolicy {
 // (PROMPT-6).
 func configureRun(l *runtime.Loop, surface runtime.ToolSurface, modelID string, autonomous bool) {
 	l.Exec.AllowedTools = surface.AllowedTools()
+	l.Exec.DisallowedTools = surface.DisallowedTools()
 	l.Price = modelPrice(modelID)
 	l.PhaseThinking = phaseThinking()
 	l.TimeSignals = timeSignals()
 	l.PromptHash = prompt.Hash(autonomous)
+	opts := compactOptions()
+	l.CompactOpts = &opts
+	l.ViewBudget = opts.EffectiveBudget()
+	l.Exec.CollapsePassingTests = collapsePassingTestsEnabled()
+	if autoResumeEnabled() {
+		l.AutoResume = &account.AutoResumeOptions{Enabled: true}
+	}
+}
+
+// newLSPPoolForExecutor constructs a lazy sandboxed multi-language LSPPool
+// (zero subprocess spawns at creation, PERF-3) when lsp.enabled is true.
+func newLSPPoolForExecutor(exec *runtime.Executor) *edit.LSPPool {
+	if exec == nil || exec.WS == nil || !lspEnabled() {
+		return nil
+	}
+	srvs := lspServers()
+	if len(srvs) == 0 {
+		return nil
+	}
+	return edit.NewLSPPool(edit.LSPPoolConfig{
+		WorkspaceRoot: exec.WS.Root,
+		Servers:       srvs,
+		Sandbox: edit.LSPSandboxOptions{
+			Enforce:   true,
+			Outcome:   sandbox.Outcome{State: exec.Sandbox, CommandsAllowed: exec.CommandRefusal == nil},
+			Workspace: exec.WS.Root,
+			Home:      exec.Home,
+		},
+		Redactor: exec.Redactor,
+	})
+}
+
+// applySystemPromptOverrides applies `--system-prompt-file` and
+// `--append-system-prompt` (CLI-9) once before turn 0, keeping the system
+// prefix byte-stable for the entire session (CTX-1).
+func applySystemPromptOverrides(base, filePath, appendText string) (string, error) {
+	out := base
+	if strings.TrimSpace(filePath) != "" {
+		data, err := os.ReadFile(filePath)
+		if err != nil {
+			return "", fmt.Errorf("read --system-prompt-file %q: %w", filePath, err)
+		}
+		out = string(data)
+	}
+	if strings.TrimSpace(appendText) != "" {
+		if strings.TrimSpace(out) == "" {
+			out = appendText
+		} else {
+			out = out + "\n\n" + appendText
+		}
+	}
+	return out, nil
+}
+
+// wireWave2Loop attaches Wave 2 runtime capabilities onto l: `--add-dir`
+// MultiWorkspace (WS-7), persistent memory store + turn-0 `<persistent_memory>`
+// block (MEM-1), lazy sandboxed LSPPool (EDIT-11/12, unless sharedPool is
+// already supplied), and `--system-prompt-file` / `--append-system-prompt`.
+// Returns a cleanup func closing any pool created by this call.
+func wireWave2Loop(l *runtime.Loop, cwd string, extraDirs []string, sharedPool *edit.LSPPool) (func(), error) {
+	if l == nil || l.Exec == nil {
+		return func() {}, nil
+	}
+	if sys, err := applySystemPromptOverrides(l.System, runSystemPromptFile, runAppendSystemPrompt); err != nil {
+		return func() {}, err
+	} else {
+		l.System = sys
+	}
+	if len(extraDirs) > 0 {
+		mw, err := workspace.NewMultiWithHome(cwd, l.Exec.Home, extraDirs...)
+		if err != nil {
+			return func() {}, err
+		}
+		l.Exec.MultiWS = mw
+		if l.Exec.Edit != nil {
+			l.Exec.Edit.MultiWS = mw
+		}
+	}
+	if memoryEnabled() {
+		if store, err := openMemoryStore(cwd, l.Exec.Redactor); err == nil {
+			l.Exec.Memory = store
+			if block, rerr := store.RenderForUserTurn(memory.DefaultMaxRenderBytes); rerr == nil && block != "" {
+				l.MemoryBlock = block
+			}
+		}
+	}
+	if sharedPool != nil {
+		l.Exec.LSPPool = sharedPool
+		return func() {}, nil
+	}
+	if pool := newLSPPoolForExecutor(l.Exec); pool != nil {
+		l.Exec.LSPPool = pool
+		return func() { _ = pool.Close() }, nil
+	}
+	return func() {}, nil
+}
+
+// resolveModelIDWithNotice applies near-miss slug auto-correction against the
+// model registry (MODEL-14), printing a notice to errW when corrected.
+func resolveModelIDWithNotice(rawID string, errW io.Writer) string {
+	rawID = strings.TrimSpace(rawID)
+	if rawID == "" || strings.Contains(rawID, "/") {
+		return rawID
+	}
+	reg := model.NewRegistry()
+	list := reg.List()
+	known := make([]string, 0, len(list))
+	for _, m := range list {
+		known = append(known, m.ID)
+	}
+	res := model.ResolveModelSlug(rawID, known)
+	if res.AutoCorrected {
+		if errW != nil && res.Notice != "" {
+			fmt.Fprintln(errW, "gty:", res.Notice)
+		}
+		return res.Resolved
+	}
+	return rawID
+}
+
+// resolveFastRouting adjusts modelID and thinking level when `/fast` or `--fast`
+// is active (MODEL-14).
+func resolveFastRouting(modelID string, think model.ThinkingLevel, fast bool) (string, model.ThinkingLevel) {
+	if !fast {
+		return modelID, think
+	}
+	req, _ := model.ApplyFastRouting(model.Request{
+		Model:  modelID,
+		Config: model.GenerationConfig{Thinking: think},
+	}, model.NewRegistry(), true, true)
+	return req.Model, req.Config.Thinking
+}
+
+// resolveGatewayEndpoint returns the gateway base URL, API key, and whether it
+// should use the OpenAI-compatible / OpenRouter transport (MODEL-14).
+func resolveGatewayEndpoint() (baseURL, apiKey string, openAICompat bool) {
+	baseURL = strings.TrimSpace(os.Getenv("AI_GATEWAY_URL"))
+	apiKey = strings.TrimSpace(os.Getenv("AI_GATEWAY_API_KEY"))
+	if baseURL == "" {
+		if orKey := strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")); orKey != "" {
+			return "https://openrouter.ai/api/v1", orKey, true
+		}
+		return "", apiKey, false
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("AI_GATEWAY_PROTOCOL")), "openai") {
+		return baseURL, apiKey, true
+	}
+	low := strings.ToLower(baseURL)
+	if strings.Contains(low, "openrouter.ai") ||
+		strings.Contains(low, "api.openai.com") ||
+		strings.HasSuffix(strings.TrimRight(low, "/"), "/v1") ||
+		strings.Contains(low, "/chat/completions") {
+		return baseURL, apiKey, true
+	}
+	return baseURL, apiKey, false
+}
+
+// checkZDRForBackend enforces Zero Data Retention fail-closed (MODEL-14) before
+// sending any model request, returning AIP-193 ZDR_UNAVAILABLE when unsupported.
+func checkZDRForBackend(zdr bool, backend string, mode account.Mode, gatewayURL string, openAICompat bool) error {
+	if !zdr {
+		return nil
+	}
+	caps := model.ZDRCapabilities{
+		Endpoint: gatewayURL,
+	}
+	switch {
+	case backend == "gateway":
+		caps.Backend = model.BackendGateway
+		caps.GatewayEnforces = openAICompat
+	case mode == account.Subscription:
+		caps.Backend = model.BackendSubscription
+	default:
+		caps.Backend = model.BackendAPIKey
+		caps.Endpoint = apiHost()
+	}
+	if err := model.CheckZDR(true, caps); err != nil {
+		return err
+	}
+	return nil
 }

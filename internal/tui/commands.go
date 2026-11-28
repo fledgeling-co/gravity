@@ -52,6 +52,12 @@ var commandHelp = map[string]string{
 	"/resume":       "continue a previous session (opens picker with no arg)",
 	"/btw":          "ask a read-only side question without interrupting the active turn",
 	"/steer":        "redirect the active turn after the current tool batch",
+	"/diff":         "inspect uncommitted git changes in a scrollable diff viewer",
+	"/add-dir":      "grant workspace access to an extra companion directory",
+	"/memory":       "list, view, add, recall, forget, or toggle persistent memory",
+	"/init":         "analyze this repo and preview/write AGENTS.md or GEMINI.md",
+	"/fast":         "toggle low-latency fast routing for this session",
+	"/zdr":          "toggle Zero Data Retention routing (fail closed)",
 	"/clear":        "clear the conversation",
 	"/quit":         "quit gravity",
 	"/research":     "deep research, in the background (needs billing)",
@@ -69,6 +75,7 @@ var ownCommands = []string{
 	"/login", "/marketplaces", "/clear", "/quit",
 	"/rename", "/export", "/context", "/copy", "/theme",
 	"/btw", "/steer", "/doctor", "/status", "/permissions", "/hooks",
+	"/diff", "/add-dir", "/memory", "/init", "/fast", "/zdr",
 }
 
 // allCommands is the sorted union of the glyph registry and the TUI's own
@@ -254,6 +261,21 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 			m.phase = phaseMCP
 			return m, m.mcpPanel.Init()
 		}
+	case "/diff":
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		dv, err := NewDiffViewFromRepoWithRedactor(
+			ctx, m.cwd, m.redactor,
+			WithDiffSize(m.width(), m.h),
+			WithDiffTheme(m.caps, m.themeMode),
+		)
+		if err != nil {
+			m.note("diff failed: " + err.Error())
+			return m, nil
+		}
+		m.diffView = &dv
+		m.phase = phaseDiff
+		return m, m.diffView.Init()
 	case "/rename":
 		if m.sessions == nil {
 			m.note("session rename is not available in this session")

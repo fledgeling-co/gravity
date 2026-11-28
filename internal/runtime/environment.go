@@ -34,6 +34,16 @@ type Environment struct {
 	Commands    []ext.Command // Markdown slash commands (EXT-8)
 	Hooks       *ext.Hooks
 	stopSweep   chan struct{}
+	closers     []func()
+}
+
+// AddCloser registers an additional cleanup callback executed by Close (for
+// example shutting down a lazy LSPPool tied to this run's lifecycle).
+func (e *Environment) AddCloser(fn func()) {
+	if e == nil || fn == nil {
+		return
+	}
+	e.closers = append(e.closers, fn)
 }
 
 // AssembleEnvironment composes the MCP servers, skills and hooks a run should see
@@ -196,9 +206,11 @@ func (e *Environment) ApplyTo(l *Loop) {
 	}
 }
 
-// Close releases every MCP connection the environment opened and stops the idle
-// sweep.
+// Close releases every MCP connection and registered closer the environment opened.
 func (e *Environment) Close() {
+	if e == nil {
+		return
+	}
 	if e.stopSweep != nil {
 		close(e.stopSweep)
 		e.stopSweep = nil
@@ -206,6 +218,10 @@ func (e *Environment) Close() {
 	for _, c := range e.mcpConns {
 		c.Close()
 	}
+	for i := len(e.closers) - 1; i >= 0; i-- {
+		e.closers[i]()
+	}
+	e.closers = nil
 }
 
 // startIdleSweep stops idle stdio MCP servers after the configured timeout

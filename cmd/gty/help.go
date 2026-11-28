@@ -40,7 +40,7 @@ func printHelp(group string, w io.Writer) int {
 	fmt.Fprintln(w, "    gty — Gravity, a coding agent for Gemini models")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "SYNOPSIS")
-	fmt.Fprintln(w, "    gty [FLAGS]")
+	fmt.Fprintln(w, "    gty [PROMPT] [FLAGS]")
 	fmt.Fprintln(w, "    gty -p \"<prompt>\" [FLAGS]")
 	fmt.Fprintln(w, "    gty GROUP [COMMAND] [POSITIONAL...] [FLAGS]")
 	fmt.Fprintln(w)
@@ -62,20 +62,22 @@ func printHelp(group string, w io.Writer) int {
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "FLAGS")
-	fmt.Fprintln(w, "    -c, --continue                 Resume the most recent session in this directory")
-	fmt.Fprintln(w, "    -r, --resume[=<id|title>]      Resume a session (opens picker when no target is given)")
-	fmt.Fprintln(w, "    -p, --prompt=<text>            Run one task headless without the TUI")
-	fmt.Fprintln(w, "    --output-format=<fmt>          Headless output: text, json, stream-json")
-	fmt.Fprintln(w, "    --permission=<mode>            Permission mode: ask, accept-edits, auto, plan")
-	fmt.Fprintln(w, "    --backend=<name>               Backend override: subscription, api-key, gateway")
-	fmt.Fprintln(w, "    --review                       Run a read-only diff review pass after a passing run")
-	fmt.Fprintln(w, "    --attempts=<1..5>              Run N independent attempts and report pass@1 vs selected")
-	fmt.Fprintln(w, "    --attempts-models=<m1,m2>      Comma-separated models for multi-attempt runs")
-	fmt.Fprintln(w, "    --screen-reader                Linear append-only accessible transcript mode")
-	fmt.Fprintln(w, "    --no-sandbox                   Run commands without an OS sandbox (recorded)")
-	fmt.Fprintln(w, "    --host-is-sandboxed            Declare an external container/VM sandbox")
-	fmt.Fprintln(w, "    --no-splash                    Skip the TUI launch animation")
-	fmt.Fprintln(w, "    --log-file=<path>              Write redacted JSON-line diagnostics to path")
+	for _, sp := range TopFlagSpecs() {
+		sig := "--" + sp.Long
+		if sp.Short != "" {
+			sig = "-" + sp.Short + ", " + sig
+		}
+		if sp.TakesArg {
+			if sp.Optional {
+				sig += "[=<value>]"
+			} else if len(sp.Values) > 0 {
+				sig += "=<" + strings.Join(sp.Values, "|") + ">"
+			} else {
+				sig += "=<value>"
+			}
+		}
+		fmt.Fprintf(w, "    %-38s %s\n", sig, sp.Help)
+	}
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "GLOBAL FLAGS")
 	fmt.Fprintf(w, "    %s\n\n", formatGlobalFlags())
