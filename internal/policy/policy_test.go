@@ -215,3 +215,26 @@ func TestWrapperAndFlagBypassesClosed(t *testing.T) {
 		}
 	}
 }
+
+// POL-7: Mode.PermitCommand integrates compound AST precision with mode gates.
+func TestModePermitCommandCompound(t *testing.T) {
+	pol := Policy{Rules: []Rule{
+		{Effect: Allow, CommandPrefix: "git"},
+		{Effect: Deny, CommandPrefix: "git push"},
+	}}
+	if got := ModeAsk.PermitCommand(pol, Action{Command: "cd apps/web && git status"}); got != Allow {
+		t.Errorf("ModeAsk.PermitCommand(cd apps/web && git status) = %s, want allow", got)
+	}
+	if got := ModeAuto.PermitCommand(pol, Action{Command: "cd apps/web && git push origin main"}); got != Deny {
+		t.Errorf("ModeAuto.PermitCommand(denied git push) = %s, want deny", got)
+	}
+	if got := ModeAuto.PermitCommand(pol, Action{Command: "cd apps/web && rm -rf /"}); got != Ask {
+		t.Errorf("ModeAuto.PermitCommand(destructive rm -rf) = %s, want ask", got)
+	}
+	if got := ModePlan.PermitCommand(Policy{}, Action{Command: "cd apps/web && git diff"}); got != Allow {
+		t.Errorf("ModePlan.PermitCommand(benign cd + read-only) = %s, want allow", got)
+	}
+	if got := ModePlan.PermitCommand(Policy{}, Action{Command: "cd .. && git diff"}); got != Deny {
+		t.Errorf("ModePlan.PermitCommand(escaping cd) = %s, want deny", got)
+	}
+}
