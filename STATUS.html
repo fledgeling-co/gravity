@@ -456,14 +456,14 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
 <script type="application/json" id="report-data">
 {
  "project": "gravity",
- "updated": "2026-11-28T16:12:00+11:00",
+ "updated": "2026-11-28T20:41:00+11:00",
  "verdict": {
   "token": "done",
-  "number": "24 of 24",
-  "unit": "published publicly at github.com/fledgeling-co/gravity (0.1.0-rc1; Gemini API testing starts 2026-11-28)",
-  "headline": "Published publicly at github.com/fledgeling-co/gravity — Go module path updated to github.com/fledgeling-co/gravity (43/43 pkgs green), rich README with generated banner & pillar icons, 3 verified visualizations, auxiliary docs, 0 personal paths/logs, history scrubbed, re-notarized DMG (536b11d5). Direct Gemini API testing starts 2026-11-28.",
-  "run_label": "published publicly at github.com/fledgeling-co/gravity (0.1.0-rc1)",
-  "head_sha": "c52dd3f"
+  "number": "25 of 25",
+  "unit": "published publicly at github.com/fledgeling-co/gravity (0.1.0-rc2; Panel #9 closed; Gemini API testing starts 2026-11-28)",
+  "headline": "0.1.0-rc2 published at github.com/fledgeling-co/gravity — Panel #9 (4-0 round-two unanimous Option A with Argon on gemini-4-argon-medium) closed all uncovered security, CI, stream, and auth gaps: fractional budget truncation, 5 Sensitive config keys, symlink WS-6 protection, absolute home-path CrossesSandbox + 9 SBX-3 read-denies + extended redactor patterns, macos-15 CI/release + Darwin Mach-O DMG filter, SSE promptFeedback/error + loop empty-turn/finish-reason handling + transient transport retry, gty auth login --backend=api-key, and Linux keyring Delete ErrNotFound. 43/43 race pkgs, 0 staticcheck, 0 actionlint, perf budgets green.",
+  "run_label": "0.1.0-rc2 published at github.com/fledgeling-co/gravity (Panel #9 closed)",
+  "head_sha": "4410cfb"
  },
  "tasks": [
   {
@@ -671,7 +671,7 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "stage": "being checked",
    "outcome": "done",
    "version": "70d5d09",
-   "note": "generated banner + 4 sculpted pillar icons via media-gen-pro, built 3 gate-verified HTML/SVG/PNG visualizations (0 self-check/geometry findings), wrote README.md + architecture/comparisons/security-model/gravity-vs-agy-improvements docs with policy/ban warning & 28 Nov Gemini API test note, purged raw panel logs/pyc/personal paths (0 /Users/lukerhodes matches in tracked files)"
+   "note": "generated banner + 4 sculpted pillar icons via media-gen-pro, built 3 gate-verified HTML/SVG/PNG visualizations (0 self-check/geometry findings), wrote README.md + architecture/comparisons/security-model/gravity-vs-agy-improvements docs with policy/ban warning & 28 Nov Gemini API test note, purged raw panel logs/pyc/personal paths (0 personal home-path matches in tracked files)"
   },
   {
    "id": "GitHub publish",
@@ -681,6 +681,15 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "outcome": "done",
    "version": "c52dd3f",
    "note": "updated module path and .goreleaser.yaml to github.com/fledgeling-co/gravity (43/43 test pkgs green), created public repo https://github.com/fledgeling-co/gravity with topics, pushed main"
+  },
+  {
+   "id": "Panel #9 remediation",
+   "title": "Close all post-publish security, CI, stream, and auth gaps (0.1.0-rc2)",
+   "origin": "planned",
+   "stage": "being checked",
+   "outcome": "done",
+   "version": "4410cfb",
+   "note": "4-0 unanimous Option A (Argon gemini-4-argon-medium, Astra, Fable, Grok): integer budget validation + non-zero runBudget clamps; 5 Sensitive config keys; symlink WS-6 across view_file/edit/write_to_file/gemini_analyze; /Users/ /home/ /root/ CrossesSandbox + 9 SBX-3 ReadDenyPaths + expanded redactor; macos-15 CI/release + Darwin Mach-O filter; SSE promptFeedback/error + loop empty-turn/finish-reason + transport retry; gty auth login --backend=api-key; linuxKeyring.Delete ErrNotFound; bumped to 0.1.0-rc2 (sha256 82c0821d)"
   }
  ],
  "gates": [
@@ -875,6 +884,12 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "path": "docs/gravity-vs-agy-improvements.md",
    "kind": "md",
    "contains": "28 prioritized, AI-effort-sized improvements Gravity implements over agy (published as secret GitHub Gist).",
+   "open_first": false
+  },
+  {
+   "path": "docs/decisions/2026-11-28-post-publish-codebase-and-test-audit.html",
+   "kind": "html",
+   "contains": "Panel #9 (4-0 round-two unanimous Option A with Argon on gemini-4-argon-medium): post-publish codebase, CI, and test audit — all Option A and Class B/C findings closed in 0.1.0-rc2 (4410cfb).",
    "open_first": false
   },
   {
