@@ -360,3 +360,66 @@ func TestFormatFileAttachments_SecurityRedactionAndBounds(t *testing.T) {
 		t.Fatalf("expected bounded truncation, got res=%+v block=%q", bigRes, bigBlock)
 	}
 }
+
+func TestFormatFileAttachments_DeniesReadDeniedUnderSymlinkedHome(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	if err := os.MkdirAll(filepath.Join(realHome, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realHome, ".ssh", "id_rsa"), []byte("SSH_PRIVATE_CANARY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+
+	// Workspace rooted at symlinked home (and raw t.TempDir() on macOS /var -> /private/var).
+	ws, err := workspace.New(linkHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _, err := FormatFileAttachments(ws, redact.New(), ExtractFileMentions("@.ssh/id_rsa"), linkHome, DefaultAttachmentFileBytes, DefaultAttachmentTotalBytes)
+	if err == nil || strings.Contains(block, "SSH_PRIVATE_CANARY") {
+		t.Fatalf("SBX-3 bypass: @.ssh/id_rsa under symlinked home must be denied, got err=%v block=%q", err, block)
+	}
+	if !strings.Contains(err.Error(), "denied by sandbox read policy") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRenderDirAttachment_OmittedCountExcludesSkippedEntries(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("*.ignored\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "many")
+	if err := os.MkdirAll(filepath.Join(sub, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Create 205 visible files + 10 ignored files + 1 .git dir.
+	for i := 0; i < 205; i++ {
+		if err := os.WriteFile(filepath.Join(sub, fmt.Sprintf("f%03d.txt", i)), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 10; i++ {
+		if err := os.WriteFile(filepath.Join(sub, fmt.Sprintf("skip%02d.ignored", i)), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, truncated, err := renderDirAttachment(root, sub, false, 64<<10)
+	if err != nil {
+		t.Fatalf("renderDirAttachment err: %v", err)
+	}
+	if !truncated {
+		t.Fatal("expected truncated=true for 205 visible entries")
+	}
+	if !strings.Contains(out, "... (5 more entries omitted)") {
+		t.Fatalf("expected omitted count of 5 (excluding .git and ignored files), got tail:\n%s", out[maxInt(0, len(out)-120):])
+	}
+}

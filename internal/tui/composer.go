@@ -1288,15 +1288,16 @@ func (c *Composer) HandleKey(msg tea.KeyMsg) (ComposerEvent, tea.Cmd) {
 		if raw == "" {
 			return ComposerEvent{}, nil
 		}
+		var warnCmd tea.Cmd
 		if err := c.history.Add(raw, c.cwd); err != nil {
-			_, _ = c.toasts.Warn("could not persist prompt history: " + err.Error())
+			_, warnCmd = c.toasts.Warn("could not persist prompt history: " + err.Error())
 		}
 		if esc, ok := ParseShellEscape(raw); ok {
 			c.Reset()
-			return ComposerEvent{Action: ComposerActionShellEscape, ShellEscape: esc}, nil
+			return ComposerEvent{Action: ComposerActionShellEscape, ShellEscape: esc}, warnCmd
 		}
 		c.Reset()
-		return ComposerEvent{Action: ComposerActionSubmitPrompt, Prompt: raw}, nil
+		return ComposerEvent{Action: ComposerActionSubmitPrompt, Prompt: raw}, warnCmd
 	}
 
 	// 6. Single-line ↑/↓ recalls persisted history.
@@ -1383,11 +1384,11 @@ func (c *Composer) PrepareSubmission(
 		ModelPrompt: rawPrompt,
 	}
 	var blocks []string
+	var drainedNotes []string
 
 	if c != nil && len(c.pendingNotes) > 0 {
-		prep.ShellNotes = append([]string(nil), c.pendingNotes...)
-		blocks = append(blocks, c.pendingNotes...)
-		c.pendingNotes = nil
+		drainedNotes = append([]string(nil), c.pendingNotes...)
+		blocks = append(blocks, drainedNotes...)
 	}
 
 	if c != nil && c.provider != nil {
@@ -1414,6 +1415,12 @@ func (c *Composer) PrepareSubmission(
 		if attBlock != "" {
 			blocks = append(blocks, attBlock)
 		}
+	}
+
+	// Only drain queued !!command notes once all resolution and attachment checks succeed.
+	if c != nil && len(drainedNotes) > 0 {
+		prep.ShellNotes = drainedNotes
+		c.pendingNotes = nil
 	}
 
 	if len(blocks) > 0 {

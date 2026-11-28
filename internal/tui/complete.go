@@ -1066,6 +1066,18 @@ func FormatFileAttachments(
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
+	realHome := ""
+	if home != "" {
+		h := home
+		if abs, err := filepath.Abs(h); err == nil {
+			h = abs
+		}
+		if resolved, err := filepath.EvalSymlinks(h); err == nil {
+			realHome = resolved
+		} else {
+			realHome = h
+		}
+	}
 
 	var sections []string
 	results := make([]FileAttachmentResult, 0, len(mentions))
@@ -1077,7 +1089,8 @@ func FormatFileAttachments(
 			results = append(results, FileAttachmentResult{Path: m.Path, Kind: "skipped", Err: err})
 			return "", results, err
 		}
-		if home != "" && sandbox.ReadDenied(realPath, home) {
+		if (home != "" && sandbox.ReadDenied(realPath, home)) ||
+			(realHome != "" && sandbox.ReadDenied(realPath, realHome)) {
 			denyErr := fmt.Errorf("reading %s is denied by sandbox read policy", m.Path)
 			results = append(results, FileAttachmentResult{Path: m.Path, Kind: "skipped", Err: denyErr})
 			return "", results, denyErr
@@ -1217,14 +1230,15 @@ func renderDirAttachment(wsRoot, dirAbs string, includeIgnored bool, maxBytes in
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	total := len(names)
 	truncated := false
-	if len(names) > maxDirAttachmentEntries {
+	if total > maxDirAttachmentEntries {
 		names = names[:maxDirAttachmentEntries]
 		truncated = true
 	}
 	out := strings.Join(names, "\n")
 	if truncated {
-		out += fmt.Sprintf("\n... (%d more entries omitted)", len(entries)-maxDirAttachmentEntries)
+		out += fmt.Sprintf("\n... (%d more entries omitted)", total-maxDirAttachmentEntries)
 	}
 	if len(out) > maxBytes {
 		out = truncateUTF8(out, maxBytes) + "\n... [directory listing truncated]"

@@ -597,3 +597,51 @@ func TestComposer_EndToEndMultiSkillMentionShellAndEditor(t *testing.T) {
 		t.Fatalf("Composer.View(80) missing popup content:\n%s", view)
 	}
 }
+
+func TestComposer_PrepareSubmissionPreservesNotesOnErrorAndReturnsWarnCmd(t *testing.T) {
+	wsDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wsDir, "ok.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := workspace.New(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Point history path at a file nested under a regular file so saveAtomic fails cleanly.
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badHist := NewPromptHistory(filepath.Join(blocker, "prompt_history.jsonl"), redact.New())
+	comp := NewComposer(nil, badHist, theme.Caps{NoColor: true}, theme.ModeDark)
+	comp.SetWidth(80)
+
+	// 1. History persistence failure on Enter must return a non-nil auto-dismiss tea.Cmd.
+	comp.SetValue("hello world")
+	ev, warnCmd := comp.HandleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if ev.Action != ComposerActionSubmitPrompt || warnCmd == nil {
+		t.Fatalf("expected SubmitPrompt with non-nil toast expiry cmd, got ev=%+v cmd=%v", ev, warnCmd)
+	}
+
+	// 2. Pending !!command notes must survive a failed PrepareSubmission and drain on success.
+	comp.QueueShellContextNote("<untrusted_context id=\"n1\">saved note</untrusted_context>")
+	if _, err := comp.PrepareSubmission("check @../../etc/passwd", ws, redact.New(), wsDir); err == nil {
+		t.Fatal("expected PATH_OUTSIDE_WORKSPACE error")
+	}
+	prep, err := comp.PrepareSubmission("check @ok.txt", ws, redact.New(), wsDir)
+	if err != nil {
+		t.Fatalf("valid PrepareSubmission err: %v", err)
+	}
+	if len(prep.ShellNotes) != 1 || !strings.Contains(prep.ModelPrompt, "saved note") {
+		t.Fatalf("queued shell note was lost on earlier error: prep=%+v", prep)
+	}
+	// Second submission must not replay already-drained notes.
+	prep2, err := comp.PrepareSubmission("check @ok.txt", ws, redact.New(), wsDir)
+	if err != nil {
+		t.Fatalf("second PrepareSubmission err: %v", err)
+	}
+	if len(prep2.ShellNotes) != 0 || strings.Contains(prep2.ModelPrompt, "saved note") {
+		t.Fatalf("drained shell note leaked into second submission: prep2=%+v", prep2)
+	}
+}
