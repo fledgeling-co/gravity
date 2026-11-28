@@ -9,7 +9,7 @@ import (
 	"unicode"
 )
 
-// Skills (EXT-7) and slash commands (EXT-8).
+// Skills (EXT-7, EXT-13) and slash commands (EXT-8).
 
 // SkillDirs are where skills are discovered (EXT-7), USER DIR FIRST so a user's
 // own skill takes priority over a repo skill of the same name — a workspace
@@ -21,6 +21,95 @@ func SkillDirs(repoRoot, home string) []string {
 	}
 }
 
+// SkillDirsWithOptions returns the ordered skill discovery directories honoring
+// EXT-13 precedence (highest priority first — DiscoverSkills keeps the first
+// seen, so user-trusted skills cannot be shadowed by repo or plugin skills):
+//
+//  1. ~/.config/gravity/skills
+//  2. ~/.agents/skills
+//  3. (when discoverOther is true) ~/.claude/skills, ~/.gemini/skills
+//  4. extraDirs (user-configured via skills.extra_dirs)
+//  5. <repo>/.agents/skills
+//
+// Enabled plugin skill directories are appended after this list by the caller
+// (or via SkillDirsWithPlugins).
+func SkillDirsWithOptions(repoRoot, home string, extraDirs []string, discoverOther bool) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		if home != "" && (dir == "~" || strings.HasPrefix(dir, "~/")) {
+			if dir == "~" {
+				dir = home
+			} else {
+				dir = filepath.Join(home, dir[2:])
+			}
+		}
+		clean := filepath.Clean(dir)
+		if seen[clean] {
+			return
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+
+	if home != "" {
+		add(filepath.Join(home, ".config", "gravity", "skills"))
+		add(filepath.Join(home, ".agents", "skills"))
+		if discoverOther {
+			add(filepath.Join(home, ".claude", "skills"))
+			add(filepath.Join(home, ".gemini", "skills"))
+		}
+	}
+	for _, extra := range extraDirs {
+		add(extra)
+	}
+	if repoRoot != "" {
+		add(filepath.Join(repoRoot, ".agents", "skills"))
+	}
+	return out
+}
+
+// SkillDirsWithPlugins returns SkillDirsWithOptions followed by enabled plugin
+// skill directories so user and workspace skills always take precedence over
+// plugin-contributed skills (EXT-13).
+func SkillDirsWithPlugins(repoRoot, home string, extraDirs []string, discoverOther bool, pluginSkillDirs []string) []string {
+	dirs := SkillDirsWithOptions(repoRoot, home, extraDirs, discoverOther)
+	seen := make(map[string]bool, len(dirs))
+	for _, d := range dirs {
+		seen[d] = true
+	}
+	for _, d := range pluginSkillDirs {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			continue
+		}
+		clean := filepath.Clean(d)
+		if !seen[clean] {
+			seen[clean] = true
+			dirs = append(dirs, clean)
+		}
+	}
+	return dirs
+}
+
+// ParseExtraSkillDirs parses the comma-separated skills.extra_dirs config value.
+func ParseExtraSkillDirs(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // Skill is a discovered skill directory (EXT-7): a directory with a SKILL.md.
 type Skill struct {
 	Name        string
@@ -28,9 +117,9 @@ type Skill struct {
 	Description string
 }
 
-// DiscoverSkills scans the given directories for subdirectories containing a
-// SKILL.md, loaded on demand by name (EXT-7). Later directories do not override
-// an earlier skill of the same name.
+// DiscoverSkills scans the given directories for subdirectories (including
+// symlinks to directories) containing a SKILL.md, loaded on demand by name
+// (EXT-7). Later directories do not override an earlier skill of the same name.
 func DiscoverSkills(dirs []string) []Skill {
 	seen := map[string]bool{}
 	var out []Skill
@@ -41,10 +130,16 @@ func DiscoverSkills(dirs []string) []Skill {
 		}
 		for _, e := range entries {
 			if !e.IsDir() {
-				continue
+				if e.Type()&os.ModeSymlink == 0 {
+					continue
+				}
+				fi, err := os.Stat(filepath.Join(dir, e.Name()))
+				if err != nil || !fi.IsDir() {
+					continue
+				}
 			}
 			md := filepath.Join(dir, e.Name(), "SKILL.md")
-			if _, err := os.Stat(md); err != nil {
+			if fi, err := os.Stat(md); err != nil || fi.IsDir() {
 				continue
 			}
 			if seen[e.Name()] {

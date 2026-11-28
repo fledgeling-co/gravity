@@ -9,8 +9,10 @@ package plugins
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // PluginManifest is a plugin's .gravity-plugin/plugin.json.
@@ -26,15 +28,18 @@ type PluginManifest struct {
 
 // MarketplaceManifest is a marketplace's .gravity-plugin/marketplace.json.
 type MarketplaceManifest struct {
-	Name    string             `json:"name"`
-	Plugins []MarketplaceEntry `json:"plugins"`
+	Name        string             `json:"name"`
+	Description string             `json:"description,omitempty"`
+	Plugins     []MarketplaceEntry `json:"plugins"`
 }
 
 // MarketplaceEntry lists one plugin and where to fetch it, relative to the
 // marketplace root.
 type MarketplaceEntry struct {
-	Name   string `json:"name"`
-	Source string `json:"source"` // path relative to the marketplace root, e.g. ./plugins/foo
+	Name        string `json:"name"`
+	Source      string `json:"source"`                // path relative to the marketplace root, e.g. ./plugins/foo
+	Version     string `json:"version,omitempty"`     // optional catalog metadata for sparse marketplaces
+	Description string `json:"description,omitempty"` // optional catalog metadata for sparse marketplaces
 }
 
 const (
@@ -43,21 +48,37 @@ const (
 	marketManifest = "marketplace.json"
 )
 
-// ReadMarketplaceManifest reads a marketplace's manifest from its root dir.
+// ReadMarketplaceManifest reads a marketplace's manifest from its root dir,
+// refusing manifest symlinks that escape root.
 func ReadMarketplaceManifest(root string) (MarketplaceManifest, error) {
 	var m MarketplaceManifest
-	data, err := os.ReadFile(filepath.Join(root, pluginDir, marketManifest))
+	path, err := containPath(root, filepath.Join(pluginDir, marketManifest))
 	if err != nil {
 		return m, err
 	}
-	return m, json.Unmarshal(data, &m)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return m, err
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return m, err
+	}
+	if strings.TrimSpace(m.Name) == "" {
+		return m, fmt.Errorf("marketplace manifest missing name")
+	}
+	return m, nil
 }
 
 // ReadPluginManifest reads a plugin's manifest from its root dir, filling defaults
-// for the component locations a plugin omits.
+// for the component locations a plugin omits and refusing manifest symlinks that
+// escape root.
 func ReadPluginManifest(root string) (PluginManifest, error) {
 	var p PluginManifest
-	data, err := os.ReadFile(filepath.Join(root, pluginDir, pluginManifest))
+	path, err := containPath(root, filepath.Join(pluginDir, pluginManifest))
+	if err != nil {
+		return p, err
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return p, err
 	}
@@ -90,7 +111,8 @@ type Contribution struct {
 
 // Resolve reads a plugin at root and returns the absolute paths of its
 // components that actually exist (§15.2), so a plugin declaring a dir it does not
-// ship contributes nothing for it rather than erroring.
+// ship contributes nothing for it rather than erroring. Component paths that
+// escape root via `..`, absolute paths, or symlinks are refused.
 func Resolve(root string) (Contribution, error) {
 	p, err := ReadPluginManifest(root)
 	if err != nil {
@@ -102,26 +124,29 @@ func Resolve(root string) (Contribution, error) {
 	}
 	c := Contribution{Root: abs}
 	for _, d := range p.Skills {
-		if abs := existingDir(root, d); abs != "" {
-			c.SkillDirs = append(c.SkillDirs, abs)
+		if absDir := existingDir(abs, d); absDir != "" {
+			c.SkillDirs = append(c.SkillDirs, absDir)
 		}
 	}
 	for _, d := range p.Commands {
-		if abs := existingDir(root, d); abs != "" {
-			c.CommandDirs = append(c.CommandDirs, abs)
+		if absDir := existingDir(abs, d); absDir != "" {
+			c.CommandDirs = append(c.CommandDirs, absDir)
 		}
 	}
-	if f := existingFile(root, p.Hooks); f != "" {
+	if f := existingFile(abs, p.Hooks); f != "" {
 		c.HooksFile = f
 	}
-	if f := existingFile(root, p.MCP); f != "" {
+	if f := existingFile(abs, p.MCP); f != "" {
 		c.MCPFile = f
 	}
 	return c, nil
 }
 
 func existingDir(root, rel string) string {
-	abs := filepath.Join(root, rel)
+	abs, err := containPath(root, rel)
+	if err != nil {
+		return ""
+	}
 	if fi, err := os.Stat(abs); err == nil && fi.IsDir() {
 		return abs
 	}
@@ -129,7 +154,10 @@ func existingDir(root, rel string) string {
 }
 
 func existingFile(root, rel string) string {
-	abs := filepath.Join(root, rel)
+	abs, err := containPath(root, rel)
+	if err != nil {
+		return ""
+	}
 	if fi, err := os.Stat(abs); err == nil && !fi.IsDir() {
 		return abs
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -31,6 +32,27 @@ func TestDiscoverSkills(t *testing.T) {
 	}
 }
 
+// DiscoverSkills also discovers symlinked skill directories (used by skill managers).
+func TestDiscoverSkillsSymlinkedDir(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "store", "linked-skill")
+	os.MkdirAll(target, 0o755)
+	os.WriteFile(filepath.Join(target, "SKILL.md"), []byte("---\ndescription: Linked skill\n---\n"), 0o644)
+
+	scanDir := filepath.Join(root, "skills")
+	os.MkdirAll(scanDir, 0o755)
+	if err := os.Symlink(target, filepath.Join(scanDir, "linked-skill")); err != nil {
+		t.Fatal(err)
+	}
+	// Broken symlink must be skipped silently without panicking.
+	_ = os.Symlink(filepath.Join(root, "missing"), filepath.Join(scanDir, "broken-skill"))
+
+	skills := DiscoverSkills([]string{scanDir})
+	if len(skills) != 1 || skills[0].Name != "linked-skill" || skills[0].Description != "Linked skill" {
+		t.Fatalf("skills = %+v, want [linked-skill]", skills)
+	}
+}
+
 func TestSkillDirs(t *testing.T) {
 	dirs := SkillDirs("/repo", "/home/u")
 	// user dir first, so a user skill takes priority over a repo skill
@@ -39,6 +61,84 @@ func TestSkillDirs(t *testing.T) {
 	}
 	if dirs[1] != "/repo/.agents/skills" {
 		t.Errorf("repo skill dir second: %v", dirs)
+	}
+}
+
+// EXT-13: SkillDirsWithOptions honors exact precedence and cross-harness opt-in.
+func TestSkillDirsWithOptionsPrecedence(t *testing.T) {
+	gotOff := SkillDirsWithOptions("/repo", "/home/u", []string{"~/custom-skills", "/opt/skills"}, false)
+	wantOff := []string{
+		"/home/u/.config/gravity/skills",
+		"/home/u/.agents/skills",
+		"/home/u/custom-skills",
+		"/opt/skills",
+		"/repo/.agents/skills",
+	}
+	if !reflect.DeepEqual(gotOff, wantOff) {
+		t.Fatalf("discoverOther=false:\n got:  %v\n want: %v", gotOff, wantOff)
+	}
+
+	gotOn := SkillDirsWithPlugins("/repo", "/home/u", []string{"/opt/skills"}, true, []string{"/plugins/p1/skills"})
+	wantOn := []string{
+		"/home/u/.config/gravity/skills",
+		"/home/u/.agents/skills",
+		"/home/u/.claude/skills",
+		"/home/u/.gemini/skills",
+		"/opt/skills",
+		"/repo/.agents/skills",
+		"/plugins/p1/skills",
+	}
+	if !reflect.DeepEqual(gotOn, wantOn) {
+		t.Fatalf("discoverOther=true + plugins:\n got:  %v\n want: %v", gotOn, wantOn)
+	}
+
+	// Verify real discovery precedence: ~/.agents/skills beats ~/.claude/skills,
+	// which beats repo/.agents/skills, which beats plugin skills.
+	home := t.TempDir()
+	repo := t.TempDir()
+	pluginDir := filepath.Join(t.TempDir(), "plugin-skills")
+	writeSkill := func(base, name, desc string) {
+		dir := filepath.Join(base, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\ndescription: "+desc+"\n---\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSkill(filepath.Join(home, ".agents", "skills"), "shared", "from-agents")
+	writeSkill(filepath.Join(home, ".claude", "skills"), "shared", "from-claude")
+	writeSkill(filepath.Join(home, ".claude", "skills"), "claude-only", "claude-helper")
+	writeSkill(filepath.Join(home, ".gemini", "skills"), "gemini-only", "gemini-helper")
+	writeSkill(filepath.Join(repo, ".agents", "skills"), "shared", "from-repo")
+	writeSkill(pluginDir, "shared", "from-plugin")
+	writeSkill(pluginDir, "plugin-only", "plugin-helper")
+
+	dirs := SkillDirsWithPlugins(repo, home, nil, true, []string{pluginDir})
+	skills := DiscoverSkills(dirs)
+	byName := map[string]Skill{}
+	for _, s := range skills {
+		byName[s.Name] = s
+	}
+	if byName["shared"].Description != "from-agents" {
+		t.Errorf("shared skill precedence broken: got %q, want from-agents", byName["shared"].Description)
+	}
+	if _, ok := byName["claude-only"]; !ok {
+		t.Error("expected claude-only skill when discoverOther=true")
+	}
+	if _, ok := byName["gemini-only"]; !ok {
+		t.Error("expected gemini-only skill when discoverOther=true")
+	}
+	if _, ok := byName["plugin-only"]; !ok {
+		t.Error("expected plugin-only skill from enabled plugin dir")
+	}
+
+	// With discoverOther=false, claude-only and gemini-only must NOT be discovered.
+	dirsOff := SkillDirsWithPlugins(repo, home, nil, false, []string{pluginDir})
+	for _, s := range DiscoverSkills(dirsOff) {
+		if s.Name == "claude-only" || s.Name == "gemini-only" {
+			t.Errorf("cross-harness skill %q discovered when discoverOther=false", s.Name)
+		}
 	}
 }
 
