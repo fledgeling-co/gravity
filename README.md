@@ -84,7 +84,7 @@ All footprint numbers below were measured on macOS Apple Silicon (November 2026)
 
 | CLI Harness | Language | Binary Size | `--version` (median) | Startup Peak RSS | Idle Core RSS | Idle Procs |
 |---|---|---:|---:|---:|---:|---:|
-| **Gravity (`gty v2.0`)** | **Go 1.26** | **13 MB** | **7.1 ms** | **14.5 MB** | **20.4 MB** | **1** |
+| **Gravity (`gty v2.0`)** | **Go 1.26** | **14 MB** | **7.1 ms** | **14.5 MB** | **20.4 MB** | **1** |
 | Claude Code `2.1.330` | TS (native) | 347 MB | 13 ms | 26.1 MB | 247 MB | 1 |
 | Grok Build `1.0.89` | Rust | 182 MB | 11 ms | 20.4 MB | 268 MB | 2 |
 | `agy 1.5.14` | Go 1.26 | 219 MB | 59 ms | 123.5 MB | 341 MB *(2,652 MB w/ 18 MCPs)* | 1 *(23 w/ MCPs)* |
