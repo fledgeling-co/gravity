@@ -109,7 +109,7 @@ func buildEnvironment(cwd string) *runtime.Environment {
 	sbxOpts.Enforce = true
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return runtime.AssembleEnvironmentWithSandbox(ctx, cwd, mcpConfigPath(), store, os.Environ(), sbxOpts)
+	return runtime.AssembleEnvironmentWithConfig(ctx, cwd, selectedConfig, mcpConfigPath(), store, os.Environ(), sbxOpts)
 }
 
 // allModelDecls is every extra function declaration sent to the model beyond the

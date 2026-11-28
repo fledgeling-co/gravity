@@ -4,13 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/fledgeling-co/gravity/internal/cli"
 	"github.com/fledgeling-co/gravity/internal/config"
 	"github.com/fledgeling-co/gravity/internal/ext"
 	"github.com/fledgeling-co/gravity/internal/mcp"
@@ -20,6 +25,7 @@ import (
 	"github.com/fledgeling-co/gravity/internal/runtime"
 	"github.com/fledgeling-co/gravity/internal/sandbox"
 	"github.com/fledgeling-co/gravity/internal/session"
+	"github.com/fledgeling-co/gravity/internal/tui"
 )
 
 func TestWave1_DispatchSessionsV2AndResumeCLIFlags(t *testing.T) {
@@ -325,5 +331,208 @@ func TestWave1_CommandInfoAndPureGoGitBranch(t *testing.T) {
 		if !ok || !strings.Contains(out, tc.want) {
 			t.Fatalf("commandInfo(%q) = (%q, %v), want substring %q", tc.cmd, out, ok, tc.want)
 		}
+	}
+}
+
+// Regression test for Bug #1: standalone `gty -r` ResumePicker must exit
+// cleanly with tea.Quit on both Enter (select) and Esc (cancel), never hanging.
+func TestWave1_StandaloneResumePickerExitsCleanly(t *testing.T) {
+	sessions := []tui.SessionSummary{
+		{ID: "sess-pick-1", Title: "Picked Session", WorkDir: "/repo", Turns: 3, Outcome: "done", UpdatedAt: time.Now()},
+	}
+
+	// 1. Pressing Enter selects session and terminates tea.NewProgram.
+	p1 := tui.NewResumePicker(nil, tui.WithPickerSessions(sessions), tui.WithPickerWorkspace("/repo"))
+	prog1 := tea.NewProgram(
+		standaloneResumePicker{picker: p1},
+		tea.WithInput(strings.NewReader("\r")),
+		tea.WithOutput(io.Discard),
+	)
+	done1 := make(chan tea.Model, 1)
+	go func() {
+		m, _ := prog1.Run()
+		done1 <- m
+	}()
+	select {
+	case res := <-done1:
+		sp := res.(standaloneResumePicker)
+		sel, ok := sp.picker.Selected()
+		if !ok || sel.ID != "sess-pick-1" {
+			t.Fatalf("Enter selection = (%+v, %v), want sess-pick-1", sel, ok)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("standaloneResumePicker hung on Enter instead of quitting")
+	}
+
+	// 2. Pressing 'q' cancels and terminates tea.NewProgram.
+	p2 := tui.NewResumePicker(nil, tui.WithPickerSessions(sessions), tui.WithPickerWorkspace("/repo"))
+	prog2 := tea.NewProgram(
+		standaloneResumePicker{picker: p2},
+		tea.WithInput(strings.NewReader("q")),
+		tea.WithOutput(io.Discard),
+	)
+	done2 := make(chan tea.Model, 1)
+	go func() {
+		m, _ := prog2.Run()
+		done2 <- m
+	}()
+	select {
+	case res := <-done2:
+		sp := res.(standaloneResumePicker)
+		if !sp.picker.Cancelled() {
+			t.Fatal("expected standaloneResumePicker to be marked cancelled on q")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("standaloneResumePicker hung on cancel instead of quitting")
+	}
+}
+
+// Regression test for Bug #2: tuiDriveRunnerWithSpawner must preserve an
+// already-attached resumed *session.Session (keeping its file & flock open).
+func TestWave1_DriveRunnerPreservesResumedSessionLock(t *testing.T) {
+	root := t.TempDir()
+	cwd := t.TempDir()
+
+	resumed, err := session.Create(root, "resumed-drive-sess")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resumed.RecordWorkDir(cwd)
+
+	convo := newTuiConvo(cwd)
+	convo.setSession(resumed)
+	t.Cleanup(convo.closeSession)
+
+	settings := tuiSettings{
+		mode:  func() string { return "ask" },
+		model: func() string { return defaultModel },
+		think: func() string { return "" },
+	}
+	_, cleanup := tuiDriveRunnerWithSpawner(cwd, settings, convo, nil)
+	defer cleanup()
+
+	cur, id := convo.activeSession()
+	if cur != resumed || id != "resumed-drive-sess" {
+		t.Fatalf("activeSession changed: cur==resumed:%v id=%q", cur == resumed, id)
+	}
+	// Session must remain writable (file not closed) and exclusively locked.
+	if err := cur.Append(session.Event{Type: session.EventUserTurn, Turn: 1, Data: map[string]any{"text": "still open"}}); err != nil {
+		t.Fatalf("resumed session was closed by tuiDriveRunner: %v", err)
+	}
+	probe, err := session.Open(root, "resumed-drive-sess")
+	if err != nil {
+		t.Fatalf("probe Open: %v", err)
+	}
+	defer probe.Close()
+	if !probe.ReadOnly {
+		t.Fatal("resumed session flock was released by tuiDriveRunner")
+	}
+}
+
+// Regression test for Bug #4 & #5b: cli.Registry subcommands match real
+// dispatchers with zero drift, and Wave 1 defaultBuiltinCommands omits
+// unshipped Wave 2 commands.
+func TestWave1_CLIRegistryAndBuiltinCommandsNoDrift(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	// Capture stderr to detect "unknown subcommand" from any registered subcommand.
+	for _, group := range []string{"sessions", "mcp", "plugin", "marketplace", "skills", "migrate"} {
+		cmd, ok := cli.LookupCommand(group)
+		if !ok {
+			t.Fatalf("group %q missing from cli.Registry", group)
+		}
+		for _, sub := range cmd.Subcommands {
+			if !cli.KnownCommand(group, sub) {
+				t.Errorf("KnownCommand(%q, %q) = false", group, sub)
+			}
+		}
+	}
+	// Spot-check specific Wave 1D/1E fixes.
+	for _, want := range [][2]string{
+		{"plugin", "validate"}, {"plugin", "changelog"},
+		{"skills", "search"}, {"skills", "info"}, {"skills", "install"}, {"skills", "enable"}, {"skills", "disable"},
+		{"mcp", "reset-project-choices"}, {"mcp", "add-json"},
+	} {
+		if !cli.KnownCommand(want[0], want[1]) {
+			t.Errorf("expected cli.KnownCommand(%q, %q) == true", want[0], want[1])
+		}
+	}
+	for _, unwanted := range [][2]string{
+		{"skills", "inspect"}, {"mcp", "approve"}, {"mcp", "reject"},
+	} {
+		if cli.KnownCommand(unwanted[0], unwanted[1]) {
+			t.Errorf("unexpected unimplemented subcommand in cli.Registry: %q %q", unwanted[0], unwanted[1])
+		}
+	}
+
+	// Ensure defaultBuiltinCommands does not advertise unshipped Wave 2 commands.
+	for _, b := range defaultBuiltinCommands {
+		switch b.Name {
+		case "/diff", "/init", "/memory":
+			t.Errorf("unshipped Wave 2 command %q should not be in Wave 1 defaultBuiltinCommands", b.Name)
+		}
+	}
+}
+
+// Regression test for Bug #6: `--config <profile>` skill options are honoured
+// consistently by BOTH runtime.AssembleEnvironmentWithConfig (buildEnvironment)
+// and newCompletionProvider.
+func TestWave1_NamedConfigProfileSkillOptionsParity(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	cwd := t.TempDir()
+
+	extraDir := filepath.Join(t.TempDir(), "profile-skills")
+	_ = os.MkdirAll(filepath.Join(extraDir, "prof-extra"), 0o755)
+	_ = os.WriteFile(filepath.Join(extraDir, "prof-extra", "SKILL.md"),
+		[]byte("---\nname: prof-extra\ndescription: from named profile\n---\nbody\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(home, ".claude", "skills", "prof-claude"), 0o755)
+	_ = os.WriteFile(filepath.Join(home, ".claude", "skills", "prof-claude", "SKILL.md"),
+		[]byte("---\nname: prof-claude\ndescription: from claude harness\n---\nbody\n"), 0o644)
+
+	if err := config.CreateConfiguration("prof-skills"); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteUser("prof-skills", "skills.extra_dirs", extraDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteUser("prof-skills", "skills.discover_other_harnesses", "true"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default config does NOT see profile-only skills.
+	envDefault := runtime.AssembleEnvironmentWithConfig(context.Background(), cwd, "", filepath.Join(config.ConfigDir(), "mcp.json"), nil, nil, mcp.SandboxOptions{})
+	defer envDefault.Close()
+	for _, sk := range envDefault.Skills {
+		if sk.Name == "prof-extra" || sk.Name == "prof-claude" {
+			t.Fatalf("default config unexpectedly loaded profile skill %q", sk.Name)
+		}
+	}
+
+	// Named profile sees BOTH prof-extra and prof-claude in BOTH runtime.Environment and CompletionProvider!
+	origSelected := selectedConfig
+	selectedConfig = "prof-skills"
+	t.Cleanup(func() { selectedConfig = origSelected })
+
+	envProf := buildEnvironment(cwd)
+	defer envProf.Close()
+	hasExtra, hasClaude := false, false
+	for _, sk := range envProf.Skills {
+		if sk.Name == "prof-extra" {
+			hasExtra = true
+		}
+		if sk.Name == "prof-claude" {
+			hasClaude = true
+		}
+	}
+	if !hasExtra || !hasClaude {
+		t.Fatalf("buildEnvironment(--config prof-skills) missing profile skills: extra=%v claude=%v skills=%+v", hasExtra, hasClaude, envProf.Skills)
+	}
+
+	cp := newCompletionProvider(context.Background(), cwd, envProf, nil)
+	if len(cp.CompleteSlash("prof-extra", false)) == 0 || len(cp.CompleteSlash("prof-claude", false)) == 0 {
+		t.Fatal("CompletionProvider(--config prof-skills) missing profile skills")
 	}
 }

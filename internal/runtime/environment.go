@@ -58,8 +58,15 @@ func AssembleEnvironment(cctx context.Context, cwd, mcpCfgPath string, store *pl
 }
 
 // AssembleEnvironmentWithSandbox composes the run environment using explicit
-// SBX-6 sandbox options for stdio MCP children.
+// SBX-6 sandbox options for stdio MCP children with the active configuration.
 func AssembleEnvironmentWithSandbox(cctx context.Context, cwd, mcpCfgPath string, store *plugins.Store, baseEnv []string, sbxOpts mcp.SandboxOptions) *Environment {
+	return AssembleEnvironmentWithConfig(cctx, cwd, "", mcpCfgPath, store, baseEnv, sbxOpts)
+}
+
+// AssembleEnvironmentWithConfig composes the run environment using explicit
+// named configuration profile (empty uses the active configuration) and SBX-6
+// sandbox options for stdio MCP children.
+func AssembleEnvironmentWithConfig(cctx context.Context, cwd, configName, mcpCfgPath string, store *plugins.Store, baseEnv []string, sbxOpts mcp.SandboxOptions) *Environment {
 	env := &Environment{Hooks: ext.NewHooks()}
 	home, _ := os.UserHomeDir()
 
@@ -127,7 +134,7 @@ func AssembleEnvironmentWithSandbox(cctx context.Context, cwd, mcpCfgPath string
 	// duplicated name, so a workspace/user skill wins over a plugin's.
 	var extraSkillDirs []string
 	discoverOther := false
-	if r, _ := config.Load(cwd, ""); r != nil {
+	if r, _ := config.Load(cwd, configName); r != nil {
 		if raw, gerr := r.Get("skills.extra_dirs"); gerr == nil {
 			extraSkillDirs = ext.ParseExtraSkillDirs(raw)
 		}

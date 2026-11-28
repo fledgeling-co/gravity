@@ -123,10 +123,11 @@ type Model struct {
 	// session wiring
 	runner       Runner
 	turnCtrl     TurnController
-	keySink      func(key string) (Runner, error)      // api-key capture: first run and /login (AUTH-7)
-	info         func(name, arg string) (string, bool) // data-backed slash commands (TUI-14)
-	mdCommands   map[string]MarkdownCommand            // Markdown slash commands (EXT-8)
-	resumeNote   string                                // a startup offer to resume the previous session (TUI-15)
+	keySink      func(key string) (Runner, error)         // api-key capture: first run and /login (AUTH-7)
+	keyTurnSink  func(key string) (TurnController, error) // api-key capture returning full TurnController (AUTH-7, TUI-25/26)
+	info         func(name, arg string) (string, bool)    // data-backed slash commands (TUI-14)
+	mdCommands   map[string]MarkdownCommand               // Markdown slash commands (EXT-8)
+	resumeNote   string                                   // a startup offer to resume the previous session (TUI-15)
 	authStatus   string
 	capturingKey bool
 	modeSet      func(string)
@@ -159,6 +160,7 @@ type Model struct {
 	paletteIdx        int
 	escAt             time.Time // first Esc on a non-empty input; a second within EscClearTimeout clears it
 	pastes            []string  // text pasted into the input this prompt, wrapped for the model (CTX-9)
+	queuedPastes      map[int][]string
 	completion        CompletionProvider
 	popup             *CompletionPopup
 	promptHistory     *PromptHistory
@@ -231,7 +233,16 @@ func WithKeyEntry(sink func(key string) (Runner, error)) Option {
 	return func(m *Model) { m.keySink = sink }
 }
 
-func (m Model) needKey() bool      { return m.runner == nil && m.keySink != nil }
+// WithTurnKeyEntry wires api-key capture returning a full TurnController so
+// first-run key capture and `/login` key rotation preserve mid-turn steering
+// and `/btw` side queries while swapping the active credentials cleanly.
+func WithTurnKeyEntry(sink func(key string) (TurnController, error)) Option {
+	return func(m *Model) { m.keyTurnSink = sink }
+}
+
+func (m Model) needKey() bool {
+	return m.runner == nil && m.turnCtrl == nil && (m.keySink != nil || m.keyTurnSink != nil)
+}
 func (m Model) showKeyEntry() bool { return m.needKey() || m.capturingKey }
 
 // WithCommandInfo wires the provider that answers data-backed slash commands
@@ -869,6 +880,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			return m, nil
 		case m.ta.Value() != "": // then clears the input
 			m.ta.Reset()
+			m.pastes = nil
 			m.palette = nil
 			if m.popup != nil {
 				m.popup.Close()
@@ -965,20 +977,22 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		case len(m.palette) > 0:
 			m.ta.Reset()
 			m.palette = nil
-		case m.running && m.cancel != nil:
-			m.cancel() // interrupt; the session stays resumable (TUI-11)
-		case m.btwRunning && m.btwCancel != nil:
-			m.btwCancel()
 		case m.ta.Value() == "" && m.promptQueue != nil && m.promptQueue.Len() > 0:
 			if dropped, ok := m.promptQueue.CancelLast(); ok {
+				delete(m.queuedPastes, dropped.ID)
 				if m.toasts != nil {
 					_, tcmd := m.toasts.Info("cancelled queued prompt: " + truncate(dropped.Text, 40))
 					return m, tcmd
 				}
 			}
+		case m.running && m.cancel != nil:
+			m.cancel() // interrupt; the session stays resumable (TUI-11)
+		case m.btwRunning && m.btwCancel != nil:
+			m.btwCancel()
 		case m.ta.Value() != "":
 			if !m.escAt.IsZero() && time.Since(m.escAt) <= EscClearTimeout {
 				m.ta.Reset()
+				m.pastes = nil
 				m.escAt = time.Time{}
 			} else {
 				m.escAt = time.Now()
@@ -1229,13 +1243,29 @@ func (m Model) send() (Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.showKeyEntry() {
-		runner, err := m.keySink(text)
 		m.ta.Reset()
-		if err != nil {
-			m.authStatus = "could not save the key: " + err.Error()
-			return m, nil
+		m.pastes = nil
+		if m.keyTurnSink != nil {
+			tc, err := m.keyTurnSink(text)
+			if err != nil {
+				m.authStatus = "could not save the key: " + err.Error()
+				return m, nil
+			}
+			m.turnCtrl = tc
+			if tc != nil {
+				m.runner = tc.Start
+			} else {
+				m.runner = nil
+			}
+		} else {
+			runner, err := m.keySink(text)
+			if err != nil {
+				m.authStatus = "could not save the key: " + err.Error()
+				return m, nil
+			}
+			m.runner = runner
+			m.turnCtrl = nil // clear any stale TurnController on legacy key rotation
 		}
-		m.runner = runner
 		m.capturingKey = false
 		m.authStatus = ""
 		m.note("API key saved. Ask it to build, fix or explain something.")
@@ -1244,6 +1274,7 @@ func (m Model) send() (Model, tea.Cmd) {
 	if esc, ok := ParseShellEscape(text); ok {
 		m.pushHistory(text)
 		m.ta.Reset()
+		m.pastes = nil
 		m.palette = nil
 		if m.popup != nil {
 			m.popup.Close()
@@ -1252,7 +1283,7 @@ func (m Model) send() (Model, tea.Cmd) {
 	}
 	if strings.HasPrefix(text, "/") {
 		name := text
-		if i := strings.IndexByte(text, ' '); i >= 0 {
+		if i := strings.IndexAny(text, " \t\n"); i >= 0 {
 			name = text[:i]
 		}
 		// If the leading token is a discovered /skill (not a slash command), route
@@ -1288,9 +1319,17 @@ func (m Model) submitOrQueuePrompt(text string) (Model, tea.Cmd) {
 		if m.promptQueue == nil {
 			m.promptQueue = runtime.NewPromptQueue()
 		}
-		if _, err := m.promptQueue.Enqueue(text); err != nil {
+		id, err := m.promptQueue.Enqueue(text)
+		if err != nil {
 			m.note("could not queue prompt: " + err.Error())
 			return m, nil
+		}
+		if len(m.pastes) > 0 {
+			if m.queuedPastes == nil {
+				m.queuedPastes = map[int][]string{}
+			}
+			m.queuedPastes[id] = append([]string(nil), m.pastes...)
+			m.pastes = nil
 		}
 		m.ta.Reset()
 		m.palette = nil
@@ -1303,7 +1342,9 @@ func (m Model) submitOrQueuePrompt(text string) (Model, tea.Cmd) {
 		}
 		return m, tcmd
 	}
-	return m.runPrompt(text)
+	pastes := m.pastes
+	m.pastes = nil
+	return m.runPromptWithPastes(text, pastes, true)
 }
 
 func (m Model) steerActiveTurn(msg string) (tea.Model, tea.Cmd) {
@@ -1411,6 +1452,12 @@ func (m *Model) finishBtw(body string) {
 // `@file` attachments, and queued `!!cmd` notes strictly into user-turn content
 // (preserving CTX-1 byte-stable system prefix), and starts the turn.
 func (m Model) runPrompt(text string) (Model, tea.Cmd) {
+	pastes := m.pastes
+	m.pastes = nil
+	return m.runPromptWithPastes(text, pastes, true)
+}
+
+func (m Model) runPromptWithPastes(text string, pastes []string, clearInput bool) (Model, tea.Cmd) {
 	if m.running {
 		return m, nil // callers use submitOrQueuePrompt to enqueue while running
 	}
@@ -1443,6 +1490,9 @@ func (m Model) runPrompt(text string) (Model, tea.Cmd) {
 			DefaultAttachmentFileBytes, DefaultAttachmentTotalBytes,
 		)
 		if err != nil {
+			if clearInput {
+				m.pastes = pastes // restore pastes for the still-open draft
+			}
 			m.note("file attachment refused: " + err.Error())
 			if m.toasts != nil {
 				_, tcmd := m.toasts.Error(err.Error())
@@ -1460,10 +1510,12 @@ func (m Model) runPrompt(text string) (Model, tea.Cmd) {
 
 	commit := m.commitThrough(len(m.entries)) // the previous turn goes to scrollback
 	m.entries = append(m.entries, entry{kind: entUser, text: text})
-	m.ta.Reset()
-	m.palette = nil
-	if m.popup != nil {
-		m.popup.Close()
+	if clearInput {
+		m.ta.Reset()
+		m.palette = nil
+		if m.popup != nil {
+			m.popup.Close()
+		}
 	}
 	m.running = true
 	m.turnUsage = false
@@ -1473,7 +1525,7 @@ func (m Model) runPrompt(text string) (Model, tea.Cmd) {
 	// CTX-9: pasted text reaches the model inside <pasted_content id="…"> with a
 	// random id, so a pasted document cannot pose as the user's own instruction.
 	forModel := text
-	for _, p := range m.pastes {
+	for _, p := range pastes {
 		if strings.TrimSpace(p) == "" || !strings.Contains(forModel, p) {
 			continue
 		}
@@ -1481,7 +1533,6 @@ func (m Model) runPrompt(text string) (Model, tea.Cmd) {
 			forModel = strings.Replace(forModel, p, wrapped, 1)
 		}
 	}
-	m.pastes = nil
 	if len(prefixBlocks) > 0 {
 		forModel = strings.Join(prefixBlocks, "\n\n") + "\n\n" + forModel
 	}
@@ -1617,7 +1668,9 @@ func (m Model) handleEvent(ev SessionEvent) (Model, tea.Cmd) {
 		cmds = append(cmds, m.refreshStatuslineCmd())
 		if !wasCanceled && m.promptQueue != nil {
 			if next, ok := m.promptQueue.Pop(); ok {
-				m2, nextCmd := m.runPrompt(next.Text)
+				pastes := m.queuedPastes[next.ID]
+				delete(m.queuedPastes, next.ID)
+				m2, nextCmd := m.runPromptWithPastes(next.Text, pastes, false)
 				cmds = append(cmds, nextCmd)
 				return m2, batchNonNil(cmds...)
 			}

@@ -218,7 +218,7 @@ func (m *Model) refreshPalette() {
 // than sent to the model.
 func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 	name, arg := input, ""
-	if i := strings.IndexByte(input, ' '); i >= 0 {
+	if i := strings.IndexAny(input, " \t\n"); i >= 0 {
 		name, arg = input[:i], strings.TrimSpace(input[i+1:])
 	}
 	m.ta.Reset()
@@ -231,7 +231,7 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 	case "/help":
 		return m.openPicker(m.helpPicker()), nil
 	case "/login", "/key":
-		if m.keySink == nil {
+		if m.keySink == nil && m.keyTurnSink == nil {
 			m.note("key entry is not available in this session")
 			return m, nil
 		}
@@ -448,6 +448,7 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 		m.entries = m.entries[:m.committed]
 		m.cur.Reset()
 		m.pastes = nil
+		m.queuedPastes = nil
 		m.pendingShellNotes = nil
 		if m.promptQueue != nil {
 			m.promptQueue.Clear()

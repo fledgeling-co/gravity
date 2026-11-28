@@ -316,8 +316,10 @@ func tuiDriveRunner(cwd string, set tuiSettings, convo *tuiConvo) (tui.Runner, f
 }
 
 func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spawner func(ctx context.Context, mode, approvalSock string) (*agydrive.Client, string, func(), error)) (tui.Runner, func()) {
-	tuiSession, _ := startSession(cwd)
-	convo.setSession(tuiSession)
+	if cur, _ := convo.activeSession(); cur == nil {
+		tuiSession, _ := startSession(cwd)
+		convo.setSession(tuiSession)
+	}
 
 	if spawner == nil {
 		spawner = func(rctx context.Context, mode, approvalSock string) (*agydrive.Client, string, func(), error) {

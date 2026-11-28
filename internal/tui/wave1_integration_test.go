@@ -643,3 +643,162 @@ func TestWave1_MCPAndPluginsV2Modals(t *testing.T) {
 		t.Fatalf("/marketplaces did not open tabMarketplaces: phase=%d tab=%d", m.phase, m.extSnap.tab)
 	}
 }
+
+func TestWave1_FirstRunKeyEntryAndLoginRotationPreserveTurnController(t *testing.T) {
+	var seenKeys []string
+	var activeTC *integrationTurnCtrl
+	sink := func(key string) (TurnController, error) {
+		seenKeys = append(seenKeys, key)
+		tc := &integrationTurnCtrl{turn1Ch: make(chan SessionEvent, 4)}
+		activeTC = tc
+		return tc, nil
+	}
+
+	// 1. First-run key entry wires TurnController so /steer + /btw work immediately.
+	m := New(true, WithContext("gemini-test", "ask", "/repo"), WithTurnKeyEntry(sink))
+	if !m.showKeyEntry() {
+		t.Fatal("expected first-run key capture screen")
+	}
+	m = typeStr(m, "AIza-first-key")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if len(seenKeys) != 1 || seenKeys[0] != "AIza-first-key" || m.turnCtrl == nil {
+		t.Fatalf("first-run key entry failed: keys=%v turnCtrl=%v", seenKeys, m.turnCtrl != nil)
+	}
+
+	// Start a turn, steer it, and ask /btw while running.
+	m = typeStr(m, "build feature")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.running {
+		t.Fatal("turn did not start after first-run key entry")
+	}
+	m = typeStr(m, "/steer check errors")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = typeStr(m, "/btw what file?")
+	m, btwCmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = drainTurn(m, btwCmd)
+	if len(activeTC.steers) != 1 || activeTC.steers[0] != "check errors" {
+		t.Fatalf("steer after first-run key entry failed: %v", activeTC.steers)
+	}
+	if len(activeTC.btwQs) != 1 || activeTC.btwQs[0] != "what file?" {
+		t.Fatalf("/btw after first-run key entry failed: %v", activeTC.btwQs)
+	}
+	// End turn 1.
+	m, _ = updC(m, EvDone{Outcome: "done", Text: "ok"})
+
+	// 2. /login rotates to a new TurnController; next prompt uses key #2, NOT key #1.
+	firstTC := activeTC
+	m = typeStr(m, "/login")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = typeStr(m, "AIza-rotated-key")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if len(seenKeys) != 2 || seenKeys[1] != "AIza-rotated-key" || activeTC == firstTC {
+		t.Fatalf("/login did not rotate TurnController: keys=%v", seenKeys)
+	}
+	m = typeStr(m, "prompt on rotated key")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if len(firstTC.prompts) != 1 {
+		t.Fatalf("stale TurnController received prompt after /login rotation: %v", firstTC.prompts)
+	}
+	if len(activeTC.prompts) != 1 || activeTC.prompts[0] != "prompt on rotated key" {
+		t.Fatalf("rotated TurnController did not receive prompt: %v", activeTC.prompts)
+	}
+
+	// 3. Legacy WithKeyEntry /login clears stale m.turnCtrl so new Runner is called.
+	legacyCalls := 0
+	m2 := New(true,
+		WithTurnController(&integrationTurnCtrl{}),
+		WithKeyEntry(func(string) (Runner, error) {
+			return func(context.Context, string) <-chan SessionEvent {
+				legacyCalls++
+				ch := make(chan SessionEvent, 1)
+				ch <- EvDone{Outcome: "done", Text: "legacy"}
+				close(ch)
+				return ch
+			}, nil
+		}),
+	)
+	m2 = typeStr(m2, "/login")
+	m2, _ = updC(m2, tea.KeyMsg{Type: tea.KeyEnter})
+	m2 = typeStr(m2, "AIza-legacy-key")
+	m2, _ = updC(m2, tea.KeyMsg{Type: tea.KeyEnter})
+	m2 = typeStr(m2, "hello legacy")
+	m2, cmd := updC(m2, tea.KeyMsg{Type: tea.KeyEnter})
+	m2 = drainTurn(m2, cmd)
+	if legacyCalls != 1 || m2.turnCtrl != nil {
+		t.Fatalf("legacy /login did not clear stale turnCtrl: calls=%d turnCtrl=%v", legacyCalls, m2.turnCtrl != nil)
+	}
+}
+
+func TestWave1_QueuedPastesAndMultilineLeadingSkill(t *testing.T) {
+	turn1Ch := make(chan SessionEvent, 4)
+	tc := &integrationTurnCtrl{turn1Ch: turn1Ch}
+	q := runtime.NewPromptQueue()
+	prov := &integrationCompletionProvider{
+		skills: map[string]InvokedSkill{
+			"/design-craft": {Token: "/design-craft", Name: "design-craft", Description: "Design polish", Path: "/skills/design/SKILL.md"},
+		},
+	}
+
+	m := New(true,
+		WithContext("gemini-test", "auto", "/repo"),
+		WithTurnController(tc),
+		WithPromptQueue(q),
+		WithCompletionProvider(prov),
+	)
+	m = upd(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	// Turn 1 starts running.
+	m = typeStr(m, "turn one")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+
+	// Queue prompt #1 with pasted text (CTX-9) and prompt #2 with a different paste,
+	// plus prompt #3 that gets cancelled via Esc.
+	m = typeStr(m, "check ")
+	m = upd(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("PASTE_ONE_SECRET"), Paste: true})
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+
+	m = typeStr(m, "check ")
+	m = upd(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("PASTE_TWO_SECRET"), Paste: true})
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+
+	m = typeStr(m, "drop ")
+	m = upd(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("CANCELLED_PASTE"), Paste: true})
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	// Cancel queued #3 via Esc on empty composer; its saved paste must also be cleared.
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEsc})
+	if q.Len() != 2 || len(m.queuedPastes) != 2 {
+		t.Fatalf("after cancelling queued #3: q.Len=%d queuedPastes=%d", q.Len(), len(m.queuedPastes))
+	}
+
+	// Finish turn 1 -> queued #1 and #2 auto-dispatch sequentially, BOTH preserving <pasted_content>!
+	m, cmd := updC(m, EvDone{Outcome: "done", Text: "one done"})
+	m = drainTurn(m, cmd)
+
+	tc.mu.Lock()
+	prompts := append([]string(nil), tc.prompts...)
+	tc.mu.Unlock()
+	if len(prompts) != 3 {
+		t.Fatalf("expected 3 prompts dispatched, got %d: %v", len(prompts), prompts)
+	}
+	if !strings.Contains(prompts[1], "<pasted_content") || !strings.Contains(prompts[1], "PASTE_ONE_SECRET") {
+		t.Fatalf("queued prompt #1 lost CTX-9 paste framing: %q", prompts[1])
+	}
+	if !strings.Contains(prompts[2], "<pasted_content") || !strings.Contains(prompts[2], "PASTE_TWO_SECRET") {
+		t.Fatalf("queued prompt #2 lost CTX-9 paste framing: %q", prompts[2])
+	}
+
+	// Multiline leading `/skill\nrest of prompt` must invoke skill, NOT print "unknown command".
+	m.ta.SetValue("/design-craft\nreview the footer spacing")
+	m.popup.Close()
+	m, cmd2 := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = drainTurn(m, cmd2)
+	tc.mu.Lock()
+	lastPrompt := tc.prompts[len(tc.prompts)-1]
+	tc.mu.Unlock()
+	if !strings.Contains(lastPrompt, "<invoked_skills>") || !strings.Contains(lastPrompt, "/design-craft") {
+		t.Fatalf("multiline leading /skill did not resolve <invoked_skills>: %q", lastPrompt)
+	}
+	if strings.Contains(m.transcriptText(), "unknown command") {
+		t.Fatalf("multiline leading /skill hit unknown command:\n%s", m.transcriptText())
+	}
+}

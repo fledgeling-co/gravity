@@ -391,16 +391,16 @@ func runResumeCLI(
 			tui.WithPickerWorkspace(cwd),
 			tui.WithPickerTheme(theme.Detect(), theme.Mode(setting("theme"))),
 		)
-		resModel, err := tea.NewProgram(picker).Run()
+		resModel, err := tea.NewProgram(standaloneResumePicker{picker: picker}).Run()
 		if err != nil {
 			fmt.Fprintln(errW, "gty:", err)
 			return outcome.ExitError
 		}
-		rp, ok := resModel.(tui.ResumePicker)
-		if !ok || rp.Cancelled() {
+		sp, ok := resModel.(standaloneResumePicker)
+		if !ok || sp.picker.Cancelled() {
 			return outcome.ExitDone
 		}
-		sel, picked := rp.Selected()
+		sel, picked := sp.picker.Selected()
 		if !picked {
 			return outcome.ExitDone
 		}
@@ -415,6 +415,27 @@ func runResumeCLI(
 		launcher = launchResumedSessionTUIWithSplash
 	}
 	return launcher(root, cwd, target, noSplash)
+}
+
+// standaloneResumePicker adapts tui.ResumePicker for standalone `tea.NewProgram`
+// execution (`gty -r` / `gty --resume` in a TTY), exiting cleanly with tea.Quit
+// on ResumePickedMsg or ResumeCancelledMsg (SESS-9).
+type standaloneResumePicker struct {
+	picker tui.ResumePicker
+}
+
+func (s standaloneResumePicker) Init() tea.Cmd { return s.picker.Init() }
+func (s standaloneResumePicker) View() string  { return s.picker.View() }
+func (s standaloneResumePicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg.(type) {
+	case tui.ResumePickedMsg, tui.ResumeCancelledMsg:
+		return s, tea.Quit
+	}
+	next, cmd := s.picker.Update(msg)
+	if rp, ok := next.(tui.ResumePicker); ok {
+		s.picker = rp
+	}
+	return s, cmd
 }
 
 // tuiOptions wires the interactive TUI to a live loop in the current working
@@ -500,9 +521,10 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 		}
 	}
 
-	// The key sink stores a Gemini key in the keychain and returns a wired runner;
-	// it backs both first-run capture and the /login command, so it is always wired.
-	keySink := func(key string) (tui.Runner, error) {
+	// The key sink stores a Gemini key in the keychain and returns a full wired
+	// TurnController; it backs both first-run capture and `/login` key rotation so
+	// steering (`Alt+Enter` / `/steer`) and `/btw` work immediately after entry.
+	keyTurnSink := func(key string) (tui.TurnController, error) {
 		if err := storeAPIKey(key); err != nil {
 			return nil, err
 		}
@@ -512,8 +534,7 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 		if _, err := factory(modelOf(), true); err != nil {
 			return nil, err
 		}
-		tc := newTUITurnController(workDir, factory, mcpEnv, nil, settings, convo)
-		return tc.Start, nil
+		return newTUITurnController(workDir, factory, mcpEnv, nil, settings, convo), nil
 	}
 
 	reg := model.NewRegistry()
@@ -583,7 +604,7 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 		}),
 		tui.WithMCPManager(newMCPManager(workDir)),
 		tui.WithExtensionsV2(newExtManager(workDir).V2()), // 4-tab /plugins modal (EXT-10)
-		tui.WithKeyEntry(keySink),                         // /login and first-run key capture
+		tui.WithTurnKeyEntry(keyTurnSink),                 // /login rotation and first-run key capture
 		tui.WithCommandInfo(commandInfoWithContext(workDir, modelOf, modeOf, gitBranch, sbxState, mcpEnv, convo)), // read-only slash commands
 		tui.WithModeControl(modeOf(), func(s string) { curMode.Store(s) }),                                        // /mode and shift+tab (TUI-11)
 		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),                                       // /model picker
@@ -612,13 +633,6 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 	if choice.Mode == account.Subscription {
 		if driveAgyEnabled() {
 			r, driveCleanup := tuiDriveRunner(workDir, settings, convo)
-			if resumed != nil {
-				_, tempID := convo.activeSession()
-				convo.setSession(resumed)
-				if tempID != "" && tempID != resumed.ID {
-					_ = session.Delete(session.DefaultRoot(), tempID)
-				}
-			}
 			return append(opts, tui.WithRunner(r), tui.WithPromptQueue(runtime.NewPromptQueue())), func() {
 				driveCleanup()
 				baseCleanup()
