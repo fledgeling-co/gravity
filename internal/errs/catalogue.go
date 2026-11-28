@@ -35,6 +35,15 @@ const (
 	ReasonEditStaleRead           Reason = "EDIT_STALE_READ"
 	ReasonFileTooLarge            Reason = "FILE_TOO_LARGE"
 	ReasonFileChangedOutside      Reason = "FILE_CHANGED_OUTSIDE"
+	ReasonMCPProjectUnapproved    Reason = "MCP_PROJECT_UNAPPROVED"
+	ReasonMCPOAuthFailed          Reason = "MCP_OAUTH_FAILED"
+	ReasonMCPUnreachable          Reason = "MCP_UNREACHABLE"
+	ReasonSessionImportUnsafe     Reason = "SESSION_IMPORT_UNSAFE"
+	ReasonWorktreeConflict        Reason = "WORKTREE_CONFLICT"
+	ReasonZDRUnavailable          Reason = "ZDR_UNAVAILABLE"
+	ReasonJSONSchemaMismatch      Reason = "JSON_SCHEMA_MISMATCH"
+	ReasonUpdateChecksumMismatch  Reason = "UPDATE_CHECKSUM_MISMATCH"
+	ReasonLSPUnavailable          Reason = "LSP_UNAVAILABLE"
 )
 
 // entry is one catalogue row.
@@ -169,6 +178,51 @@ var catalogue = map[Reason]entry{
 		Code:    CodeAborted,
 		Meaning: "a file changed outside Gravity since it was last written, so the rewind was refused",
 		Fix:     "re-read the file; rewind cannot safely restore a file that was edited outside Gravity",
+	},
+	ReasonMCPProjectUnapproved: {
+		Code:    CodePermissionDenied,
+		Meaning: "a project-defined MCP server has not been approved for its current configuration",
+		Fix:     "review and approve the server in /mcp, or leave it disabled",
+	},
+	ReasonMCPOAuthFailed: {
+		Code:    CodeUnauthenticated,
+		Meaning: "OAuth authentication for the remote MCP server failed or expired",
+		Fix:     "run gty mcp login <name> or press l in /mcp to authenticate again",
+	},
+	ReasonMCPUnreachable: {
+		Code:    CodeUnavailable,
+		Meaning: "the MCP server could not be started or did not respond within the timeout",
+		Fix:     "check the server command, URL and network access with gty mcp doctor",
+	},
+	ReasonSessionImportUnsafe: {
+		Code:    CodeInvalidArgument,
+		Meaning: "the session archive contains unsafe paths, symlinks or unsupported entries and was refused",
+		Fix:     "inspect the archive and re-export it with gty sessions export before importing",
+	},
+	ReasonWorktreeConflict: {
+		Code:    CodeAborted,
+		Meaning: "the requested git worktree name, branch or directory already exists or has a conflict",
+		Fix:     "choose another worktree name, or inspect existing ones with gty worktree list",
+	},
+	ReasonZDRUnavailable: {
+		Code:    CodeFailedPrecondition,
+		Meaning: "zero data retention was requested, but the active model backend cannot guarantee it",
+		Fix:     "switch to a ZDR-capable backend or endpoint, or turn off routing.zdr_only",
+	},
+	ReasonJSONSchemaMismatch: {
+		Code:    CodeFailedPrecondition,
+		Meaning: "the model output did not conform to the required --json-schema constraint",
+		Fix:     "retry the prompt, inspect the schema passed to --json-schema, or simplify its constraints",
+	},
+	ReasonUpdateChecksumMismatch: {
+		Code:    CodeFailedPrecondition,
+		Meaning: "the downloaded release archive did not match its published SHA-256 checksum",
+		Fix:     "do not install the downloaded binary; retry gty update and verify the release checksums",
+	},
+	ReasonLSPUnavailable: {
+		Code:    CodeUnavailable,
+		Meaning: "no language server is installed or reachable for this file type",
+		Fix:     "install the language server on PATH or configure it under lsp.servers in settings.yaml",
 	},
 }
 

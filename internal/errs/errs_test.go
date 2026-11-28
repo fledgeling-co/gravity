@@ -221,3 +221,31 @@ func TestParseAIPMapsRateLimit(t *testing.T) {
 		t.Errorf("reason = %q, want MODEL_RATE_LIMITED", r)
 	}
 }
+
+// Wave 0 pre-registered AIP-193 error reasons resolve to stable non-internal codes.
+func TestWave12ErrorReasonsCatalogued(t *testing.T) {
+	want := map[Reason]Code{
+		ReasonMCPProjectUnapproved:   CodePermissionDenied,
+		ReasonMCPOAuthFailed:         CodeUnauthenticated,
+		ReasonMCPUnreachable:         CodeUnavailable,
+		ReasonSessionImportUnsafe:    CodeInvalidArgument,
+		ReasonWorktreeConflict:       CodeAborted,
+		ReasonZDRUnavailable:         CodeFailedPrecondition,
+		ReasonJSONSchemaMismatch:     CodeFailedPrecondition,
+		ReasonUpdateChecksumMismatch: CodeFailedPrecondition,
+		ReasonLSPUnavailable:         CodeUnavailable,
+	}
+	for reason, wantCode := range want {
+		code, meaning, fix, ok := Catalogue(reason)
+		if !ok {
+			t.Errorf("reason %q missing from catalogue", reason)
+			continue
+		}
+		if code != wantCode {
+			t.Errorf("reason %q code = %q, want %q", reason, code, wantCode)
+		}
+		if meaning == "" || fix == "" {
+			t.Errorf("reason %q has empty meaning or fix", reason)
+		}
+	}
+}

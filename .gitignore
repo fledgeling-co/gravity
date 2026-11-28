@@ -3,7 +3,14 @@
 /dist/
 *.test
 *.out
+coverage.out
 .DS_Store
+
+# local env files (never commit secrets)
+.env
+.env.*
+!.env.example
+
 # go
 /vendor/
 
@@ -24,3 +31,6 @@
 # python
 __pycache__/
 *.pyc
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/

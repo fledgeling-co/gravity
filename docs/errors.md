@@ -36,3 +36,12 @@ Reasons are `UPPER_SNAKE_CASE`, at most 63 characters, matching
 | `EDIT_STALE_READ` | `ABORTED` | the file changed since it was read, so the edit was not applied | re-read the file and reapply the edit against its current contents |
 | `FILE_TOO_LARGE` | `FAILED_PRECONDITION` | the file is larger than the size ceiling for reading or editing whole | use a line range or `grep_search`, or raise the ceiling in config |
 | `FILE_CHANGED_OUTSIDE` | `ABORTED` | a file changed outside Gravity since it was last written, so the rewind was refused | re-read the file; rewind cannot safely restore a file that was edited outside Gravity |
+| `MCP_PROJECT_UNAPPROVED` | `PERMISSION_DENIED` | a project-defined MCP server has not been approved for its current configuration | review and approve the server in `/mcp`, or leave it disabled |
+| `MCP_OAUTH_FAILED` | `UNAUTHENTICATED` | OAuth authentication for the remote MCP server failed or expired | run `gty mcp login <name>` or press `l` in `/mcp` to authenticate again |
+| `MCP_UNREACHABLE` | `UNAVAILABLE` | the MCP server could not be started or did not respond within the timeout | check the server command, URL and network access with `gty mcp doctor` |
+| `SESSION_IMPORT_UNSAFE` | `INVALID_ARGUMENT` | the session archive contains unsafe paths, symlinks or unsupported entries and was refused | inspect the archive and re-export it with `gty sessions export` before importing |
+| `WORKTREE_CONFLICT` | `ABORTED` | the requested git worktree name, branch or directory already exists or has a conflict | choose another worktree name, or inspect existing ones with `gty worktree list` |
+| `ZDR_UNAVAILABLE` | `FAILED_PRECONDITION` | zero data retention was requested, but the active model backend cannot guarantee it | switch to a ZDR-capable backend or endpoint, or turn off `routing.zdr_only` |
+| `JSON_SCHEMA_MISMATCH` | `FAILED_PRECONDITION` | the model output did not conform to the required `--json-schema` constraint | retry the prompt, inspect the schema passed to `--json-schema`, or simplify its constraints |
+| `UPDATE_CHECKSUM_MISMATCH` | `FAILED_PRECONDITION` | the downloaded release archive did not match its published SHA-256 checksum | do not install the downloaded binary; retry `gty update` and verify the release checksums |
+| `LSP_UNAVAILABLE` | `UNAVAILABLE` | no language server is installed or reachable for this file type | install the language server on `PATH` or configure it under `lsp.servers` in `settings.yaml` |

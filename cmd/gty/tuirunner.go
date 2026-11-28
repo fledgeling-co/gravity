@@ -33,7 +33,7 @@ type tuiSettings struct {
 }
 
 func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (model.Transport, error), mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), set tuiSettings, convo *tuiConvo) tui.Runner {
-	tuiSession, tuiSessionID := startSession(cwd)
+	tuiSession, _ := startSession(cwd)
 	convo.setSession(tuiSession) // save the conversation for resume (TUI-15), closing any prior session
 	var (
 		envOnce sync.Once
@@ -66,8 +66,9 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 		l.Exec.Rescan = secretRescan(cwd)
 		l.Exec.GemAPIKey = resolveAPIKey() // GAPI-2
 		l.Exec.GemAPIBin = os.Getenv("GEMINI_API_BIN")
-		if tuiSession != nil {
-			l.Exec.SessionDir = tuiSession.Dir
+		curSess, curSessID := convo.activeSession()
+		if curSess != nil {
+			l.Exec.SessionDir = curSess.Dir
 		}
 		l.Policy = loadPolicy(cwd)            // POL-1
 		l.Exec.Network = networkFor(l.Policy) // SBX-4: host allowlist via the loopback proxy
@@ -82,7 +83,7 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 		// The edit tracker persists across prompts, so a file read on one turn may be
 		// edited on the next without a re-read (EDIT-1 still catches a change on disk).
 		convo.shareTracker(l)
-		l.Session, l.SessionID = tuiSession, tuiSessionID
+		l.Session, l.SessionID = curSess, curSessID
 		l.EnvSnapshot = tuiEnv    // turn-0 environment context (LOOP-7)
 		l.Exec.LSP = lspServers() // EDIT-8
 		if mcpEnv != nil {

@@ -51,7 +51,8 @@ class FakeModel:
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
                 first_call = True
-                for ev in events:
+                last_idx = max((i for i, ev in enumerate(events) if "sleep" not in ev), default=-1)
+                for i, ev in enumerate(events):
                     if "sleep" in ev:
                         time.sleep(ev["sleep"])
                         continue
@@ -70,7 +71,12 @@ class FakeModel:
                         u = ev["usage"]
                         usage = {"promptTokenCount": u.get("in", 0), "candidatesTokenCount": u.get("out", 0),
                                  "cachedContentTokenCount": u.get("cached", 0)}
-                    resp = {"candidates": [{"content": {"role": "model", "parts": [part] if part else []}}]}
+                    cand = {"content": {"role": "model", "parts": [part] if part else []}}
+                    if i == last_idx:
+                        reason = ev.get("finish_reason", "STOP")
+                        if reason:
+                            cand["finishReason"] = reason
+                    resp = {"candidates": [cand]}
                     if usage:
                         resp["usageMetadata"] = usage
                     self.wfile.write(b"data: " + json.dumps(resp).encode() + b"\n\n")

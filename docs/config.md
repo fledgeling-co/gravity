@@ -6,11 +6,13 @@ environment variable (`GRAVITY_<UPPER_SNAKE>`), the repo file
 `~/.config/gravity/configurations/<active>.yaml`, then the built-in default
 (CFG-1). `gty config get <key>` shows the resolved value and its layer.
 
-Security-sensitive keys — `permission.mode`, `sandbox.mode`, `budget.*` — may be
-made **stricter** by the repo layer but never looser, because the repo file ships
-with an untrusted workspace (CFG-3). Secrets are never config values: a value
-matching a secret shape is refused with the `gty auth` command to use instead
-(CFG-5).
+Security-sensitive keys — `permission.mode`, `sandbox.mode`, `budget.*`,
+`routing.zdr_only`, `context.working_view_tokens`, and user-only execution/path
+settings such as `ui.statusline_command` and `skills.extra_dirs` — may only be
+made **stricter** by the repo layer (or cannot be overridden by a repo at all),
+never looser, because the repo file ships with an untrusted workspace (CFG-3).
+Secrets are never config values: a value matching a secret shape is refused with
+the `gty auth` command to use instead (CFG-5).
 
 The schema (every key, its default, and its allowed values) is the registry in
 `internal/config/config.go`; `gty config list` prints the full resolved set.
@@ -51,3 +53,27 @@ exists; recorded) or `none` (accept no boundary; recorded). `--host-is-sandboxed
 and `--no-sandbox` set it for one command. With `auto` and no boundary available,
 model commands are refused with `SANDBOX_UNAVAILABLE` while read-only work goes
 on; a command whose sandbox cannot be applied is refused, never run unconfined.
+
+## Wave 1–2 settings (PRD v2)
+
+| Key | Default | Allowed values | Repo layer (CFG-3) |
+|---|---|---|---|
+| `ui.set_window_title` | `true` | `true`, `false` | repo may override |
+| `ui.statusline_command` | `""` | command string | **user-only** (repo ignored) |
+| `ui.key_mode` | `default` | `default`, `vim` | repo may override |
+| `ui.prompt_suggestions` | `false` | `true`, `false` | repo may only tighten (`false`) |
+| `notifications.mode` | `auto` | `desktop`, `auto`, `bell`, `off` | repo may only quiet toward `off` |
+| `notifications.sound` | `false` | `true`, `false` | repo may only tighten (`false`) |
+| `notifications.min_seconds` | `15` | integer `>= 0` | repo may override |
+| `skills.discover_other_harnesses` | `false` | `true`, `false` | repo may only tighten (`false`) |
+| `skills.extra_dirs` | `""` | comma-separated paths | **user-only** (repo ignored) |
+| `context.auto_compact` | `true` | `true`, `false` | repo may override |
+| `context.compact_threshold_pct` | `80` | integer `1..100` | repo may override |
+| `context.working_view_tokens` | `128000` | integer `> 0` | repo may only lower |
+| `auth.auto_resume_on_reset` | `false` | `true`, `false` | repo may only tighten (`false`) |
+| `memory.enabled` | `true` | `true`, `false` | repo may only tighten (`false`) |
+| `memory.auto_save` | `false` | `true`, `false` | repo may only tighten (`false`) |
+| `routing.fast` | `false` | `true`, `false` | repo may override |
+| `routing.zdr_only` | `false` | `false`, `true` | repo may only tighten (`true`) |
+| `lsp.enabled` | `true` | `true`, `false` | repo may only tighten (`false`) |
+| `test_output.collapse_passing` | `true` | `true`, `false` | repo may override |

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -385,6 +386,7 @@ func tuiOptions() ([]tui.Option, func()) {
 		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),     // /model picker
 		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }), // /think picker (MODEL-5)
 		tui.WithRewind(convo.rewind),                                            // /rewind (EDIT-10, SESS-3)
+		tui.WithClear(convo.clear),                                              // /clear (SESS-7)
 		tui.WithCommands(markdownCommands(mcpEnv)),                              // EXT-8: Markdown slash commands
 		tui.WithResume(resumeNote),                                              // TUI-15: resume the previous session
 	}
@@ -592,6 +594,7 @@ func commandInfo(cwd string, modelOf func() string, convo *tuiConvo) func(name, 
 // edits and drop it from the conversation (EDIT-10, SESS-3).
 type tuiConvo struct {
 	mu       sync.Mutex
+	cwd      string
 	ws       *workspace.Workspace
 	history  []model.Content
 	editHist *edit.History
@@ -600,6 +603,8 @@ type tuiConvo struct {
 	plan     *plan.Plan        // the todo list, shared across prompts (PLAN-1)
 	turn     int
 	marks    []int // len(history) at the start of each prompt
+	gen      int   // incremented on clear so long-lived runners start fresh sessions (SESS-7)
+	onClear  func()
 
 	sess        *session.Session // the live session, to save the conversation (TUI-15)
 	resumeRoot  string           // where a resumable session lives (TUI-15)
@@ -733,13 +738,78 @@ func (c *tuiConvo) setSession(sess *session.Session) {
 	}
 }
 
+func (c *tuiConvo) activeSession() (*session.Session, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sess == nil {
+		return nil, ""
+	}
+	return c.sess, c.sess.ID
+}
+
+func (c *tuiConvo) generation() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen
+}
+
+func (c *tuiConvo) setOnClear(fn func()) {
+	c.mu.Lock()
+	c.onClear = fn
+	c.mu.Unlock()
+}
+
 func (c *tuiConvo) closeSession() {
 	c.setSession(nil)
 }
 
+// clear resets conversation history, rewind marks, edit history/tracker, and
+// plan, closes any active session cleanly, and opens a fresh session log in the
+// same session root when one was attached (SESS-7).
+func (c *tuiConvo) clear() error {
+	c.mu.Lock()
+	old := c.sess
+	onClear := c.onClear
+	cwd := c.cwd
+	c.history = nil
+	c.marks = nil
+	c.turn = 0
+	c.editHist = edit.NewHistory()
+	c.tracker = edit.NewTracker()
+	if c.plan != nil {
+		c.plan.Replace(nil)
+	}
+	c.plan = &plan.Plan{}
+	c.resumeID = ""
+	c.resumeTurns = 0
+	c.gen++
+	c.sess = nil
+	c.mu.Unlock()
+
+	if onClear != nil {
+		onClear()
+	}
+	if old == nil {
+		return nil
+	}
+	root := filepath.Dir(old.Dir)
+	closeErr := old.Close()
+	fresh, openErr := startSessionIn(root, cwd)
+	if openErr == nil {
+		c.setSession(fresh)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close prior session: %w", closeErr)
+	}
+	if openErr != nil {
+		return fmt.Errorf("open new session: %w", openErr)
+	}
+	return nil
+}
+
 func newTuiConvo(cwd string) *tuiConvo {
 	ws, _ := workspace.New(cwd)
-	return &tuiConvo{ws: ws, editHist: edit.NewHistory()}
+	return &tuiConvo{cwd: cwd, ws: ws, editHist: edit.NewHistory()}
 }
 
 // begin starts a prompt: it bumps the turn, marks where the history stands, and

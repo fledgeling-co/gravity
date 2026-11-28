@@ -754,3 +754,102 @@ func TestTUI_ResumeOfferShown(t *testing.T) {
 		t.Fatal("a fresh launch should show no resume offer")
 	}
 }
+
+// SESS-7: /clear invokes the clear callback, resets TUI token/cost/context/autoApprove
+// counters, preserves committed scrollback, and starts the next prompt with empty history.
+func TestTUI_ClearResetsSessionStateAndCallsCallback(t *testing.T) {
+	var history []string
+	var seenBeforePrompt [][]string
+	clearCalls := 0
+	runner := func(ctx context.Context, prompt string) <-chan SessionEvent {
+		seenBeforePrompt = append(seenBeforePrompt, append([]string(nil), history...))
+		history = append(history, prompt)
+		ch := make(chan SessionEvent, 4)
+		ch <- EvUsage{Tokens: 4200, ContextPct: 35, Cost: 0.12, Priced: true}
+		ch <- EvText{Text: "reply to " + prompt}
+		ch <- EvDone{Outcome: "done", Tokens: 4200}
+		close(ch)
+		return ch
+	}
+	onClear := func() error {
+		clearCalls++
+		history = nil
+		return nil
+	}
+	m := New(true, WithContext("gemini-test", "ask", "/repo"), WithRunner(runner), WithClear(onClear))
+	m = upd(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	// Turn 1 populates transcript, usage shelves, and autoApprove.
+	m = typeStr(m, "first prompt")
+	m, cmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = drainTurn(m, cmd)
+	m.autoApprove = true
+	// Commit the first entry to simulate scrollback above the live view.
+	m.commitThrough(1)
+	if m.committed != 1 {
+		t.Fatalf("committed = %d, want 1", m.committed)
+	}
+	if m.sessionTokens != 4200 || m.contextPct != 35 || !m.priced || m.sessionCost == 0 {
+		t.Fatalf("usage before clear: tokens=%d ctx=%d cost=%f priced=%v", m.sessionTokens, m.contextPct, m.sessionCost, m.priced)
+	}
+
+	// Run /clear.
+	m = typeStr(m, "/clear")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if clearCalls != 1 {
+		t.Fatalf("clear callback called %d times, want 1", clearCalls)
+	}
+	if m.sessionTokens != 0 || m.sessionCost != 0 || m.priced || m.contextPct != 0 || m.autoApprove {
+		t.Fatalf("TUI state not reset after /clear: tokens=%d cost=%f priced=%v ctx=%d autoApprove=%v",
+			m.sessionTokens, m.sessionCost, m.priced, m.contextPct, m.autoApprove)
+	}
+	// Scrollback entry stays committed while live reply before /clear is gone.
+	if m.committed != 1 || len(m.entries) != 2 || m.entries[0].kind != entUser || m.entries[1].kind != entNote {
+		t.Fatalf("entries after /clear: committed=%d entries=%+v", m.committed, m.entries)
+	}
+	if !strings.Contains(m.entries[1].text, "cleared") {
+		t.Fatalf("clear note missing: %q", m.entries[1].text)
+	}
+
+	// Next prompt after /clear sees empty prior history.
+	m = typeStr(m, "second prompt")
+	m, cmd = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = drainTurn(m, cmd)
+	if len(seenBeforePrompt) != 2 {
+		t.Fatalf("expected 2 runner invocations, got %d", len(seenBeforePrompt))
+	}
+	if len(seenBeforePrompt[1]) != 0 {
+		t.Fatalf("prompt after /clear saw non-empty history: %v", seenBeforePrompt[1])
+	}
+}
+
+// SESS-7: /clear is refused while a turn is running and surfaces callback errors
+// without falsely resetting state.
+func TestTUI_ClearGuardsRunningAndErrors(t *testing.T) {
+	called := 0
+	m := New(true, WithClear(func() error {
+		called++
+		return errTest("disk full")
+	}))
+	m.sessionTokens = 500
+	m.contextPct = 20
+	m.running = true
+
+	// While running: refused without invoking callback.
+	m = typeStr(m, "/clear")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if called != 0 || m.sessionTokens != 500 {
+		t.Fatalf("/clear while running should refuse: called=%d tokens=%d", called, m.sessionTokens)
+	}
+
+	// While idle with failing callback: error reported and counters preserved.
+	m.running = false
+	m = typeStr(m, "/clear")
+	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if called != 1 || m.sessionTokens != 500 || m.contextPct != 20 {
+		t.Fatalf("failing /clear should keep state: called=%d tokens=%d ctx=%d", called, m.sessionTokens, m.contextPct)
+	}
+	if !strings.Contains(m.transcriptText(), "clear failed: disk full") {
+		t.Fatalf("clear failure not reported: %q", m.transcriptText())
+	}
+}

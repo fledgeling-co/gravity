@@ -90,6 +90,7 @@ type Model struct {
 	capturingKey bool
 	modeSet      func(string)
 	rewind       func() (string, error)
+	clear        func() error
 	cwd, model   string
 	mode, think  string
 	models       []ModelChoice
@@ -243,6 +244,12 @@ func validMode(s string) bool {
 // WithRewind wires /rewind (EDIT-10, SESS-3).
 func WithRewind(fn func() (string, error)) Option {
 	return func(m *Model) { m.rewind = fn }
+}
+
+// WithClear wires /clear so it resets conversation history, rewind marks,
+// edit tracker, plan, and session state cleanly (SESS-7).
+func WithClear(fn func() error) Option {
+	return func(m *Model) { m.clear = fn }
 }
 
 // ModelChoice is a model offered by the /model picker.

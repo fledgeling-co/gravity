@@ -161,8 +161,26 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 	case "/plugins", "/skills", "/marketplaces":
 		return m.enterPlugins()
 	case "/clear":
+		if m.running {
+			m.note("cannot clear while a turn is running — press esc to stop it first")
+			return m, nil
+		}
+		if m.clear != nil {
+			if err := m.clear(); err != nil {
+				m.note("clear failed: " + err.Error())
+				return m, nil
+			}
+		}
 		m.entries = m.entries[:m.committed]
-		m.note("cleared — the conversation on screen above stays in your scrollback")
+		m.cur.Reset()
+		m.pastes = nil
+		m.sessionTokens = 0
+		m.sessionCost = 0
+		m.priced = false
+		m.contextPct = 0
+		m.autoApprove = false
+		m.turnUsage = false
+		m.note("cleared — conversation reset; scrollback above stays intact")
 		return m, nil
 	case "/quit":
 		return m, tea.Quit

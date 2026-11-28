@@ -166,19 +166,29 @@ func conversationSessionID() string {
 	return strconv.FormatInt(v, 10)
 }
 
+// startSessionIn creates and attaches a session under root so a run is
+// persisted (SESS-1).
+func startSessionIn(root, cwd string) (*session.Session, error) {
+	id := time.Now().UTC().Format("20060102T150405") + "-" + newUUID()[:8]
+	s, err := session.Create(root, id)
+	if err != nil {
+		return nil, err
+	}
+	_ = s.RecordWorkDir(cwd)
+	s.Redactor = redactorFor(cwd) // SEC-2: no secret value reaches the session log
+	return s, nil
+}
+
 // startSession creates and attaches a session so a run is persisted (SESS-1), the
 // record gty sessions list|describe|search|resume|fork read. A failure to create
 // it is not fatal — the run proceeds without a persisted record rather than not
 // running — but it is reported, because a silently unsaved run is the gap this
 // fixes.
 func startSession(cwd string) (*session.Session, string) {
-	id := time.Now().UTC().Format("20060102T150405") + "-" + newUUID()[:8]
-	s, err := session.Create(session.DefaultRoot(), id)
+	s, err := startSessionIn(session.DefaultRoot(), cwd)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty: could not create a session record (the run will not be saved):", err)
 		return nil, ""
 	}
-	_ = s.RecordWorkDir(cwd)
-	s.Redactor = redactorFor(cwd) // SEC-2: no secret value reaches the session log
-	return s, id
+	return s, s.ID
 }

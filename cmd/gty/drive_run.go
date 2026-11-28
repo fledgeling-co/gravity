@@ -317,7 +317,7 @@ func tuiDriveRunner(cwd string, set tuiSettings, convo *tuiConvo) (tui.Runner, f
 
 func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spawner func(ctx context.Context, mode, approvalSock string) (*agydrive.Client, string, func(), error)) (tui.Runner, func()) {
 	tuiSession, _ := startSession(cwd)
-	convo.sess = tuiSession
+	convo.setSession(tuiSession)
 
 	if spawner == nil {
 		spawner = func(rctx context.Context, mode, approvalSock string) (*agydrive.Client, string, func(), error) {
@@ -358,6 +358,7 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 		closeSess func()
 		sid       string
 		curMode   string
+		curGen    int
 		apprSrv   *agydrive.ApprovalServer
 		// activeCh and activeTracker point to the currently running turn so the
 		// persistent ApprovalServer routes each prompt to the live TUI channel.
@@ -398,10 +399,26 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 		return d != tui.Decline
 	}
 
+	resetDrive := func() {
+		mu.Lock()
+		if closeSess != nil {
+			closeSess()
+			client, closeSess, sid = nil, nil, ""
+		}
+		if apprSrv != nil {
+			_ = apprSrv.Close()
+			apprSrv = nil
+		}
+		curMode = ""
+		mu.Unlock()
+	}
+	convo.setOnClear(resetDrive)
+
 	ensureSession := func(rctx context.Context, mode string) (*agydrive.Client, string, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if client != nil && curMode == mode {
+		gen := convo.generation()
+		if client != nil && curMode == mode && curGen == gen {
 			return client, sid, nil
 		}
 		if closeSess != nil {
@@ -422,24 +439,13 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 			_ = srv.Close()
 			return nil, "", err
 		}
-		client, closeSess, sid, curMode, apprSrv = c, closeFn, id, mode, srv
+		client, closeSess, sid, curMode, curGen, apprSrv = c, closeFn, id, mode, gen, srv
 		return client, sid, nil
 	}
 
 	cleanup := func() {
-		mu.Lock()
-		if closeSess != nil {
-			closeSess()
-			client, closeSess, sid = nil, nil, ""
-		}
-		if apprSrv != nil {
-			_ = apprSrv.Close()
-			apprSrv = nil
-		}
-		mu.Unlock()
-		if tuiSession != nil {
-			_ = tuiSession.Close()
-		}
+		resetDrive()
+		convo.closeSession()
 	}
 
 	return func(rctx context.Context, promptText string) <-chan tui.SessionEvent {
@@ -466,8 +472,8 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 				activeMu.Unlock()
 			}()
 
-			if tuiSession != nil {
-				_ = tuiSession.Append(session.Event{Type: session.EventUserTurn, Turn: turn, Data: map[string]any{"text": promptText, "backend": "agy-drive"}})
+			if curSess, _ := convo.activeSession(); curSess != nil {
+				_ = curSess.Append(session.Event{Type: session.EventUserTurn, Turn: turn, Data: map[string]any{"text": promptText, "backend": "agy-drive"}})
 			}
 
 			var updMu sync.Mutex

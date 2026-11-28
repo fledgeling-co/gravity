@@ -96,6 +96,27 @@ var registry = map[string]Spec{
 	"thinking.plan":            {Default: "", Doc: "thinking level while planning (the run's first call, or plan mode); empty uses the session level (LOOP-8)", Enum: []string{"", "low", "medium", "high", "xhigh"}},
 	"thinking.act":             {Default: "", Doc: "thinking level while acting; empty uses the session level (LOOP-8)", Enum: []string{"", "low", "medium", "high", "xhigh"}},
 	"thinking.verify":          {Default: "", Doc: "thinking level after an edit, while the change is unverified; empty uses the session level (LOOP-8)", Enum: []string{"", "low", "medium", "high", "xhigh"}},
+
+	// Wave 1–2 pre-registered settings (PRD v2 §3, §8.2).
+	"ui.set_window_title":             {Default: "true", Doc: "update the terminal window title via OSC 0/2 with the active repo or session title (SESS-8)", Enum: []string{"true", "false"}},
+	"ui.statusline_command":           {Default: "", Doc: "optional user-only command run with a 200ms timeout to render custom statusline text (TUI-28)", Sensitive: true},
+	"ui.key_mode":                     {Default: "default", Doc: "composer input editing keybindings: default or vim (TUI-32)", Enum: []string{"default", "vim"}},
+	"ui.prompt_suggestions":           {Default: "false", Doc: "opt-in predictive next-prompt ghost text suggestions; off by default to avoid extra token spend (TUI-32)", Enum: []string{"true", "false"}, Sensitive: true},
+	"notifications.mode":              {Default: "auto", Doc: "completion and approval alert transport: desktop, auto, bell, or off (TUI-27)", Enum: []string{"desktop", "auto", "bell", "off"}, Sensitive: true},
+	"notifications.sound":             {Default: "false", Doc: "play an audible sound with completion and approval alerts (TUI-27)", Enum: []string{"true", "false"}, Sensitive: true},
+	"notifications.min_seconds":       {Default: "15", Doc: "minimum turn duration in seconds before emitting a completion notification (TUI-27)"},
+	"skills.discover_other_harnesses": {Default: "false", Doc: "opt-in discovery of skills from ~/.claude/skills and ~/.gemini/skills (EXT-13)", Enum: []string{"true", "false"}, Sensitive: true},
+	"skills.extra_dirs":               {Default: "", Doc: "user-only comma-separated extra directories scanned for SKILL.md skills (EXT-13)", Sensitive: true},
+	"context.auto_compact":            {Default: "true", Doc: "automatically compact conversation history when working view nears budget (CTX-11)", Enum: []string{"true", "false"}},
+	"context.compact_threshold_pct":   {Default: "80", Doc: "working-view fill percentage (1..100) that triggers auto-compaction (CTX-11)"},
+	"context.working_view_tokens":     {Default: "128000", Doc: "target working-view token budget before compaction (CTX-11)", Sensitive: true},
+	"auth.auto_resume_on_reset":       {Default: "false", Doc: "automatically resume a rate-limited turn when single-account quota resets (MODEL-14)", Enum: []string{"true", "false"}, Sensitive: true},
+	"memory.enabled":                  {Default: "true", Doc: "load and expose cross-project and per-repo persistent memory (MEM-1)", Enum: []string{"true", "false"}, Sensitive: true},
+	"memory.auto_save":                {Default: "false", Doc: "automatically extract and persist durable facts to memory after turns (MEM-1)", Enum: []string{"true", "false"}, Sensitive: true},
+	"routing.fast":                    {Default: "false", Doc: "prefer low-latency fast tier or reduced thinking effort (MODEL-14)", Enum: []string{"true", "false"}},
+	"routing.zdr_only":                {Default: "false", Doc: "require zero-data-retention model endpoints and fail closed otherwise (MODEL-14)", Enum: []string{"false", "true"}, Sensitive: true},
+	"lsp.enabled":                     {Default: "true", Doc: "enable sandboxed multi-language LSP diagnostics and symbol queries (EDIT-11, EDIT-12)", Enum: []string{"true", "false"}, Sensitive: true},
+	"test_output.collapse_passing":    {Default: "true", Doc: "collapse verbose passing-test lines on exit 0 while keeping failures and artifact links (CTX-12)", Enum: []string{"true", "false"}},
 }
 
 // Register adds a key to the schema. It panics on a duplicate, a programmer
@@ -168,12 +189,20 @@ func isIntBudget(key string) bool {
 	return key == "budget.turns" || key == "budget.tokens"
 }
 
-// validValue reports whether v is allowed for the key's spec (enum, retry, and budget checks).
+// validValue reports whether v is allowed for the key's spec (enum, numeric, retry, and budget checks).
 func validValue(key string, spec Spec, v string) bool {
 	s := strings.TrimSpace(v)
-	if isIntBudget(key) || key == "model.retries" {
+	if isIntBudget(key) || key == "model.retries" || key == "notifications.min_seconds" {
 		n, err := strconv.ParseInt(s, 10, 64)
 		return err == nil && n >= 0
+	}
+	if key == "context.compact_threshold_pct" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		return err == nil && n >= 1 && n <= 100
+	}
+	if key == "context.working_view_tokens" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		return err == nil && n > 0
 	}
 	if strings.HasPrefix(key, "budget.") {
 		n, err := strconv.ParseFloat(s, 64)
@@ -250,6 +279,11 @@ func repoStricter(key string, spec Spec, rv, tv string) bool {
 		rn, err1 := strconv.ParseInt(strings.TrimSpace(rv), 10, 64)
 		tn, err2 := strconv.ParseInt(strings.TrimSpace(tv), 10, 64)
 		return err1 == nil && err2 == nil && rn >= 0 && tn >= 0 && rn < tn
+	}
+	if key == "context.working_view_tokens" {
+		rn, err1 := strconv.ParseInt(strings.TrimSpace(rv), 10, 64)
+		tn, err2 := strconv.ParseInt(strings.TrimSpace(tv), 10, 64)
+		return err1 == nil && err2 == nil && rn > 0 && tn > 0 && rn < tn
 	}
 	if isIntBudget(key) {
 		rn, err1 := strconv.ParseInt(strings.TrimSpace(rv), 10, 64)
