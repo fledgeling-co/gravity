@@ -221,7 +221,19 @@ func (s *Store) RemoveMarketplace(name string) error {
 		cacheAbs, err1 := filepath.Abs(s.cacheDir)
 		pathAbs, err2 := filepath.Abs(target.Path)
 		if err1 == nil && err2 == nil && pathAbs != cacheAbs && withinDir(cacheAbs, pathAbs) {
-			_ = os.RemoveAll(pathAbs)
+			cacheReal := cacheAbs
+			if cr, err := filepath.EvalSymlinks(cacheAbs); err == nil {
+				cacheReal = cr
+			}
+			// Verify no intermediate or leaf symlink redirects removal outside cacheReal.
+			if parentReal, perr := filepath.EvalSymlinks(filepath.Dir(pathAbs)); perr == nil && withinDir(cacheReal, parentReal) {
+				if lfi, lerr := os.Lstat(pathAbs); lerr == nil && lfi.Mode()&os.ModeSymlink == 0 {
+					safePath := filepath.Join(parentReal, filepath.Base(pathAbs))
+					if safePath != cacheReal && withinDir(cacheReal, safePath) {
+						_ = os.RemoveAll(safePath)
+					}
+				}
+			}
 		}
 	}
 	return s.save()

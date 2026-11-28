@@ -592,7 +592,11 @@ func ValidatePlugin(root string) []string {
 		return []string{"plugin root directory does not exist"}
 	}
 
-	rawBytes, err := os.ReadFile(filepath.Join(absRoot, pluginDir, pluginManifest))
+	manPath, err := containPath(absRoot, filepath.Join(pluginDir, pluginManifest))
+	if err != nil {
+		return []string{"unsafe .gravity-plugin/plugin.json path: " + err.Error()}
+	}
+	rawBytes, err := os.ReadFile(manPath)
 	if err != nil {
 		return []string{"missing or unreadable .gravity-plugin/plugin.json: " + err.Error()}
 	}

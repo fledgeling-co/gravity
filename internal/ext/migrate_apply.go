@@ -137,22 +137,23 @@ func migrateApplyAt(source, scope, cwd, home string, apply bool, now time.Time) 
 
 	srcInstrFiles, srcSkillDirs, srcMCPFiles := sourceLocations(src, sc, cwd, home)
 
+	repoBoundary := ""
+	if sc == "repo" {
+		repoBoundary = cwd
+	}
+
 	// 1. Instruction files
-	if err := migrateInstructions(&plan, srcInstrFiles, destInstr, dirPerm, filePerm, apply, now); err != nil {
+	if err := migrateInstructions(&plan, srcInstrFiles, destInstr, repoBoundary, dirPerm, filePerm, apply, now); err != nil {
 		return plan, err
 	}
 
 	// 2. Skills
-	skillBoundary := ""
-	if sc == "repo" {
-		skillBoundary = cwd
-	}
-	if err := migrateSkills(&plan, srcSkillDirs, destSkillsDir, skillBoundary, dirPerm, filePerm, apply, now); err != nil {
+	if err := migrateSkills(&plan, srcSkillDirs, destSkillsDir, repoBoundary, dirPerm, filePerm, apply, now); err != nil {
 		return plan, err
 	}
 
 	// 3. Deduplicated MCP servers (zero secret copying)
-	if err := migrateMCP(&plan, srcMCPFiles, destMCP, apply, now); err != nil {
+	if err := migrateMCP(&plan, srcMCPFiles, destMCP, repoBoundary, apply, now); err != nil {
 		return plan, err
 	}
 
@@ -236,8 +237,9 @@ func sourceLocations(source, scope, cwd, home string) (instrFiles, skillDirs, mc
 	return instrFiles, skillDirs, mcpFiles
 }
 
-func migrateInstructions(plan *MigratePlan, srcFiles []string, dest string, dirPerm, filePerm os.FileMode, apply bool, now time.Time) error {
+func migrateInstructions(plan *MigratePlan, srcFiles []string, dest, boundary string, dirPerm, filePerm os.FileMode, apply bool, now time.Time) error {
 	destClean := filepath.Clean(dest)
+	boundaryReal := evalPathReal(boundary)
 	var parts []string
 	var usedSources []string
 	for _, src := range srcFiles {
@@ -253,24 +255,27 @@ func migrateInstructions(plan *MigratePlan, srcFiles []string, dest string, dirP
 		if err != nil {
 			continue
 		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			// Ensure symlink points to a regular file inside the source's parent dir.
-			real, err := filepath.EvalSymlinks(srcClean)
-			parentReal := filepath.Dir(srcClean)
-			if pr, perr := filepath.EvalSymlinks(parentReal); perr == nil {
-				parentReal = pr
-			}
-			if err != nil || !pathWithin(parentReal, real) {
-				continue
-			}
-			fi, err = os.Stat(real)
-			if err != nil || fi.IsDir() {
-				continue
-			}
-		} else if fi.IsDir() {
+		real, err := filepath.EvalSymlinks(srcClean)
+		if err != nil {
 			continue
 		}
-		raw, err := os.ReadFile(srcClean)
+		// Unconditionally verify resolved real path stays inside boundary in repo
+		// scope (catching both symlinked leaf files and symlinked parent dirs).
+		if boundaryReal != "" {
+			if !pathWithin(boundaryReal, real) {
+				continue
+			}
+		} else if fi.Mode()&os.ModeSymlink != 0 {
+			parentReal := evalPathReal(filepath.Dir(srcClean))
+			if !pathWithin(parentReal, real) {
+				continue
+			}
+		}
+		rfi, err := os.Stat(real)
+		if err != nil || rfi.IsDir() {
+			continue
+		}
+		raw, err := os.ReadFile(real)
 		if err != nil {
 			return fmt.Errorf("read instruction file %s: %w", srcClean, err)
 		}
@@ -402,10 +407,14 @@ func copySkillDir(plan *MigratePlan, skillName, srcDir, destDir string, dirPerm,
 		if d.Name() == ".git" && d.IsDir() {
 			return filepath.SkipDir
 		}
-		// Never follow symlinks escaping the skill directory.
+		// Never follow symlinks escaping the skill directory, and skip symlinks
+		// that resolve to directories (avoiding WalkDir read-of-directory errors).
 		if d.Type()&os.ModeSymlink != 0 {
 			target, rerr := filepath.EvalSymlinks(path)
 			if rerr != nil || !pathWithin(srcReal, target) {
+				return nil
+			}
+			if tfi, serr := os.Stat(target); serr != nil || tfi.IsDir() {
 				return nil
 			}
 		}
@@ -442,7 +451,7 @@ func copySkillDir(plan *MigratePlan, skillName, srcDir, destDir string, dirPerm,
 	})
 }
 
-func migrateMCP(plan *MigratePlan, srcFiles []string, destMCP string, apply bool, now time.Time) error {
+func migrateMCP(plan *MigratePlan, srcFiles []string, destMCP, boundary string, apply bool, now time.Time) error {
 	existingCfg, err := mcp.LoadConfig(destMCP)
 	if err != nil {
 		return fmt.Errorf("load existing MCP config %s: %w", destMCP, err)
@@ -456,17 +465,26 @@ func migrateMCP(plan *MigratePlan, srcFiles []string, destMCP string, apply bool
 		}
 	}
 
+	boundaryReal := evalPathReal(boundary)
 	var candidates []mcp.ServerConfig
 	for _, path := range srcFiles {
-		if _, err := os.Stat(path); err != nil {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			continue
+		}
+		if boundaryReal != "" && !pathWithin(boundaryReal, real) {
+			continue
+		}
+		fi, err := os.Stat(real)
+		if err != nil || fi.IsDir() {
 			continue
 		}
 		var parsed []mcp.ServerConfig
 		var perr error
 		if strings.HasSuffix(strings.ToLower(path), ".toml") {
-			parsed, perr = parseCodexTOMLMCP(path, plan)
+			parsed, perr = parseCodexTOMLMCP(real, plan)
 		} else {
-			parsed, perr = parseJSONMCPFile(path, plan)
+			parsed, perr = parseJSONMCPFile(real, plan)
 		}
 		if perr != nil {
 			continue
@@ -538,15 +556,31 @@ func migrateMCP(plan *MigratePlan, srcFiles []string, destMCP string, apply bool
 func serverDedupKeys(s mcp.ServerConfig) []string {
 	var keys []string
 	if s.Command != "" {
-		keys = append(keys, "stdio:"+s.Command)
-		if len(s.Args) > 0 {
-			keys = append(keys, "stdio:"+s.Command+" "+strings.Join(s.Args, " "))
-		}
+		// Key stdio servers by their exact (command, args) tuple so distinct
+		// `npx`/`uvx` servers sharing the same launcher command are never
+		// falsely deduplicated against each other.
+		tuple := make([]string, 0, 1+len(s.Args))
+		tuple = append(tuple, s.Command)
+		tuple = append(tuple, s.Args...)
+		keys = append(keys, "stdio:"+strings.Join(tuple, "\x00"))
 	}
 	if s.URL != "" {
 		keys = append(keys, "http:"+strings.TrimRight(s.URL, "/"))
 	}
 	return keys
+}
+
+func evalPathReal(p string) string {
+	if p == "" {
+		return ""
+	}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return filepath.Clean(p)
 }
 
 func parseJSONMCPFile(path string, plan *MigratePlan) ([]mcp.ServerConfig, error) {

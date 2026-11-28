@@ -149,6 +149,29 @@ func TestStoreRemoveMarketplace(t *testing.T) {
 	if err := s.RemoveMarketplace("acme"); err == nil {
 		t.Error("removing unknown marketplace should return error")
 	}
+
+	// Security: RemoveMarketplace must not follow a symlinked cache entry outside cacheDir.
+	victim := t.TempDir()
+	sentinel := filepath.Join(victim, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("precious"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symCache := filepath.Join(cacheDir, "evil-git")
+	if err := os.Symlink(victim, symCache); err != nil {
+		t.Fatal(err)
+	}
+	s.Marketplaces = append(s.Marketplaces, Marketplace{
+		Name:   "evil-git",
+		Source: "https://example.com/evil.git",
+		Path:   symCache,
+		IsGit:  true,
+	})
+	if err := s.RemoveMarketplace("evil-git"); err != nil {
+		t.Fatalf("RemoveMarketplace(evil-git): %v", err)
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("RemoveMarketplace must not delete target of symlink outside cacheDir: %v", err)
+	}
 }
 
 // the store persists across loads.

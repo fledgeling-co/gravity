@@ -502,6 +502,23 @@ func (m *Model) openSelectedDetails() {
 	m.extSnap.detailScroll = 0
 }
 
+func catalogEntryRef(e CatalogEntry) string {
+	if e.Ref != "" {
+		return e.Ref
+	}
+	if e.Marketplace != "" {
+		return e.Name + "@" + e.Marketplace
+	}
+	return e.Name
+}
+
+func pluginDetailRef(d *PluginDetails) string {
+	if d.Marketplace != "" {
+		return d.Name + "@" + d.Marketplace
+	}
+	return d.Name
+}
+
 func (m *Model) toggleInstallSelected() {
 	v2 := m.extV2()
 	if v2 == nil {
@@ -511,16 +528,17 @@ func (m *Model) toggleInstallSelected() {
 	if !ok {
 		return
 	}
+	ref := catalogEntryRef(entry)
 	if entry.Installed {
-		if err := v2.Uninstall(entry.Name); err != nil {
+		if err := v2.Uninstall(ref); err != nil {
 			m.extStatus = "uninstall failed: " + err.Error()
 		} else {
-			m.extStatus = "uninstalled " + entry.Name
+			m.extStatus = "uninstalled " + ref
 		}
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
-		msg, err := v2.Install(ctx, entry.Ref)
+		msg, err := v2.Install(ctx, ref)
 		if err != nil {
 			m.extStatus = "install failed: " + err.Error()
 		} else {
@@ -539,13 +557,14 @@ func (m *Model) toggleEnableSelected() {
 	if !ok || !entry.Installed {
 		return
 	}
+	ref := catalogEntryRef(entry)
 	next := !entry.Enabled
-	if err := v2.SetEnabled(entry.Name, next); err != nil {
+	if err := v2.SetEnabled(ref, next); err != nil {
 		m.extStatus = "could not update plugin state: " + err.Error()
 	} else if next {
-		m.extStatus = "enabled " + entry.Name
+		m.extStatus = "enabled " + ref
 	} else {
-		m.extStatus = "disabled " + entry.Name
+		m.extStatus = "disabled " + ref
 	}
 	m.refreshExt(false)
 }
@@ -556,19 +575,16 @@ func (m *Model) toggleInstallDetail() {
 	if v2 == nil || d == nil {
 		return
 	}
+	ref := pluginDetailRef(d)
 	if d.Installed {
-		if err := v2.Uninstall(d.Name); err != nil {
+		if err := v2.Uninstall(ref); err != nil {
 			m.extStatus = "uninstall failed: " + err.Error()
 		} else {
-			m.extStatus = "uninstalled " + d.Name
+			m.extStatus = "uninstalled " + ref
 		}
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
-		ref := d.Name
-		if d.Marketplace != "" {
-			ref = d.Name + "@" + d.Marketplace
-		}
 		msg, err := v2.Install(ctx, ref)
 		if err != nil {
 			m.extStatus = "install failed: " + err.Error()
@@ -585,13 +601,14 @@ func (m *Model) toggleEnableDetail() {
 	if v2 == nil || d == nil || !d.Installed {
 		return
 	}
+	ref := pluginDetailRef(d)
 	next := !d.Enabled
-	if err := v2.SetEnabled(d.Name, next); err != nil {
+	if err := v2.SetEnabled(ref, next); err != nil {
 		m.extStatus = "could not update plugin state: " + err.Error()
 	} else if next {
-		m.extStatus = "enabled " + d.Name
+		m.extStatus = "enabled " + ref
 	} else {
-		m.extStatus = "disabled " + d.Name
+		m.extStatus = "disabled " + ref
 	}
 	m.refreshExt(false)
 }

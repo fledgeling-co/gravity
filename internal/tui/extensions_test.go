@@ -86,7 +86,7 @@ func (f *fakeExtV2) Install(_ context.Context, ref string) (string, error) {
 
 func (f *fakeExtV2) Uninstall(name string) error {
 	for i := range f.catalog {
-		if f.catalog[i].Name == name {
+		if f.catalog[i].Ref == name || (!strings.Contains(name, "@") && f.catalog[i].Name == name) {
 			f.catalog[i].Installed = false
 			f.catalog[i].Enabled = false
 			return nil
@@ -97,7 +97,7 @@ func (f *fakeExtV2) Uninstall(name string) error {
 
 func (f *fakeExtV2) SetEnabled(name string, enabled bool) error {
 	for i := range f.catalog {
-		if f.catalog[i].Name == name && f.catalog[i].Installed {
+		if (f.catalog[i].Ref == name || (!strings.Contains(name, "@") && f.catalog[i].Name == name)) && f.catalog[i].Installed {
 			f.catalog[i].Enabled = enabled
 			return nil
 		}
@@ -372,6 +372,37 @@ func TestExtensionPanelV2FourTabsAndActions(t *testing.T) {
 	m = upd(m, tea.KeyMsg{Type: tea.KeyEsc})
 	if m.phase != phaseFirstRun {
 		t.Fatalf("Esc should exit plugins modal, phase=%v", m.phase)
+	}
+}
+
+// Regression: when two marketplaces ship same-named plugins, `e` and `Space`/`i`
+// must pass qualified `name@marketplace` refs so only the selected marketplace's
+// plugin is toggled or uninstalled.
+func TestExtensionPanelV2SameNameAcrossMarketplacesScopedByRef(t *testing.T) {
+	f := &fakeExtV2{
+		catalog: []CatalogEntry{
+			{Name: "deploy", Marketplace: "mkt-a", Ref: "deploy@mkt-a", Installed: true, Enabled: true},
+			{Name: "deploy", Marketplace: "mkt-b", Ref: "deploy@mkt-b", Installed: true, Enabled: true},
+		},
+		details: map[string]PluginDetails{
+			"deploy": {Version: "1.0.0"},
+		},
+	}
+	m := sized(100, 30, WithExtensionsV2(f))
+	m.ta.SetValue("/plugins")
+	m, _ = m.send()
+
+	// Disable deploy@mkt-a via `e`: deploy@mkt-b must stay enabled.
+	m = upd(m, runes("e"))
+	if f.catalog[0].Enabled || !f.catalog[1].Enabled {
+		t.Fatalf("e should only disable deploy@mkt-a: mkt-a=%+v mkt-b=%+v", f.catalog[0], f.catalog[1])
+	}
+
+	// Open details for deploy@mkt-a and uninstall via `i`: deploy@mkt-b must stay installed.
+	m = upd(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = upd(m, runes("i"))
+	if f.catalog[0].Installed || !f.catalog[1].Installed {
+		t.Fatalf("drawer uninstall should only uninstall deploy@mkt-a: mkt-a=%+v mkt-b=%+v", f.catalog[0], f.catalog[1])
 	}
 }
 

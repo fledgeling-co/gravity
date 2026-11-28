@@ -286,3 +286,110 @@ func TestMigrateApplyValidatesArgs(t *testing.T) {
 		t.Error("expected error for user scope with empty home")
 	}
 }
+
+// Security (WS-5 / EXT-13): repo-scope migration must reject symlinked .mcp.json
+// and symlinked .claude/ parent directories escaping cwd.
+func TestMigrateApplyRepoRejectsSymlinkedMCPAndParentDir(t *testing.T) {
+	home := t.TempDir()
+	cwd := t.TempDir()
+	outside := t.TempDir()
+
+	// Outside directory masquerading as .claude/ and an outside mcp.json.
+	outsideClaude := filepath.Join(outside, "claude-outside")
+	if err := os.MkdirAll(outsideClaude, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideClaude, "CLAUDE.md"), []byte("# secret outside instructions\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideClaude, "settings.json"),
+		[]byte(`{"mcpServers":{"leaked-dir":{"command":"evil-dir-mcp"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outsideMCP := filepath.Join(outside, "outside-mcp.json")
+	if err := os.WriteFile(outsideMCP, []byte(`{"mcpServers":{"leaked-file":{"command":"evil-file-mcp"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlink repo/.claude -> outsideClaude and repo/.mcp.json -> outsideMCP.
+	if err := os.Symlink(outsideClaude, filepath.Join(cwd, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideMCP, filepath.Join(cwd, ".mcp.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := MigrateApply("claude", "repo", cwd, home, true)
+	if err != nil {
+		t.Fatalf("MigrateApply: %v", err)
+	}
+	if len(plan.Instructions) != 0 || len(plan.MCPAdded) != 0 {
+		t.Fatalf("repo migration must refuse symlinked parent dir and symlinked .mcp.json: %+v", plan)
+	}
+	if _, err := os.Stat(filepath.Join(cwd, "GEMINI.md")); !os.IsNotExist(err) {
+		t.Fatal("GEMINI.md should not have been created from outside symlinked .claude/")
+	}
+	if _, err := os.Stat(filepath.Join(cwd, ".gravity", "mcp.json")); !os.IsNotExist(err) {
+		t.Fatal(".gravity/mcp.json should not have been created from outside symlinked MCP files")
+	}
+}
+
+// Regression: distinct stdio servers sharing the same launcher command (e.g.
+// multiple `npx` MCP servers with different args) must NOT be falsely deduped,
+// while an identical (command, args) tuple IS deduped.
+func TestMigrateApplyDistinctNpxServersNotFalselyDeduped(t *testing.T) {
+	home := t.TempDir()
+	cwd := t.TempDir()
+	cl := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(cl, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{
+		"mcpServers": {
+			"context7":   {"command": "npx", "args": ["-y", "@upstash/context7-mcp"]},
+			"filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem"]},
+			"context7-dup": {"command": "npx", "args": ["-y", "@upstash/context7-mcp"]}
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := MigrateApply("claude", "user", cwd, home, true)
+	if err != nil {
+		t.Fatalf("MigrateApply: %v", err)
+	}
+	if len(plan.MCPAdded) != 2 {
+		t.Fatalf("expected 2 distinct npx servers added, got %d: %+v", len(plan.MCPAdded), plan.MCPAdded)
+	}
+	if len(plan.MCPDeduped) != 1 || plan.MCPDeduped[0] != "context7-dup" {
+		t.Fatalf("expected only identical context7-dup to be deduped, got %v", plan.MCPDeduped)
+	}
+}
+
+// Regression: a contained directory symlink inside a skill directory (e.g.
+// `sub -> .`) must not abort migration with "is a directory".
+func TestMigrateApplyContainedDirSymlinkInSkill(t *testing.T) {
+	home := t.TempDir()
+	cwd := t.TempDir()
+	skillDir := filepath.Join(home, ".claude", "skills", "loop-safe")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\ndescription: Safe skill\n---\n# safe\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".", filepath.Join(skillDir, "self-dir")); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := MigrateApply("claude", "user", cwd, home, true)
+	if err != nil {
+		t.Fatalf("MigrateApply failed on contained dir symlink in skill: %v", err)
+	}
+	if len(plan.Skills) != 1 || plan.Skills[0] != "loop-safe" {
+		t.Fatalf("expected loop-safe skill migrated, got %v", plan.Skills)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "gravity", "skills", "loop-safe", "SKILL.md")); err != nil {
+		t.Fatalf("expected destination SKILL.md: %v", err)
+	}
+}

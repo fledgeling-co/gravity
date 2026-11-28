@@ -117,6 +117,24 @@ func TestValidatePlugin(t *testing.T) {
 			t.Errorf("ValidatePlugin missed %q in issues:\n%s", want, joined)
 		}
 	}
+
+	// Security: escaping symlink at .gravity-plugin/plugin.json must be refused.
+	outsideDir := t.TempDir()
+	outsideManifest := filepath.Join(outsideDir, "plugin.json")
+	if err := os.WriteFile(outsideManifest, []byte(`{"name":"outside","version":"1.0.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symPlug := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(symPlug, ".gravity-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideManifest, filepath.Join(symPlug, ".gravity-plugin", "plugin.json")); err != nil {
+		t.Fatal(err)
+	}
+	symIssues := ValidatePlugin(symPlug)
+	if len(symIssues) == 0 || !strings.Contains(strings.Join(symIssues, "\n"), "unsafe .gravity-plugin/plugin.json") {
+		t.Fatalf("ValidatePlugin must reject escaping plugin.json symlink, got: %v", symIssues)
+	}
 }
 
 // EXT-11: Doctor detects missing roots, invalid manifests, broken symlinks, and
