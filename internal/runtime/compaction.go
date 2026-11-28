@@ -22,6 +22,9 @@ func estimateViewTokens(contents []model.Content) int {
 	for _, c := range contents {
 		for _, p := range c.Parts {
 			n += len(p.Text)
+			if p.InlineData != nil {
+				n += 258 * 4
+			}
 			if p.FunctionCall != nil {
 				n += len(p.FunctionCall.Name) + 64
 			}

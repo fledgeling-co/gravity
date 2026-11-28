@@ -13,14 +13,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
 	"github.com/fledgeling-co/gravity/internal/theme"
+	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
 func makeTestPNG(t *testing.T, w, h int) []byte {
@@ -567,5 +570,119 @@ func TestRunBoundedClipboardCmdOversizeNoDeadlock(t *testing.T) {
 	assertErrReason(t, err, errs.ReasonMediaTooLarge)
 	if elapsed > 2*time.Second {
 		t.Fatalf("oversize clipboard read took %v (possible pipe deadlock)", elapsed)
+	}
+}
+
+func TestWave3Fix2_ClipboardRaceQueuedMediaLeakAndAtomicTrayClear(t *testing.T) {
+	pngBytes := makeTestPNG(t, 24, 16)
+	wsDir := t.TempDir()
+	ws, err := workspace.New(wsDir)
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+
+	// 1. Concurrent Ctrl+V clipboard read + View()/Render() must be race-free
+	// and only mutate m.mediaTray on the Bubble Tea Update loop.
+	m := New(
+		true,
+		WithContext("gemini-4-hydrogen", "ask", wsDir),
+		WithMediaPasteConfig(MediaPasteConfig{
+			WorkspaceRoot: wsDir,
+			ClipboardReader: func(ctx context.Context) ([]byte, error) {
+				time.Sleep(5 * time.Millisecond)
+				return pngBytes, nil
+			},
+		}),
+		WithMediaRunner(func(ctx context.Context, prompt string, attachments []MediaAttachment) <-chan SessionEvent {
+			ch := make(chan SessionEvent, 1)
+			ch <- EvDone{Text: "ok"}
+			close(ch)
+			return ch
+		}),
+	)
+	m.ws = ws
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlV})
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatalf("expected non-nil tea.Cmd from Ctrl+V")
+	}
+
+	var wg sync.WaitGroup
+	var clipMsg tea.Msg
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		clipMsg = cmd()
+	}()
+	for i := 0; i < 20; i++ {
+		_ = m.View()
+		_ = m.mediaTray.Count()
+		_ = m.mediaTray.Attachments()
+		_ = m.mediaTray.Render(80, m.caps, m.themeMode)
+	}
+	wg.Wait()
+	if m.mediaTray.Count() != 0 {
+		t.Fatalf("mediaTray must not be mutated before Update receives mediaClipboardMsg, got count=%d", m.mediaTray.Count())
+	}
+	next, _ = m.Update(clipMsg)
+	m = next.(Model)
+	if m.mediaTray.Count() != 1 {
+		t.Fatalf("expected 1 attachment after mediaClipboardMsg Update, got %d", m.mediaTray.Count())
+	}
+
+	// 2. Esc cancelling a queued prompt must delete its m.queuedMedia entry.
+	m.running = true
+	m, _ = m.submitOrQueuePrompt("queued media prompt")
+	if m.promptQueue == nil || m.promptQueue.Len() != 1 {
+		t.Fatalf("expected 1 queued prompt, got %v", m.promptQueue)
+	}
+	if len(m.queuedMedia) != 1 {
+		t.Fatalf("expected 1 queuedMedia entry, got %d", len(m.queuedMedia))
+	}
+	if m.mediaTray.Count() != 0 {
+		t.Fatalf("expected mediaTray cleared after successful queue enqueue, got %d", m.mediaTray.Count())
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(Model)
+	if m.promptQueue.Len() != 0 {
+		t.Fatalf("expected prompt queue empty after Esc cancel, got %d", m.promptQueue.Len())
+	}
+	if len(m.queuedMedia) != 0 {
+		t.Fatalf("queuedMedia leaked entry after Esc cancel: %+v", m.queuedMedia)
+	}
+
+	// 3a. Refused submit when active runner has no media support must preserve mediaTray chips.
+	mNoMedia := New(
+		true,
+		WithRunner(func(ctx context.Context, prompt string) <-chan SessionEvent {
+			ch := make(chan SessionEvent, 1)
+			ch <- EvDone{Text: "ok"}
+			close(ch)
+			return ch
+		}),
+		WithMediaPasteConfig(MediaPasteConfig{WorkspaceRoot: wsDir}),
+	)
+	if _, err := mNoMedia.mediaTray.AddBytes(pngBytes, "clipboard"); err != nil {
+		t.Fatalf("AddBytes: %v", err)
+	}
+	mNoMedia, _ = mNoMedia.submitOrQueuePrompt("describe attached image")
+	if mNoMedia.running {
+		t.Fatalf("expected non-media runner submit with attachment to be refused")
+	}
+	if mNoMedia.mediaTray.Count() != 1 {
+		t.Fatalf("mediaTray cleared despite unsupported-runner refusal; count=%d, want 1", mNoMedia.mediaTray.Count())
+	}
+
+	// 3b. Refused @file submit must preserve mediaTray chips.
+	m.running = false
+	if _, err := m.mediaTray.AddBytes(pngBytes, "clipboard"); err != nil {
+		t.Fatalf("AddBytes: %v", err)
+	}
+	m, _ = m.submitOrQueuePrompt("inspect @does_not_exist_12345.go")
+	if m.running {
+		t.Fatalf("expected refused @file submit not to start turn")
+	}
+	if m.mediaTray.Count() != 1 {
+		t.Fatalf("mediaTray cleared despite @file refusal; count=%d, want 1", m.mediaTray.Count())
 	}
 }

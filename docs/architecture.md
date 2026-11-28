@@ -1,6 +1,6 @@
 # Gravity Architecture
 
-Gravity (`gty`) is designed around one guiding constraint: **footprint and reliability follow architecture, not language**. Both `agy` and Gravity are written in Go with Bubble Tea, yet Gravity ships as a **10 MiB** binary that idles at **17.3 MiB RSS in 1 OS process** while enforcing kernel sandboxing, cache-stable context management, and crash-durable sessions.
+Gravity (`gty`) is designed around one guiding constraint: **footprint and reliability follow architecture, not language**. Both `agy` and Gravity are written in Go with Bubble Tea, yet Gravity ships as a **14 MiB** binary that idles at **~20 MiB RSS in 1 OS process** while enforcing kernel sandboxing, cache-stable context management, and crash-durable sessions.
 
 <p align="center">
   <a href="visualizations/gravity-architecture.html">
@@ -14,7 +14,7 @@ Gravity (`gty`) is designed around one guiding constraint: **footprint and relia
 
 ## 1. Process model
 
-Gravity runs as **one OS process** at idle (`PERF-3`: `17.3 MiB RSS`, `1 proc`).
+Gravity runs as **one OS process** at idle (`PERF-3`: `~20 MiB RSS`, `1 proc`).
 
 - **In-process goroutines:** the TUI render loop, agent loop, background shell output readers, HTTP loopback allowlist proxy, and all subagents (`explore`, `review`, `worker` — `0.00 MiB`/subagent delta, `0` extra OS processes).
 - **On-demand child processes only:**

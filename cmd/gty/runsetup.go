@@ -23,7 +23,18 @@ import (
 // ToS latch. It returns the loop, the environment to Close, and an exit code; a
 // non-zero code means an error was already reported and the caller should return
 // it. The caller attaches the session (so a REPL can share one across turns).
+type loopOverrides struct {
+	fast         *bool
+	zdr          *bool
+	extraDirs    []string
+	hasExtraDirs bool
+}
+
 func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend string) (*runtime.Loop, *runtime.Environment, int) {
+	return prepareLoopWithOverrides(cwd, modelID, mode, backend, loopOverrides{})
+}
+
+func prepareLoopWithOverrides(cwd, modelID string, mode runtime.PermissionMode, backend string, ov loopOverrides) (*runtime.Loop, *runtime.Environment, int) {
 	store, _ := account.Load(accountsPath())
 	active, hasActive := account.Account{}, false
 	if store != nil {
@@ -37,13 +48,20 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 
 	modelID = resolveModelIDWithNotice(modelID, os.Stderr)
 	think := sessionThinking()
-	modelID, think = resolveFastRouting(modelID, think, fastRoutingEnabled())
+	fastOn := fastRoutingEnabled()
+	if ov.fast != nil {
+		fastOn = *ov.fast
+	}
+	modelID, think = resolveFastRouting(modelID, think, fastOn)
 
 	mcpEnv := buildEnvironment(cwd)
 	webSearch := webSearchEnabled() && mode.AllowsExternalTools()
 	surface := runSurface(mcpEnv, modelID) // TOOL-6/7, PLAN-2, EDIT-12, MEM-1, CLI-9
 
 	zdrOn := zdrOnlyEnabled()
+	if ov.zdr != nil {
+		zdrOn = *ov.zdr
+	}
 	gwURL, gwKey, gwOpenAI := "", "", false
 	if backend == "gateway" {
 		gwURL, gwKey, gwOpenAI = resolveGatewayEndpoint()
@@ -134,7 +152,11 @@ func prepareLoop(cwd, modelID string, mode runtime.PermissionMode, backend strin
 	l.Limiter = concurrencyLimiter() // MODEL-13
 	l.EnvSnapshot = envSnapshot(cwd) // LOOP-7
 	l.Exec.LSP = lspServers()        // EDIT-8/11
-	wave2Close, werr := wireWave2Loop(l, cwd, runAddDirs, nil)
+	extraDirs := runAddDirs
+	if ov.hasExtraDirs {
+		extraDirs = ov.extraDirs
+	}
+	wave2Close, werr := wireWave2Loop(l, cwd, extraDirs, nil)
 	if werr != nil {
 		fmt.Fprintln(os.Stderr, "gty:", werr)
 		mcpEnv.Close()

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fledgeling-co/gravity/internal/codemode"
 	"github.com/fledgeling-co/gravity/internal/config"
 	"github.com/fledgeling-co/gravity/internal/ctx"
 	"github.com/fledgeling-co/gravity/internal/edit"
@@ -140,13 +141,7 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 			if _, label, ok := narrowRule(call); ok {
 				ev.Rule = label
 			}
-			if call.Name == "run_command" {
-				ev.Subject = sanitizeApproval(argOf(call, "command"))
-				ev.Detail = commandDetail(call, cwd)
-			} else {
-				ev.Subject = sanitizeApproval(argOf(call, "path"))
-				ev.Preview = tr.preview(call)
-			}
+			populateApprovalEvent(&ev, call, cwd, tr)
 			if !sendEv(ev) {
 				return false
 			}
@@ -210,6 +205,77 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 func argOf(c model.FunctionCall, k string) string {
 	s, _ := c.Args[k].(string)
 	return s
+}
+
+// populateApprovalEvent fills EvApproval's Subject, Detail, and Preview for
+// every approvable tool class (run_command, code_mode_exec, and file tools) so
+// approval cards always display what will execute (TUI-10, POL-4, EXT-14a).
+func populateApprovalEvent(ev *tui.EvApproval, call model.FunctionCall, cwd string, tr *turnTracker) {
+	switch call.Name {
+	case "run_command":
+		ev.Subject = sanitizeApproval(argOf(call, "command"))
+		ev.Detail = commandDetail(call, cwd)
+	case codemode.ToolName:
+		ev.Subject = sanitizeApproval(codeModeApprovalSubject(call))
+		ev.Detail = codeModeApprovalDetail(call, cwd)
+	default:
+		ev.Subject = sanitizeApproval(argOf(call, "path"))
+		if tr != nil {
+			ev.Preview = tr.preview(call)
+		}
+	}
+}
+
+func codeModeApprovalSubject(c model.FunctionCall) string {
+	mode := strings.TrimSpace(argOf(c, "mode"))
+	if script := strings.TrimSpace(argOf(c, "script")); script != "" {
+		if mode == "" {
+			mode = "shell"
+		}
+		return mode + ": " + script
+	}
+	if rawSteps, ok := c.Args["steps"]; ok {
+		var names []string
+		switch s := rawSteps.(type) {
+		case []any:
+			for _, item := range s {
+				if m, ok := item.(map[string]any); ok {
+					if tn, _ := m["tool"].(string); strings.TrimSpace(tn) != "" {
+						names = append(names, strings.TrimSpace(tn))
+					}
+				}
+			}
+		case []map[string]any:
+			for _, m := range s {
+				if tn, _ := m["tool"].(string); strings.TrimSpace(tn) != "" {
+					names = append(names, strings.TrimSpace(tn))
+				}
+			}
+		}
+		if len(names) > 0 {
+			return fmt.Sprintf("pipeline (%d steps: %s)", len(names), strings.Join(names, ", "))
+		}
+		return "pipeline (0 steps)"
+	}
+	if mode != "" {
+		return mode
+	}
+	return codemode.ToolName
+}
+
+func codeModeApprovalDetail(c model.FunctionCall, cwd string) string {
+	var parts []string
+	if d, why := destructiveCallReason(c); d {
+		parts = append(parts, "destructive: "+why)
+	}
+	dir := displayDir(cwd)
+	if r := []rune(dir); len(r) > 48 {
+		dir = string(r[:20]) + "…" + string(r[len(r)-27:])
+	}
+	if dir != "" {
+		parts = append(parts, "runs in "+dir)
+	}
+	return strings.Join(parts, " · ")
 }
 
 // commandDetail is the dim line under a command being approved: what is known

@@ -17,6 +17,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	xterm "github.com/charmbracelet/x/term"
 
+	"github.com/fledgeling-co/gravity/internal/account"
 	"github.com/fledgeling-co/gravity/internal/cli"
 	"github.com/fledgeling-co/gravity/internal/daemon"
 	"github.com/fledgeling-co/gravity/internal/errs"
@@ -540,11 +541,341 @@ func workspaceRedactor(cwd string) *redact.Redactor {
 
 // --- CLI Subcommand Handlers (TUI-31) ---------------------------------------
 
+// bgSupervisorFlags carries the complete set of run flags forwarded from
+// `gty --bg` to the detached `gty __bg-supervise` child process.
+type bgSupervisorFlags struct {
+	Prompt             string
+	Permission         string
+	Backend            string
+	Model              string
+	Config             string
+	MaxTurns           string
+	MaxBudgetUSD       string
+	AppendSystemPrompt string
+	SystemPromptFile   string
+	AllowedTools       []string
+	DisallowedTools    []string
+	AddDirs            []string
+	Fast               *bool
+	ZDR                *bool
+	NoSandbox          bool
+	HostIsSandboxed    bool
+	KeepIdle           bool
+}
+
+func bgFlagsFromTopFlags(tf TopFlags, promptText, permission string) bgSupervisorFlags {
+	f := bgSupervisorFlags{
+		Prompt:             strings.TrimSpace(promptText),
+		Permission:         strings.TrimSpace(permission),
+		Backend:            strings.TrimSpace(tf.Backend),
+		Model:              strings.TrimSpace(tf.Model),
+		Config:             strings.TrimSpace(tf.Config),
+		AppendSystemPrompt: tf.AppendSystemPrompt,
+		SystemPromptFile:   strings.TrimSpace(tf.SystemPromptFile),
+		AllowedTools:       append([]string(nil), tf.AllowedTools...),
+		DisallowedTools:    append([]string(nil), tf.DisallowedTools...),
+		AddDirs:            append([]string(nil), tf.AddDirs...),
+		Fast:               tf.Fast,
+		ZDR:                tf.ZDR,
+		NoSandbox:          tf.NoSandbox,
+		HostIsSandboxed:    tf.HostIsSandboxed,
+	}
+	if tf.HasMaxTurns {
+		f.MaxTurns = strconv.Itoa(tf.MaxTurns)
+	}
+	if tf.HasMaxBudgetUSD {
+		f.MaxBudgetUSD = strconv.FormatFloat(tf.MaxBudgetUSD, 'f', -1, 64)
+	}
+	return f
+}
+
+func bgFlagsFromInvocation(inv cli.Invocation, promptText string) bgSupervisorFlags {
+	f := bgSupervisorFlags{
+		Prompt:             strings.TrimSpace(promptText),
+		Permission:         strings.TrimSpace(inv.Flags["permission"]),
+		Backend:            strings.TrimSpace(inv.Flags["backend"]),
+		Model:              strings.TrimSpace(inv.Flags["model"]),
+		Config:             strings.TrimSpace(inv.Flags["config"]),
+		MaxTurns:           strings.TrimSpace(inv.Flags["max-turns"]),
+		MaxBudgetUSD:       strings.TrimSpace(inv.Flags["max-budget-usd"]),
+		AppendSystemPrompt: inv.Flags["append-system-prompt"],
+		SystemPromptFile:   strings.TrimSpace(inv.Flags["system-prompt-file"]),
+		NoSandbox:          inv.Bools["no-sandbox"],
+		HostIsSandboxed:    inv.Bools["host-is-sandboxed"],
+		KeepIdle:           inv.Bools["keep-idle"],
+	}
+	if v := strings.TrimSpace(inv.Flags["allowed-tools"]); v != "" {
+		for _, tok := range strings.Split(v, ",") {
+			if tok = strings.TrimSpace(tok); tok != "" {
+				f.AllowedTools = append(f.AllowedTools, tok)
+			}
+		}
+	}
+	if v := strings.TrimSpace(inv.Flags["disallowed-tools"]); v != "" {
+		for _, tok := range strings.Split(v, ",") {
+			if tok = strings.TrimSpace(tok); tok != "" {
+				f.DisallowedTools = append(f.DisallowedTools, tok)
+			}
+		}
+	}
+	if v := strings.TrimSpace(inv.Flags["add-dir"]); v != "" {
+		f.AddDirs = append(f.AddDirs, v)
+	}
+	if inv.Bools["fast"] {
+		b := true
+		f.Fast = &b
+	} else if inv.Bools["no-fast"] {
+		b := false
+		f.Fast = &b
+	}
+	if inv.Bools["zdr"] {
+		b := true
+		f.ZDR = &b
+	} else if inv.Bools["no-zdr"] {
+		b := false
+		f.ZDR = &b
+	}
+	return f
+}
+
+func buildBgSupervisorArgs(f bgSupervisorFlags) []string {
+	args := []string{"__bg-supervise", "--prompt", f.Prompt}
+	if f.Permission != "" {
+		args = append(args, "--permission", f.Permission)
+	}
+	if f.Backend != "" {
+		args = append(args, "--backend", f.Backend)
+	}
+	if f.Model != "" {
+		args = append(args, "--model", f.Model)
+	}
+	if f.Config != "" {
+		args = append(args, "--config", f.Config)
+	}
+	if f.MaxTurns != "" {
+		args = append(args, "--max-turns", f.MaxTurns)
+	}
+	if f.MaxBudgetUSD != "" {
+		args = append(args, "--max-budget-usd", f.MaxBudgetUSD)
+	}
+	if f.AppendSystemPrompt != "" {
+		args = append(args, "--append-system-prompt", f.AppendSystemPrompt)
+	}
+	if f.SystemPromptFile != "" {
+		args = append(args, "--system-prompt-file", f.SystemPromptFile)
+	}
+	if len(f.AllowedTools) > 0 {
+		args = append(args, "--allowed-tools", strings.Join(f.AllowedTools, ","))
+	}
+	if len(f.DisallowedTools) > 0 {
+		args = append(args, "--disallowed-tools", strings.Join(f.DisallowedTools, ","))
+	}
+	for _, d := range f.AddDirs {
+		if strings.TrimSpace(d) != "" {
+			args = append(args, "--add-dir", d)
+		}
+	}
+	if f.Fast != nil {
+		if *f.Fast {
+			args = append(args, "--fast")
+		} else {
+			args = append(args, "--no-fast")
+		}
+	}
+	if f.ZDR != nil {
+		if *f.ZDR {
+			args = append(args, "--zdr")
+		} else {
+			args = append(args, "--no-zdr")
+		}
+	}
+	if f.NoSandbox {
+		args = append(args, "--no-sandbox")
+	}
+	if f.HostIsSandboxed {
+		args = append(args, "--host-is-sandboxed")
+	}
+	if f.KeepIdle {
+		args = append(args, "--keep-idle")
+	}
+	return args
+}
+
+func parseBgSupervisorArgs(args []string) bgSupervisorFlags {
+	var f bgSupervisorFlags
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
+		if i == 0 && tok == "__bg-supervise" {
+			continue
+		}
+		name, eqVal, hasEq := strings.Cut(tok, "=")
+		nextVal := func() (string, bool) {
+			if hasEq {
+				return eqVal, true
+			}
+			if i+1 < len(args) {
+				i++
+				return args[i], true
+			}
+			return "", false
+		}
+		switch name {
+		case "--prompt":
+			if v, ok := nextVal(); ok {
+				f.Prompt = v
+			}
+		case "--permission":
+			if v, ok := nextVal(); ok {
+				f.Permission = v
+			}
+		case "--backend":
+			if v, ok := nextVal(); ok {
+				f.Backend = v
+			}
+		case "--model":
+			if v, ok := nextVal(); ok {
+				f.Model = v
+			}
+		case "--config":
+			if v, ok := nextVal(); ok {
+				f.Config = v
+			}
+		case "--max-turns":
+			if v, ok := nextVal(); ok {
+				f.MaxTurns = v
+			}
+		case "--max-budget-usd":
+			if v, ok := nextVal(); ok {
+				f.MaxBudgetUSD = v
+			}
+		case "--append-system-prompt":
+			if v, ok := nextVal(); ok {
+				f.AppendSystemPrompt = v
+			}
+		case "--system-prompt-file":
+			if v, ok := nextVal(); ok {
+				f.SystemPromptFile = v
+			}
+		case "--allowed-tools":
+			if v, ok := nextVal(); ok {
+				for _, t := range strings.Split(v, ",") {
+					if t = strings.TrimSpace(t); t != "" {
+						f.AllowedTools = append(f.AllowedTools, t)
+					}
+				}
+			}
+		case "--disallowed-tools":
+			if v, ok := nextVal(); ok {
+				for _, t := range strings.Split(v, ",") {
+					if t = strings.TrimSpace(t); t != "" {
+						f.DisallowedTools = append(f.DisallowedTools, t)
+					}
+				}
+			}
+		case "--add-dir":
+			if v, ok := nextVal(); ok && strings.TrimSpace(v) != "" {
+				f.AddDirs = append(f.AddDirs, v)
+			}
+		case "--fast":
+			b := true
+			f.Fast = &b
+		case "--no-fast":
+			b := false
+			f.Fast = &b
+		case "--zdr":
+			b := true
+			f.ZDR = &b
+		case "--no-zdr":
+			b := false
+			f.ZDR = &b
+		case "--no-sandbox":
+			f.NoSandbox = true
+		case "--host-is-sandboxed":
+			f.HostIsSandboxed = true
+		case "--keep-idle":
+			f.KeepIdle = true
+		}
+	}
+	return f
+}
+
+func applyBgSupervisorFlags(f bgSupervisorFlags) {
+	selectedConfig = f.Config
+	selectedBackend = f.Backend
+	fl := map[string]string{}
+	if f.Permission != "" {
+		fl["permission.mode"] = f.Permission
+	}
+	if f.Model != "" {
+		fl["model.default"] = f.Model
+	}
+	if f.MaxTurns != "" {
+		fl["budget.turns"] = f.MaxTurns
+	}
+	if f.MaxBudgetUSD != "" {
+		fl["budget.dollars"] = f.MaxBudgetUSD
+	}
+	if f.Fast != nil {
+		if *f.Fast {
+			fl["routing.fast"] = "true"
+		} else {
+			fl["routing.fast"] = "false"
+		}
+	}
+	if f.ZDR != nil {
+		if *f.ZDR {
+			fl["routing.zdr_only"] = "true"
+		} else {
+			fl["routing.zdr_only"] = "false"
+		}
+	}
+	if f.NoSandbox {
+		fl["sandbox.mode"] = "none"
+	} else if f.HostIsSandboxed {
+		fl["sandbox.mode"] = "host"
+	}
+	flagLayer = fl
+	runAllowedTools = append([]string(nil), f.AllowedTools...)
+	runDisallowedTools = append([]string(nil), f.DisallowedTools...)
+	runAddDirs = append([]string(nil), f.AddDirs...)
+	runAppendSystemPrompt = f.AppendSystemPrompt
+	runSystemPromptFile = f.SystemPromptFile
+}
+
+// validateBgStartZDR enforces MODEL-14 fail-closed BEFORE spawning any detached
+// background supervisor process when ZDR routing is active.
+func validateBgStartZDR(f bgSupervisorFlags) error {
+	zdrOn := zdrOnlyEnabled()
+	if f.ZDR != nil {
+		zdrOn = *f.ZDR
+	}
+	if !zdrOn {
+		return nil
+	}
+	store, _ := account.Load(accountsPath())
+	active, hasActive := account.Account{}, false
+	if store != nil {
+		active, hasActive = store.Active()
+	}
+	choice := resolveBackend(active, hasActive, f.Backend)
+	gwURL, _, gwOpenAI := "", "", false
+	if f.Backend == "gateway" {
+		gwURL, _, gwOpenAI = resolveGatewayEndpoint()
+	}
+	return checkZDRForBackend(true, f.Backend, choice.Mode, gwURL, gwOpenAI)
+}
+
 // cmdBgStart launches a strictly opt-in detached background session supervisor
 // (`gty --bg -p "<prompt>"`, TUI-31, PERF-3).
 func cmdBgStart(inv cli.Invocation, w io.Writer) int {
 	cwd, _ := os.Getwd()
 	return cmdBgStartIn(daemon.DefaultRoot(), cwd, inv, "", nil, w, os.Stderr)
+}
+
+func cmdBgStartWithFlags(tf TopFlags, promptText, permission string, w io.Writer) int {
+	cwd, _ := os.Getwd()
+	f := bgFlagsFromTopFlags(tf, promptText, permission)
+	return cmdBgStartFlagsIn(daemon.DefaultRoot(), cwd, f, "", "", tf.OutputFormat == "json", "", nil, w, os.Stderr)
 }
 
 func cmdBgStartIn(bgRoot, cwd string, inv cli.Invocation, bin string, customArgs []string, w, errW io.Writer) int {
@@ -553,33 +884,32 @@ func cmdBgStartIn(bgRoot, cwd string, inv cli.Invocation, bin string, customArgs
 		parts := leafArgs(inv)
 		promptText = strings.TrimSpace(strings.Join(parts, " "))
 	}
-	if promptText == "" {
+	f := bgFlagsFromInvocation(inv, promptText)
+	return cmdBgStartFlagsIn(bgRoot, cwd, f, inv.Flags["id"], inv.Flags["title"], inv.Bools["json"], bin, customArgs, w, errW)
+}
+
+func cmdBgStartFlagsIn(bgRoot, cwd string, f bgSupervisorFlags, id, title string, asJSON bool, bin string, customArgs []string, w, errW io.Writer) int {
+	if strings.TrimSpace(f.Prompt) == "" {
 		fmt.Fprintln(errW, "gty --bg: a prompt is required (use -p \"<prompt>\" or pass prompt text)")
 		return outcome.ExitUsage
+	}
+	if err := validateBgStartZDR(f); err != nil {
+		return writeBgError(errW, "gty --bg", err)
 	}
 
 	args := customArgs
 	if len(args) == 0 {
-		args = []string{"__bg-supervise", "--prompt", promptText}
-		if p := strings.TrimSpace(inv.Flags["permission"]); p != "" {
-			args = append(args, "--permission", p)
-		}
-		if b := strings.TrimSpace(inv.Flags["backend"]); b != "" {
-			args = append(args, "--backend", b)
-		}
-		if inv.Bools["keep-idle"] {
-			args = append(args, "--keep-idle")
-		}
+		args = buildBgSupervisorArgs(f)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	meta, err := daemon.StartDetached(ctx, bgRoot, daemon.StartOptions{
-		ID:       inv.Flags["id"],
-		Title:    inv.Flags["title"],
+		ID:       id,
+		Title:    title,
 		WorkDir:  cwd,
-		Prompt:   promptText,
+		Prompt:   f.Prompt,
 		Binary:   bin,
 		Args:     args,
 		Redactor: workspaceRedactor(cwd),
@@ -588,7 +918,7 @@ func cmdBgStartIn(bgRoot, cwd string, inv cli.Invocation, bin string, customArgs
 		return writeBgError(errW, "gty --bg", err)
 	}
 
-	if inv.Bools["json"] {
+	if asJSON {
 		enc := json.NewEncoder(w)
 		_ = enc.Encode(meta)
 		return outcome.ExitDone
@@ -938,29 +1268,17 @@ func runBgSupervisor(args []string) int {
 }
 
 func runBgSupervisorWithTurn(args []string, turnOverride daemon.TurnFunc) int {
-	var promptText, permission, backend string
-	var keepIdle bool
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--prompt":
-			if i+1 < len(args) {
-				i++
-				promptText = args[i]
-			}
-		case "--permission":
-			if i+1 < len(args) {
-				i++
-				permission = args[i]
-			}
-		case "--backend":
-			if i+1 < len(args) {
-				i++
-				backend = args[i]
-			}
-		case "--keep-idle":
-			keepIdle = true
+	f := parseBgSupervisorArgs(args)
+	if turnOverride == nil {
+		applyBgSupervisorFlags(f)
+		if !reportConfigProblems(os.Stderr) {
+			return outcome.ExitUsage
 		}
 	}
+	promptText := f.Prompt
+	permission := f.Permission
+	backend := f.Backend
+	keepIdle := f.KeepIdle
 	if permission == "" {
 		permission = defaultPermission()
 	}

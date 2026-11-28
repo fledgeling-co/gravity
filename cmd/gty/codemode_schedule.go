@@ -6,12 +6,14 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fledgeling-co/gravity/internal/codemode"
 	"github.com/fledgeling-co/gravity/internal/config"
 	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/runtime"
 	"github.com/fledgeling-co/gravity/internal/sandbox"
 	"github.com/fledgeling-co/gravity/internal/schedule"
@@ -68,12 +70,13 @@ func NewCodeModeRunner(
 	enabled bool,
 ) *codemode.Runner {
 	cfg := codemode.Config{
-		Enabled:   enabled,
-		Workspace: cwd,
-		Home:      home,
-		Sandbox:   sb,
-		Mode:      policy.Mode(mode),
-		Policy:    pol,
+		Enabled:       enabled,
+		Workspace:     cwd,
+		Home:          home,
+		Sandbox:       sb,
+		Mode:          policy.Mode(mode),
+		Policy:        pol,
+		OuterApproved: true,
 	}
 	if exec != nil {
 		cfg.Redactor = exec.Redactor
@@ -92,6 +95,189 @@ func NewCodeModeRunner(
 		}
 	}
 	return codemode.NewRunner(cfg)
+}
+
+// sessionScheduler binds a schedule.Scheduler strictly to the current active
+// session directory (or in-memory with SessionDir="" when no session exists
+// yet — never a global cross-session directory), stops active tasks on `/clear`
+// (SESS-7), and closes cleanly on exit (PERF-3).
+type sessionScheduler struct {
+	mu           sync.Mutex
+	sessionDirOf func() string
+	maxIter      int
+	red          *redact.Redactor
+	runner       schedule.Runner
+	curDir       string
+	sched        *schedule.Scheduler
+}
+
+func newSessionScheduler(
+	sessionDirOf func() string,
+	maxIter int,
+	red *redact.Redactor,
+	runner schedule.Runner,
+) *sessionScheduler {
+	return &sessionScheduler{
+		sessionDirOf: sessionDirOf,
+		maxIter:      maxIter,
+		red:          red,
+		runner:       runner,
+	}
+}
+
+// Current returns the Scheduler bound to the active session directory, opening
+// or rebinding it lazily if the session changed (e.g. after `/clear` or `/resume`).
+func (h *sessionScheduler) Current() (*schedule.Scheduler, error) {
+	if h == nil {
+		return nil, fmt.Errorf("scheduler is not initialized")
+	}
+	dir := ""
+	if h.sessionDirOf != nil {
+		dir = strings.TrimSpace(h.sessionDirOf())
+	}
+
+	h.mu.Lock()
+	if h.sched != nil && h.curDir == dir {
+		s := h.sched
+		h.mu.Unlock()
+		return s, nil
+	}
+	old := h.sched
+	h.sched = nil
+	h.curDir = ""
+	h.mu.Unlock()
+
+	if old != nil {
+		_ = old.Close()
+	}
+
+	s, err := schedule.New(schedule.Options{
+		SessionDir:    dir,
+		MaxIterations: h.maxIter,
+		Redactor:      h.red,
+		Runner:        h.runner,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	h.mu.Lock()
+	if h.sched != nil {
+		// Another goroutine raced and initialized a scheduler; close ours and reuse theirs.
+		existing := h.sched
+		h.mu.Unlock()
+		_ = s.Close()
+		return existing, nil
+	}
+	h.sched = s
+	h.curDir = dir
+	h.mu.Unlock()
+	return s, nil
+}
+
+// Reset stops all active/paused tasks in the current session scheduler and
+// tears it down so `/clear` (SESS-7) never leaks running timers into the next
+// conversation or resurrects stopped schedules on disk.
+func (h *sessionScheduler) Reset() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	old := h.sched
+	h.sched = nil
+	h.curDir = ""
+	h.mu.Unlock()
+
+	if old != nil {
+		for _, t := range old.List() {
+			if t.Status == schedule.StatusActive || t.Status == schedule.StatusPaused {
+				_, _ = old.Stop(t.ID)
+			}
+		}
+		_ = old.Close()
+	}
+}
+
+// Close tears down the active scheduler on TUI exit without modifying
+// persisted task status so resuming the same session later can reload them.
+func (h *sessionScheduler) Close() error {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	old := h.sched
+	h.sched = nil
+	h.curDir = ""
+	h.mu.Unlock()
+	if old != nil {
+		return old.Close()
+	}
+	return nil
+}
+
+// newSessionScheduleRunner builds a schedule.Runner that honours live TUI
+// `/zdr` (fail-closed MODEL-14), live `/fast` routing, live `/model` / `/mode`,
+// and live `/add-dir` workspace roots on every firing iteration.
+func newSessionScheduleRunner(
+	workDir string,
+	backend string,
+	modelOf, modeOf func() string,
+	fastOf, zdrOf func() bool,
+	checkZDR func() error,
+	extraDirsOf func() []string,
+	prepare func(cwd, modelID string, mode runtime.PermissionMode, backend string, ov loopOverrides) (*runtime.Loop, *runtime.Environment, int),
+) schedule.Runner {
+	if prepare == nil {
+		prepare = prepareLoopWithOverrides
+	}
+	return func(sctx context.Context, task schedule.Task) (schedule.RunResult, error) {
+		zdrOn := zdrOf != nil && zdrOf()
+		if zdrOn && checkZDR != nil {
+			if err := checkZDR(); err != nil {
+				return schedule.RunResult{}, err
+			}
+		}
+		ov := loopOverrides{}
+		if fastOf != nil {
+			fv := fastOf()
+			ov.fast = &fv
+		}
+		if zdrOf != nil {
+			zv := zdrOf()
+			ov.zdr = &zv
+		}
+		if extraDirsOf != nil {
+			ov.extraDirs = extraDirsOf()
+			ov.hasExtraDirs = true
+		}
+		modelID := defaultModel
+		if modelOf != nil && strings.TrimSpace(modelOf()) != "" {
+			modelID = modelOf()
+		}
+		mode := runtime.ModeAsk
+		if modeOf != nil && strings.TrimSpace(modeOf()) != "" {
+			mode = runtime.PermissionMode(modeOf())
+		}
+		l, env, code := prepare(workDir, modelID, mode, backend, ov)
+		if code != 0 || l == nil {
+			return schedule.RunResult{}, fmt.Errorf("scheduled run could not start loop (exit %d)", code)
+		}
+		if env != nil {
+			defer env.Close()
+		}
+		res, err := l.Run(sctx, task.Prompt)
+		if err != nil {
+			return schedule.RunResult{}, err
+		}
+		if res.Err != nil {
+			return schedule.RunResult{}, res.Err
+		}
+		var costUSD float64
+		if l.Price != nil {
+			costUSD = res.Usage.Cost(*l.Price)
+		}
+		return schedule.RunResult{Output: res.Text, CostUSD: costUSD}, nil
+	}
 }
 
 // HandleScheduleCommand implements the `/schedule` slash command surface

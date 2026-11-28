@@ -52,6 +52,11 @@ type Config struct {
 	// Mode and Policy gate both outer shell scripts and every nested RPC tool call.
 	Mode   policy.Mode
 	Policy policy.Policy
+	// OuterApproved indicates the host runtime gate already obtained explicit
+	// user approval for this outer code_mode_exec invocation (e.g. ask/accept-edits
+	// approval dialog). ModePlan, explicit policy.Deny, OS sandboxing, and nested
+	// RPC policy checks remain strictly enforced even when OuterApproved is true.
+	OuterApproved bool
 	// Redactor scrubs all script and nested tool outputs (SEC-2).
 	Redactor *redact.Redactor
 	// ArtifactDir receives overflow logs when output exceeds 32 KB (TOOL-4).
@@ -310,7 +315,11 @@ func (r *Runner) runShell(ctx context.Context, srv *RPCServer, wsReal, homeReal,
 		pMode = policy.ModeAsk
 	}
 	dec := pMode.PermitCommand(r.cfg.Policy, policy.Action{Tool: "run_command", Command: script})
-	if dec != policy.Allow {
+	if dec == policy.Deny || pMode == policy.ModePlan {
+		return ExecResult{}, errs.New(errs.ReasonPolicyApprovalRequired,
+			fmt.Sprintf("code mode shell script refused by policy (%s in %s mode)", dec, pMode), nil)
+	}
+	if dec != policy.Allow && !r.cfg.OuterApproved {
 		return ExecResult{}, errs.New(errs.ReasonPolicyApprovalRequired,
 			fmt.Sprintf("code mode shell script refused by policy (%s in %s mode)", dec, pMode), nil)
 	}

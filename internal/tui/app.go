@@ -66,11 +66,12 @@ type voiceTranscribedMsg struct {
 	err  error
 }
 
-// mediaClipboardMsg delivers the result of an explicit on-demand Ctrl+V
-// clipboard image capture (MM-1).
+// mediaClipboardMsg delivers the raw bytes from an explicit on-demand Ctrl+V
+// clipboard image capture (MM-1). The bytes are added to m.mediaTray on the
+// Bubble Tea Update loop so no background goroutine mutates model state.
 type mediaClipboardMsg struct {
-	att MediaAttachment
-	err error
+	data []byte
+	err  error
 }
 
 // MediaTurnController is an optional extension of TurnController that accepts
@@ -1017,8 +1018,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m.flush(nil)
 		}
+		if m.mediaTray == nil {
+			return m.flush(nil)
+		}
+		att, err := m.mediaTray.AddBytes(msg.data, "clipboard")
+		if err != nil {
+			m.note("paste media: " + err.Error())
+			if m.toasts != nil {
+				_, tcmd := m.toasts.Warn(err.Error())
+				return m.flush(tcmd)
+			}
+			return m.flush(nil)
+		}
 		if m.toasts != nil {
-			_, tcmd := m.toasts.Success("attached " + msg.att.Label)
+			_, tcmd := m.toasts.Success("attached " + att.Label)
 			return m.flush(tcmd)
 		}
 		return m.flush(nil)
@@ -1217,12 +1230,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return mm.(Model), cmd
 	}
 	if msg.Type == tea.KeyCtrlV && !m.showKeyEntry() && m.mediaTray != nil {
-		tray := m.mediaTray
+		cfg := m.mediaTray.Config()
 		return m, func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			att, err := tray.PasteClipboard(ctx)
-			return mediaClipboardMsg{att: att, err: err}
+			data, _, err := ReadClipboardImage(ctx, cfg)
+			return mediaClipboardMsg{data: data, err: err}
 		}
 	}
 	if msg.Type == tea.KeyCtrlR && !m.showKeyEntry() {
@@ -1333,6 +1346,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		case m.ta.Value() == "" && m.promptQueue != nil && m.promptQueue.Len() > 0:
 			if dropped, ok := m.promptQueue.CancelLast(); ok {
 				delete(m.queuedPastes, dropped.ID)
+				delete(m.queuedMedia, dropped.ID)
 				if m.toasts != nil {
 					_, tcmd := m.toasts.Info("cancelled queued prompt: " + truncate(dropped.Text, 40))
 					return m, tcmd
@@ -1705,7 +1719,6 @@ func (m Model) submitOrQueuePrompt(text string) (Model, tea.Cmd) {
 	var attachments []MediaAttachment
 	if m.mediaTray != nil && m.mediaTray.Count() > 0 {
 		attachments = m.mediaTray.Attachments()
-		m.mediaTray.Clear()
 	}
 	if m.running {
 		if m.promptQueue == nil {
@@ -1728,6 +1741,9 @@ func (m Model) submitOrQueuePrompt(text string) (Model, tea.Cmd) {
 				m.queuedMedia = map[int][]MediaAttachment{}
 			}
 			m.queuedMedia[id] = attachments
+			if m.mediaTray != nil {
+				m.mediaTray.Clear()
+			}
 		}
 		m.ta.Reset()
 		if m.vim != nil {
@@ -1743,9 +1759,7 @@ func (m Model) submitOrQueuePrompt(text string) (Model, tea.Cmd) {
 		}
 		return m, tcmd
 	}
-	pastes := m.pastes
-	m.pastes = nil
-	return m.runPromptWithMedia(text, pastes, attachments, true)
+	return m.runPromptWithMedia(text, m.pastes, attachments, true)
 }
 
 func (m Model) openAgentsDash() (tea.Model, tea.Cmd) {
@@ -1951,14 +1965,11 @@ func (m *Model) finishBtw(body string) {
 // `@file` attachments, and queued `!!cmd` notes strictly into user-turn content
 // (preserving CTX-1 byte-stable system prefix), and starts the turn.
 func (m Model) runPrompt(text string) (Model, tea.Cmd) {
-	pastes := m.pastes
-	m.pastes = nil
 	var attachments []MediaAttachment
 	if m.mediaTray != nil && m.mediaTray.Count() > 0 {
 		attachments = m.mediaTray.Attachments()
-		m.mediaTray.Clear()
 	}
-	return m.runPromptWithMedia(text, pastes, attachments, true)
+	return m.runPromptWithMedia(text, m.pastes, attachments, true)
 }
 
 func (m Model) runPromptWithMedia(text string, pastes []string, attachments []MediaAttachment, clearInput bool) (Model, tea.Cmd) {
@@ -2004,9 +2015,6 @@ func (m Model) runPromptWithMedia(text string, pastes []string, attachments []Me
 			DefaultAttachmentFileBytes, DefaultAttachmentTotalBytes,
 		)
 		if err != nil {
-			if clearInput {
-				m.pastes = pastes // restore pastes for the still-open draft
-			}
 			m.note("file attachment refused: " + err.Error())
 			if m.toasts != nil {
 				_, tcmd := m.toasts.Error(err.Error())
@@ -2033,6 +2041,10 @@ func (m Model) runPromptWithMedia(text string, pastes []string, attachments []Me
 	}
 	m.entries = append(m.entries, entry{kind: entUser, text: displayPrompt})
 	if clearInput {
+		m.pastes = nil
+		if m.mediaTray != nil && len(attachments) > 0 {
+			m.mediaTray.Clear()
+		}
 		m.ta.Reset()
 		if m.vim != nil {
 			m.vim.ResetForNewPrompt()

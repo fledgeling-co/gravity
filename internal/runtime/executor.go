@@ -165,7 +165,7 @@ func (e *Executor) Execute(ctx context.Context, call model.FunctionCall) ToolRes
 	res := e.execute(ctx, call)
 	if e.Rescan != nil {
 		switch call.Name {
-		case "edit", "write_to_file", "run_command", "command_status":
+		case "edit", "write_to_file", "run_command", "command_status", codemode.ToolName:
 			e.Rescan()
 		}
 	}

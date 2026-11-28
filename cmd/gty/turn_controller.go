@@ -209,13 +209,7 @@ func (tc *tuiTurnController) StartWithMedia(rctx context.Context, promptText str
 		if _, label, ok := narrowRule(call); ok {
 			ev.Rule = label
 		}
-		if call.Name == "run_command" {
-			ev.Subject = sanitizeApproval(argOf(call, "command"))
-			ev.Detail = commandDetail(call, tc.cwd)
-		} else {
-			ev.Subject = sanitizeApproval(argOf(call, "path"))
-			ev.Preview = tr.preview(call)
-		}
+		populateApprovalEvent(&ev, call, tc.cwd, tr)
 		if !sendEv(ev) {
 			return false
 		}

@@ -431,15 +431,7 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 		if _, label, ok := narrowRule(call); ok {
 			ev.Rule = label
 		}
-		if call.Name == "run_command" {
-			ev.Subject = sanitizeApproval(argOf(call, "command"))
-			ev.Detail = commandDetail(call, cwd)
-		} else {
-			ev.Subject = sanitizeApproval(argOf(call, "path"))
-			if tr != nil {
-				ev.Preview = tr.preview(call)
-			}
-		}
+		populateApprovalEvent(&ev, call, cwd, tr)
 		ch <- ev
 		d := <-reply
 		if d == tui.ApproveAndRule {
@@ -464,7 +456,7 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 		curExtraKey = ""
 		mu.Unlock()
 	}
-	convo.setOnClear(resetDrive)
+	convo.addOnClear(resetDrive)
 
 	ensureSession := func(rctx context.Context, mode string) (*agydrive.Client, string, error) {
 		mu.Lock()

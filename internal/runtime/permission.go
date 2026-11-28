@@ -148,6 +148,57 @@ func GateCall(mode PermissionMode, pol policy.Policy, c model.FunctionCall) Verd
 			return NeedsApproval
 		}
 	}
+	if c.Name == "code_mode_exec" {
+		script, _ := c.Args["script"].(string)
+		if dec, ok := pol.Evaluate(policy.Action{Tool: c.Name, Command: script}); ok {
+			switch dec {
+			case policy.Deny:
+				return Deny
+			case policy.Allow:
+				if base == NeedsApproval {
+					base = Allow
+				}
+			}
+		}
+		if script != "" {
+			switch policy.Mode(mode).PermitCommand(pol, policy.Action{Tool: "run_command", Command: script}) {
+			case policy.Deny:
+				return Deny
+			case policy.Ask:
+				return NeedsApproval
+			}
+		}
+		// Inspect pipeline steps too so a destructive or denied nested tool
+		// cannot slip past outer gating (POL-4/POL-7).
+		if rawSteps, ok := c.Args["steps"]; ok {
+			var stepMaps []map[string]any
+			switch s := rawSteps.(type) {
+			case []any:
+				for _, item := range s {
+					if m, ok := item.(map[string]any); ok {
+						stepMaps = append(stepMaps, m)
+					}
+				}
+			case []map[string]any:
+				stepMaps = s
+			}
+			for _, sm := range stepMaps {
+				toolName, _ := sm["tool"].(string)
+				stepArgs, _ := sm["args"].(map[string]any)
+				if toolName == "" {
+					continue
+				}
+				v := GateCall(mode, pol, model.FunctionCall{Name: toolName, Args: stepArgs})
+				if v == Deny {
+					return Deny
+				}
+				if v == NeedsApproval && base == Allow {
+					base = NeedsApproval
+				}
+			}
+		}
+		return base
+	}
 	if dec, ok := pol.Evaluate(act); ok {
 		switch dec {
 		case policy.Deny:

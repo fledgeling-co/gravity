@@ -3,13 +3,13 @@
 </p>
 
 <p align="center"><strong>A Claude Code replacement for Gemini, until Google's <code>agy</code> catches up.</strong><br />
-Single-binary Go coding agent built by <a href="https://github.com/lprhodes">Luke Rhodes</a> — inline Bubble Tea TUI, scriptable headless runtime, kernel sandbox, lazy MCP, and ACP server in 10 MiB.</p>
+Single-binary Go coding agent built by <a href="https://github.com/lprhodes">Luke Rhodes</a> — inline Bubble Tea TUI, scriptable headless runtime, kernel sandbox, lazy MCP, and ACP server in 14 MiB.</p>
 
 <p align="center">
   <img alt="Go 1.26+" src="https://img.shields.io/badge/Go-1.26+-2E5AA8">
-  <img alt="10 MiB binary" src="https://img.shields.io/badge/binary-10%20MiB-1A1D24">
-  <img alt="17.3 MiB idle" src="https://img.shields.io/badge/idle%20RSS-17.3%20MiB%20(1%20proc)-1A1D24">
-  <img alt="Tests: 43/43 race pkgs" src="https://img.shields.io/badge/race%20tests-43%2F43%20pkgs-2E7D32">
+  <img alt="14 MiB binary" src="https://img.shields.io/badge/binary-14%20MiB-1A1D24">
+  <img alt="20 MiB idle" src="https://img.shields.io/badge/idle%20RSS-~20%20MiB%20(1%20proc)-1A1D24">
+  <img alt="Tests: 49/49 race pkgs" src="https://img.shields.io/badge/race%20tests-49%2F49%20pkgs-2E7D32">
   <img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-5A6170">
 </p>
 
@@ -28,7 +28,7 @@ Single-binary Go coding agent built by <a href="https://github.com/lprhodes">Luk
 
 `agy` is Google's first-party terminal agent for Gemini 4, and Gemini CLI moved to enterprise-only maintenance in June 2026. On a real developer workstation, `agy` is a 219 MB Go binary that starts in 59 ms / 123.5 MB peak RSS, idles at **341 MB** on its own — and **2,652 MB across 23 processes** when 18 stdio MCP servers are configured — while silently auto-denying shell commands in headless mode.
 
-Gravity keeps the same Go + Bubble Tea stack `agy` uses, without the bloat or black-box stops: **10 MiB** stripped binary, **17.3 MiB** idle in **1 OS process**, kernel-enforced macOS Seatbelt / Linux `bubblewrap` sandboxing by default, fail-closed policy and secret redaction, and deterministic headless exit codes.
+Gravity keeps the same Go + Bubble Tea stack `agy` uses, without the bloat or black-box stops: **14 MiB** stripped binary, **~20 MiB** idle in **1 OS process**, kernel-enforced macOS Seatbelt / Linux `bubblewrap` sandboxing by default, fail-closed policy and secret redaction, and deterministic headless exit codes.
 
 ---
 
@@ -38,9 +38,9 @@ Gravity keeps the same Go + Bubble Tea stack `agy` uses, without the bloat or bl
 
 <img src="assets/icon-speed-256.png" align="left" width="96" alt="Gravity speed and footprint icon" />
 
-### 10 MiB binary, 17.3 MiB idle — one OS process
+### 14 MiB binary, ~20 MiB idle — one OS process
 
-Gravity starts `gty --version` in **6.35 ms** (**14.0 MiB** peak RSS), paints its first interactive TUI frame in **43.8 ms**, holds **17.3 MiB** idle RSS in **1 process** even with 18 MCP servers configured, keeps a 100-turn session under **10.5 MiB** heap, and sustains **0.84 ms p95** streaming keystroke latency. Replacing `glamour` with lazy-initialized `goldmark` + `lipgloss`, starting stdio MCP servers on first use, and bounding GC with `GOMEMLIMIT` are gated on every change by [`scripts/perf-check.sh`](scripts/perf-check.sh).
+Gravity starts `gty --version` in **~7.1 ms** (**~14.5 MiB** peak RSS), paints its first interactive TUI frame in **~44 ms**, holds **~20 MiB** idle RSS in **1 process** even with 18 MCP servers configured, keeps a 100-turn session under **11 MiB** heap, and sustains **<1 ms p95** streaming keystroke latency. Replacing `glamour` with lazy-initialized `goldmark` + `lipgloss`, starting stdio MCP servers and LSPs on first use, and bounding GC with `GOMEMLIMIT` are gated on every change by [`scripts/perf-check.sh`](scripts/perf-check.sh).
 
 <br clear="left" />
 
@@ -84,7 +84,7 @@ All footprint numbers below were measured on macOS Apple Silicon (November 2026)
 
 | CLI Harness | Language | Binary Size | `--version` (median) | Startup Peak RSS | Idle Core RSS | Idle Procs |
 |---|---|---:|---:|---:|---:|---:|
-| **Gravity (`gty 0.1.0-rc2`)** | **Go 1.26** | **10 MB** | **6.35 ms** | **14.0 MB** | **17.3 MB** | **1** |
+| **Gravity (`gty v2.0`)** | **Go 1.26** | **13 MB** | **7.1 ms** | **14.5 MB** | **20.4 MB** | **1** |
 | Claude Code `2.1.330` | TS (native) | 347 MB | 13 ms | 26.1 MB | 247 MB | 1 |
 | Grok Build `1.0.89` | Rust | 182 MB | 11 ms | 20.4 MB | 268 MB | 2 |
 | `agy 1.5.14` | Go 1.26 | 219 MB | 59 ms | 123.5 MB | 341 MB *(2,652 MB w/ 18 MCPs)* | 1 *(23 w/ MCPs)* |

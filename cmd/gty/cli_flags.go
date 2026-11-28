@@ -548,7 +548,7 @@ func isSubcommandToken(tok string) bool {
 	if tok == "" {
 		return false
 	}
-	if tok == "__acp-tools" || tok == "splash" || tok == "completions" || tok == "update" || tok == "worktree" {
+	if tok == "__acp-tools" || tok == "__bg-supervise" || tok == "splash" || tok == "completions" || tok == "update" || tok == "worktree" {
 		return true
 	}
 	_, ok := cli.LookupCommand(tok)

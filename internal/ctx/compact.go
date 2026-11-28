@@ -184,6 +184,12 @@ func cloneContent(c model.Content) model.Content {
 			Thought:          p.Thought,
 			ThoughtSignature: p.ThoughtSignature,
 		}
+		if p.InlineData != nil {
+			cp.InlineData = &model.InlineData{
+				MIMEType: p.InlineData.MIMEType,
+				Data:     p.InlineData.Data,
+			}
+		}
 		if p.FunctionCall != nil {
 			fc := *p.FunctionCall
 			if p.FunctionCall.Args != nil {
@@ -331,12 +337,20 @@ func EstimateTextTokens(s string) int {
 	return (len(s) + 3) / 4
 }
 
+// inlineMediaTokenEstimate is a conservative per-attachment token estimate
+// (~258 tokens, matching Gemini's fixed-tile image/media floor) so multimodal
+// history triggers compaction instead of counting as zero tokens (MM-1, CTX-5).
+const inlineMediaTokenEstimate = 258
+
 // EstimateHistoryTokens estimates token count for a conversation history.
 func EstimateHistoryTokens(contents []model.Content) int {
 	chars := 0
 	for _, c := range contents {
 		for _, p := range c.Parts {
 			chars += len(p.Text)
+			if p.InlineData != nil {
+				chars += inlineMediaTokenEstimate * 4
+			}
 			if p.FunctionCall != nil {
 				chars += len(p.FunctionCall.Name) + 16
 				if len(p.FunctionCall.Args) > 0 {

@@ -53,6 +53,11 @@ func BuildGatewayBody(r Request, stream bool) ([]byte, error) {
 	for _, c := range r.Contents {
 		var text strings.Builder
 		for _, p := range c.Parts {
+			if p.InlineData != nil {
+				return nil, errs.New(errs.ReasonMediaUnsupported,
+					"inline multimodal attachments are not supported on the legacy text-only gateway transport; use --backend=api-key or an OpenAI-compatible gateway URL",
+					map[string]string{"mimeType": p.InlineData.MIMEType})
+			}
 			if p.Text != "" {
 				text.WriteString(p.Text)
 			}

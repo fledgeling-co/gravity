@@ -1099,8 +1099,9 @@ func ResolveMediaChipPalette(caps theme.Caps, mode theme.Mode) MediaChipPalette 
 
 // MediaTray manages pending multimodal image/PDF attachments on a composer
 // draft, preserving sequential chip numbering, removal, sanitization, and
-// responsive WCAG-AA rendering.
+// responsive WCAG-AA rendering. All methods are concurrency-safe under -race.
 type MediaTray struct {
+	mu      sync.Mutex
 	cfg     MediaPasteConfig
 	nextSeq int
 	items   []MediaAttachment
@@ -1111,14 +1112,25 @@ func NewMediaTray(cfg MediaPasteConfig) *MediaTray {
 	return &MediaTray{cfg: cfg}
 }
 
+// Config returns a copy of the tray's MediaPasteConfig for safe off-thread reads
+// (such as on-demand Ctrl+V clipboard capture).
+func (t *MediaTray) Config() MediaPasteConfig {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.cfg
+}
+
 // AddFile validates a local image or PDF path (SBX-3 credential deny + symlink
 // checks + size ceiling + magic bytes) and appends a path-backed MediaAttachment
 // (Data is kept nil so idle/draft RSS remains low per PERF-4).
 func (t *MediaTray) AddFile(path string) (MediaAttachment, error) {
-	canonical, raw, meta, err := ReadValidatedMediaFile(path, t.cfg)
+	cfg := t.Config()
+	canonical, raw, meta, err := ReadValidatedMediaFile(path, cfg)
 	if err != nil {
 		return MediaAttachment{}, err
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.nextSeq++
 	att := MediaAttachment{
 		ID:        fmt.Sprintf("#%d", t.nextSeq),
@@ -1135,7 +1147,8 @@ func (t *MediaTray) AddFile(path string) (MediaAttachment, error) {
 // AddBytes validates raw inline image or PDF bytes (size ceiling + magic bytes
 // + optional filename extension check) and appends an inline MediaAttachment.
 func (t *MediaTray) AddBytes(data []byte, filename string) (MediaAttachment, error) {
-	maxBytes := t.cfg.maxBytes()
+	cfg := t.Config()
+	maxBytes := cfg.maxBytes()
 	if int64(len(data)) > maxBytes {
 		return MediaAttachment{}, mediaTooLargeErr(int64(len(data)), maxBytes)
 	}
@@ -1145,6 +1158,8 @@ func (t *MediaTray) AddBytes(data []byte, filename string) (MediaAttachment, err
 	}
 	buf := make([]byte, len(data))
 	copy(buf, data)
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.nextSeq++
 	att := MediaAttachment{
 		ID:        fmt.Sprintf("#%d", t.nextSeq),
@@ -1167,6 +1182,7 @@ func (t *MediaTray) AddFromPaste(raw string) ([]MediaAttachment, bool, error) {
 	if len(paths) == 0 {
 		return nil, false, nil
 	}
+	cfg := t.Config()
 	type staged struct {
 		canonical string
 		size      int64
@@ -1174,7 +1190,7 @@ func (t *MediaTray) AddFromPaste(raw string) ([]MediaAttachment, bool, error) {
 	}
 	pending := make([]staged, 0, len(paths))
 	for _, p := range paths {
-		canonical, data, meta, err := ReadValidatedMediaFile(p, t.cfg)
+		canonical, data, meta, err := ReadValidatedMediaFile(p, cfg)
 		if err != nil {
 			return nil, true, err
 		}
@@ -1184,6 +1200,8 @@ func (t *MediaTray) AddFromPaste(raw string) ([]MediaAttachment, bool, error) {
 			meta:      meta,
 		})
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	added := make([]MediaAttachment, 0, len(pending))
 	for _, s := range pending {
 		t.nextSeq++
@@ -1203,12 +1221,15 @@ func (t *MediaTray) AddFromPaste(raw string) ([]MediaAttachment, bool, error) {
 // PasteClipboard performs an explicit on-demand clipboard image read and adds
 // the verified image as an inline MediaAttachment.
 func (t *MediaTray) PasteClipboard(ctx context.Context) (MediaAttachment, error) {
-	data, meta, err := ReadClipboardImage(ctx, t.cfg)
+	cfg := t.Config()
+	data, meta, err := ReadClipboardImage(ctx, cfg)
 	if err != nil {
 		return MediaAttachment{}, err
 	}
 	buf := make([]byte, len(data))
 	copy(buf, data)
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.nextSeq++
 	att := MediaAttachment{
 		ID:        fmt.Sprintf("#%d", t.nextSeq),
@@ -1225,6 +1246,8 @@ func (t *MediaTray) PasteClipboard(ctx context.Context) (MediaAttachment, error)
 // Remove deletes the attachment with matching ID (e.g. "#1"). Returns true if
 // an attachment was removed.
 func (t *MediaTray) Remove(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	for i, att := range t.items {
 		if att.ID == id {
 			t.items = append(t.items[:i], t.items[i+1:]...)
@@ -1236,6 +1259,8 @@ func (t *MediaTray) Remove(id string) bool {
 
 // RemoveAt deletes the attachment at 0-based index idx.
 func (t *MediaTray) RemoveAt(idx int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if idx < 0 || idx >= len(t.items) {
 		return false
 	}
@@ -1245,6 +1270,8 @@ func (t *MediaTray) RemoveAt(idx int) bool {
 
 // RemoveLast deletes the most recently added attachment.
 func (t *MediaTray) RemoveLast() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if len(t.items) == 0 {
 		return false
 	}
@@ -1255,15 +1282,23 @@ func (t *MediaTray) RemoveLast() bool {
 // Clear removes all pending attachments and resets chip numbering for the next
 // draft.
 func (t *MediaTray) Clear() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.items = nil
 	t.nextSeq = 0
 }
 
 // Count returns the number of pending attachments.
-func (t *MediaTray) Count() int { return len(t.items) }
+func (t *MediaTray) Count() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.items)
+}
 
 // Attachments returns a defensive copy of pending attachments.
 func (t *MediaTray) Attachments() []MediaAttachment {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if len(t.items) == 0 {
 		return nil
 	}
@@ -1283,7 +1318,7 @@ func (t *MediaTray) Attachments() []MediaAttachment {
 // sanitizing every chip against ANSI/OSC/C0/C1 control sequences (SEC-3) and
 // honoring WCAG-AA light/dark themes and NO_COLOR.
 func (t *MediaTray) Render(width int, caps theme.Caps, mode theme.Mode) string {
-	return RenderMediaChips(t.items, width, caps, mode)
+	return RenderMediaChips(t.Attachments(), width, caps, mode)
 }
 
 // RenderMediaChips formats a slice of MediaAttachment values as compact wrapped
