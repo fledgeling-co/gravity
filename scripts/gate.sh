@@ -53,16 +53,35 @@ go test -race -count=1 -p 4 ./...
 step "prd-gate"
 ./scripts/prd-gate.sh
 
+step "prd-v2-gate"
+./scripts/prd-v2-gate.sh
+
 step "docs-check"
 ./scripts/docs-check.sh
 
 if [ "$quick" -eq 0 ]; then
   step "govulncheck"
+  vuln_out="$(mktemp "${TMPDIR:-/tmp}/gty-govulncheck.XXXXXX")"
+  vuln_rc=0
   if command -v govulncheck >/dev/null 2>&1; then
-    govulncheck ./...
+    govulncheck ./... 2>&1 | tee "$vuln_out" || vuln_rc=${PIPESTATUS[0]}
   else
-    echo "govulncheck not installed on PATH; skipping (install: go install golang.org/x/vuln/cmd/govulncheck@latest)"
+    go run golang.org/x/vuln/cmd/govulncheck@latest ./... 2>&1 | tee "$vuln_out" || vuln_rc=${PIPESTATUS[0]}
   fi
+  if [ "$vuln_rc" -ne 0 ]; then
+    if grep -qiE 'dial tcp|no such host|network is unreachable|temporary failure in name resolution|lookup (vuln\.go\.dev|proxy\.golang\.org)|i/o timeout|TLS handshake timeout' "$vuln_out"; then
+      echo "govulncheck: unable to reach vulnerability database or module proxy (offline/network error; exit $vuln_rc)." >&2
+      echo "govulncheck: re-run with network access, or use './scripts/gate.sh --quick' for offline local checks." >&2
+    elif grep -q 'Standard library' "$vuln_out"; then
+      echo "govulncheck: vulnerabilities detected in Go toolchain $(go version | awk '{print $3}') (exit $vuln_rc)." >&2
+      echo "govulncheck: upgrade your Go toolchain or run with a patched GOTOOLCHAIN (e.g. GOTOOLCHAIN=go1.26.11 ./scripts/gate.sh)." >&2
+    else
+      echo "govulncheck: failed with vulnerabilities or scan error (exit $vuln_rc)." >&2
+    fi
+    rm -f "$vuln_out"
+    exit "$vuln_rc"
+  fi
+  rm -f "$vuln_out"
 
   step "perf-check"
   ./scripts/perf-check.sh
