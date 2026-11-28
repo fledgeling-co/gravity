@@ -1,11 +1,22 @@
 package edit
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
 )
 
 // EDIT-8: diagnostics from a configured language server reach the result, capped.
@@ -44,5 +55,488 @@ func TestLSPMissingServer(t *testing.T) {
 func TestRenderDiagnosticsEmpty(t *testing.T) {
 	if RenderDiagnostics("x.go", nil) != "" {
 		t.Error("no diagnostics renders empty")
+	}
+}
+
+// helperLSPServer returns an LSPServer that re-execs the current test binary
+// running TestHelperLSPProcess (zero compile overhead, works inside Seatbelt).
+func helperLSPServer(langs []string, langID string) LSPServer {
+	return LSPServer{
+		Langs:      langs,
+		Command:    os.Args[0],
+		Args:       []string{"-test.run=^TestHelperLSPProcess$"},
+		LanguageID: langID,
+	}
+}
+
+// TestHelperLSPProcess is a real JSON-RPC 2.0 LSP server invoked as a child
+// process when GO_WANT_LSP_HELPER=1. It implements initialize, didOpen,
+// didChange, definition, references, hover, documentSymbol, publishDiagnostics,
+// server-initiated workspace/configuration requests, shutdown, and exit.
+func TestHelperLSPProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_LSP_HELPER") != "1" {
+		return
+	}
+	r := bufio.NewReader(os.Stdin)
+	out := os.Stdout
+	send := func(v map[string]any) {
+		b, _ := json.Marshal(v)
+		_, _ = fmt.Fprintf(out, "Content-Length: %d\r\n\r\n%s", len(b), b)
+	}
+
+	docs := map[string]string{}
+	srvReqID := 9000
+
+	for {
+		raw, err := readMessage(r)
+		if err != nil {
+			os.Exit(0)
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(raw, &req) != nil {
+			continue
+		}
+		// Ignore responses to our server-initiated requests.
+		if req.Method == "" {
+			continue
+		}
+		var idVal any
+		if len(req.ID) > 0 {
+			_ = json.Unmarshal(req.ID, &idVal)
+		}
+		switch req.Method {
+		case "initialize":
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      idVal,
+				"result": map[string]any{
+					"capabilities": map[string]any{
+						"hoverProvider":          true,
+						"definitionProvider":     true,
+						"referencesProvider":     true,
+						"documentSymbolProvider": true,
+					},
+				},
+			})
+		case "initialized":
+			// Exercise server-initiated request handling so real-world servers
+			// like gopls/pyright never deadlock waiting for a client reply.
+			srvReqID++
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      srvReqID,
+				"method":  "workspace/configuration",
+				"params":  map[string]any{"items": []any{}},
+			})
+		case "textDocument/didOpen":
+			var p struct {
+				TextDocument struct {
+					URI  string `json:"uri"`
+					Text string `json:"text"`
+				} `json:"textDocument"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			docs[p.TextDocument.URI] = p.TextDocument.Text
+			publishHelperDiags(send, p.TextDocument.URI, p.TextDocument.Text)
+		case "textDocument/didChange":
+			var p struct {
+				TextDocument struct {
+					URI string `json:"uri"`
+				} `json:"textDocument"`
+				ContentChanges []struct {
+					Text string `json:"text"`
+				} `json:"contentChanges"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			if len(p.ContentChanges) > 0 {
+				docs[p.TextDocument.URI] = p.ContentChanges[len(p.ContentChanges)-1].Text
+				publishHelperDiags(send, p.TextDocument.URI, docs[p.TextDocument.URI])
+			}
+		case "textDocument/definition":
+			var p struct {
+				TextDocument struct{ URI string } `json:"textDocument"`
+				Position     struct {
+					Line      int `json:"line"`
+					Character int `json:"character"`
+				} `json:"position"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			// Return LocationLink to exercise both LocationLink and 0->1 indexing.
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      idVal,
+				"result": []map[string]any{{
+					"targetUri": p.TextDocument.URI,
+					"targetRange": map[string]any{
+						"start": map[string]any{"line": 0, "character": 0},
+						"end":   map[string]any{"line": 0, "character": 10},
+					},
+					"targetSelectionRange": map[string]any{
+						"start": map[string]any{"line": 2, "character": 5},
+						"end":   map[string]any{"line": 2, "character": 12},
+					},
+				}},
+			})
+		case "textDocument/references":
+			var p struct {
+				TextDocument struct{ URI string } `json:"textDocument"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      idVal,
+				"result": []map[string]any{
+					{
+						"uri": p.TextDocument.URI,
+						"range": map[string]any{
+							"start": map[string]any{"line": 2, "character": 5},
+							"end":   map[string]any{"line": 2, "character": 12},
+						},
+					},
+					{
+						"uri": p.TextDocument.URI,
+						"range": map[string]any{
+							"start": map[string]any{"line": 4, "character": 1},
+							"end":   map[string]any{"line": 4, "character": 8},
+						},
+					},
+				},
+			})
+		case "textDocument/hover":
+			var p struct {
+				TextDocument struct{ URI string } `json:"textDocument"`
+				Position     struct {
+					Line      int `json:"line"`
+					Character int `json:"character"`
+				} `json:"position"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			txt := docs[p.TextDocument.URI]
+			val := fmt.Sprintf("pid=%d line=%d col=%d func Greet(name string) string", os.Getpid(), p.Position.Line, p.Position.Character)
+			if strings.Contains(txt, "CHECK_ENV_KEY") {
+				val = "GEMINI_API_KEY=" + os.Getenv("GEMINI_API_KEY")
+			} else if idx := strings.Index(txt, "READ_PATH:"); idx >= 0 {
+				target := strings.TrimSpace(strings.SplitN(txt[idx+len("READ_PATH:"):], "\n", 2)[0])
+				b, rerr := os.ReadFile(target)
+				if rerr != nil {
+					val = "READ_ERR:" + rerr.Error()
+				} else {
+					val = "READ_OK:" + string(b)
+				}
+			} else if strings.Contains(txt, "LEAK_SECRET") {
+				val = "token=ghp_1234567890abcdefghij1234567890 custom=TOPSECRET_VALUE_999"
+			}
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      idVal,
+				"result": map[string]any{
+					"contents": map[string]any{"kind": "markdown", "value": val},
+				},
+			})
+		case "textDocument/documentSymbol":
+			send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      idVal,
+				"result": []map[string]any{{
+					"name": "Server",
+					"kind": 23, // struct
+					"range": map[string]any{
+						"start": map[string]any{"line": 1, "character": 0},
+						"end":   map[string]any{"line": 6, "character": 1},
+					},
+					"selectionRange": map[string]any{
+						"start": map[string]any{"line": 1, "character": 5},
+						"end":   map[string]any{"line": 1, "character": 11},
+					},
+					"children": []map[string]any{{
+						"name": "Handle",
+						"kind": 6, // method
+						"range": map[string]any{
+							"start": map[string]any{"line": 3, "character": 0},
+							"end":   map[string]any{"line": 5, "character": 1},
+						},
+						"selectionRange": map[string]any{
+							"start": map[string]any{"line": 3, "character": 15},
+							"end":   map[string]any{"line": 3, "character": 21},
+						},
+					}},
+				}},
+			})
+		case "shutdown":
+			send(map[string]any{"jsonrpc": "2.0", "id": idVal, "result": nil})
+		case "exit":
+			os.Exit(0)
+		}
+	}
+}
+
+func publishHelperDiags(send func(map[string]any), uri, text string) {
+	diags := []map[string]any{}
+	if strings.Contains(text, "BROKEN") {
+		msg := fmt.Sprintf("pid=%d undefined: BROKEN", os.Getpid())
+		if strings.Contains(text, "DIAG_SECRET") {
+			msg += " ghp_1234567890abcdefghij1234567890"
+		}
+		diags = append(diags, map[string]any{
+			"range": map[string]any{
+				"start": map[string]any{"line": 2, "character": 4},
+				"end":   map[string]any{"line": 2, "character": 10},
+			},
+			"severity": 1,
+			"message":  msg,
+			"source":   "helperlsp",
+		})
+	}
+	send(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "textDocument/publishDiagnostics",
+		"params": map[string]any{
+			"uri":         uri,
+			"diagnostics": diags,
+		},
+	})
+}
+
+// EDIT-11 & PERF-3: LSPPool starts zero processes before first use, reuses a
+// warm server across calls, reaps idle servers after IdleTimeout, and re-spawns
+// cleanly on next use.
+func TestLSPPoolLazyZeroIdleAndIdleReaper(t *testing.T) {
+	ws := t.TempDir()
+	goFile := filepath.Join(ws, "main.go")
+	if err := os.WriteFile(goFile, []byte("package main\n\nfunc main() { BROKEN() }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	pool := NewLSPPool(LSPPoolConfig{
+		WorkspaceRoot: ws,
+		Servers:       []LSPServer{helperLSPServer([]string{".go"}, "go")},
+		Sandbox:       LSPSandboxOptions{Enforce: false},
+		IdleTimeout:   5 * time.Minute,
+		SweepInterval: 20 * time.Millisecond,
+		BaseEnv:       append(os.Environ(), "GO_WANT_LSP_HELPER=1"),
+		Now:           nowFn,
+	})
+	defer pool.Close()
+
+	// Zero active servers before first use (PERF-3).
+	if active := pool.ActiveServers(); len(active) != 0 {
+		t.Fatalf("expected 0 active servers before first use, got %v", active)
+	}
+
+	// First use spawns lazily.
+	r1, err := pool.Query(context.Background(), LSPQueryRequest{
+		Action: LSPActionHover, Path: "main.go", Line: 1, Col: 1,
+	})
+	if err != nil {
+		t.Fatalf("first Query: %v", err)
+	}
+	if len(pool.ActiveServers()) != 1 {
+		t.Fatalf("expected 1 active server after first use, got %v", pool.ActiveServers())
+	}
+
+	// Second call reuses the exact same LSP child process (same pid=...).
+	r2, err := pool.Query(context.Background(), LSPQueryRequest{
+		Action: LSPActionHover, Path: "main.go", Line: 1, Col: 1,
+	})
+	if err != nil {
+		t.Fatalf("second Query: %v", err)
+	}
+	if r1.Hover != r2.Hover {
+		t.Fatalf("expected warm server reuse (same pid): %q vs %q", r1.Hover, r2.Hover)
+	}
+
+	// Advance clock past IdleTimeout; background reaper stops the child cleanly.
+	advance(6 * time.Minute)
+	deadline := time.Now().Add(2 * time.Second)
+	for len(pool.ActiveServers()) != 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if active := pool.ActiveServers(); len(active) != 0 {
+		t.Fatalf("idle server was not reaped: %v", active)
+	}
+
+	// Next call lazily spawns a fresh LSP child (different pid=...).
+	r3, err := pool.Query(context.Background(), LSPQueryRequest{
+		Action: LSPActionHover, Path: "main.go", Line: 1, Col: 1,
+	})
+	if err != nil {
+		t.Fatalf("third Query after reap: %v", err)
+	}
+	if r3.Hover == r1.Hover {
+		t.Fatalf("expected fresh LSP child PID after idle reap, both got %q", r3.Hover)
+	}
+	if err := pool.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if active := pool.ActiveServers(); len(active) != 0 {
+		t.Fatalf("expected 0 active servers after Close, got %v", active)
+	}
+}
+
+// SBX-6: LSPPool fails closed with SANDBOX_UNAVAILABLE when sandbox is
+// unavailable or StatePartial (in-process Landlock), strips Gravity API keys,
+// and confines LSP children inside live macOS Seatbelt (blocking ~/.ssh reads).
+func TestLSPPoolSandboxEnforcementAndLiveSeatbelt(t *testing.T) {
+	ws := t.TempDir()
+	goFile := filepath.Join(ws, "main.go")
+	if err := os.WriteFile(goFile, []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		outcome sandbox.Outcome
+	}{
+		{"unavailable", sandbox.Outcome{State: sandbox.StateNone, CommandsAllowed: false}},
+		{"state_partial_landlock", sandbox.Outcome{State: sandbox.StatePartial, CommandsAllowed: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := NewLSPPool(LSPPoolConfig{
+				WorkspaceRoot: ws,
+				Servers:       []LSPServer{helperLSPServer([]string{".go"}, "go")},
+				Sandbox: LSPSandboxOptions{
+					Enforce:   true,
+					Outcome:   tc.outcome,
+					Workspace: ws,
+					Home:      t.TempDir(),
+				},
+				BaseEnv: append(os.Environ(), "GO_WANT_LSP_HELPER=1"),
+			})
+			defer pool.Close()
+
+			_, err := pool.Query(context.Background(), LSPQueryRequest{
+				Action: LSPActionSymbols, Path: "main.go",
+			})
+			var ge *errs.Error
+			if !errors.As(err, &ge) || ge.Reason != errs.ReasonSandboxUnavailable {
+				t.Fatalf("%s: err = %v, want SANDBOX_UNAVAILABLE", tc.name, err)
+			}
+			if len(pool.ActiveServers()) != 0 {
+				t.Fatalf("%s: refused server left active entries", tc.name)
+			}
+		})
+	}
+
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	if _, err := exec.LookPath("sandbox-exec"); err != nil {
+		t.Skip("sandbox-exec not present")
+	}
+
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sbxWS := filepath.Join(base, "ws")
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	_ = os.MkdirAll(sbxWS, 0o755)
+	_ = os.MkdirAll(filepath.Join(realHome, ".ssh"), 0o700)
+	_ = os.Symlink(realHome, linkHome)
+
+	secretFile := filepath.Join(realHome, ".ssh", "id_ed25519")
+	_ = os.WriteFile(secretFile, []byte("LSP-SSH-SECRET"), 0o600)
+
+	// 1. Check GEMINI_API_KEY stripped inside Seatbelt.
+	envFile := filepath.Join(sbxWS, "env.go")
+	_ = os.WriteFile(envFile, []byte("// CHECK_ENV_KEY\npackage main\n"), 0o644)
+	// 2. Check ~/.ssh/id_ed25519 read denied inside Seatbelt even via symlinked Home.
+	sshFile := filepath.Join(sbxWS, "ssh.go")
+	_ = os.WriteFile(sshFile, []byte("// READ_PATH:"+secretFile+"\npackage main\n"), 0o644)
+
+	pool := NewLSPPool(LSPPoolConfig{
+		WorkspaceRoot: sbxWS,
+		Servers:       []LSPServer{helperLSPServer([]string{".go"}, "go")},
+		Sandbox: LSPSandboxOptions{
+			Enforce:   true,
+			Outcome:   sandbox.Outcome{State: sandbox.StateBwrap, CommandsAllowed: true},
+			Workspace: sbxWS,
+			Home:      linkHome, // symlinked home tests canonicalization in wrapLSPCommand!
+		},
+		BaseEnv: append(os.Environ(), "GO_WANT_LSP_HELPER=1", "GEMINI_API_KEY=super-secret-gemini-key"),
+	})
+	defer pool.Close()
+
+	envRes, err := pool.Query(context.Background(), LSPQueryRequest{
+		Action: LSPActionHover, Path: "env.go", Line: 1, Col: 1,
+	})
+	if err != nil {
+		t.Fatalf("sandboxed hover (env check) failed: %v", err)
+	}
+	if envRes.Hover != "GEMINI_API_KEY=" {
+		t.Fatalf("GEMINI_API_KEY leaked to LSP child: %q", envRes.Hover)
+	}
+
+	sshRes, err := pool.Query(context.Background(), LSPQueryRequest{
+		Action: LSPActionHover, Path: "ssh.go", Line: 1, Col: 1,
+	})
+	if err != nil {
+		t.Fatalf("sandboxed hover (ssh check) failed: %v", err)
+	}
+	if strings.Contains(sshRes.Hover, "LSP-SSH-SECRET") || !strings.HasPrefix(sshRes.Hover, "READ_ERR:") {
+		t.Fatalf("SBX-6 ESCAPE: LSP child read ~/.ssh/id_ed25519: %q", sshRes.Hover)
+	}
+}
+
+func TestLSPPoolConcurrentQueriesRace(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "a.go"), []byte("package a\n\nfunc Foo() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "b.go"), []byte("package a\n\nfunc Bar() { BROKEN() }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pool := NewLSPPool(LSPPoolConfig{
+		WorkspaceRoot: ws,
+		Servers:       []LSPServer{helperLSPServer([]string{".go"}, "go")},
+		Sandbox:       LSPSandboxOptions{Enforce: false},
+		BaseEnv:       append(os.Environ(), "GO_WANT_LSP_HELPER=1"),
+	})
+	defer pool.Close()
+
+	var wg sync.WaitGroup
+	errsCh := make(chan error, 16)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ctx := context.Background()
+			if i%2 == 0 {
+				if _, err := pool.Query(ctx, LSPQueryRequest{Action: LSPActionSymbols, Path: "a.go"}); err != nil {
+					errsCh <- err
+				}
+			} else {
+				if _, err := pool.Query(ctx, LSPQueryRequest{Action: LSPActionDiagnostics, Path: "b.go"}); err != nil {
+					errsCh <- err
+				}
+			}
+			if _, err := pool.Query(ctx, LSPQueryRequest{Action: LSPActionDefinition, Path: "a.go", Line: 3, Col: 6}); err != nil {
+				errsCh <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errsCh)
+	for err := range errsCh {
+		t.Fatalf("concurrent query failed: %v", err)
 	}
 }
