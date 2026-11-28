@@ -1,13 +1,13 @@
 {
   "project": "gravity",
-  "updated": "2026-11-27T23:40:00+11:00",
+  "updated": "2026-11-28T14:21:00+11:00",
   "verdict": {
     "token": "done",
-    "number": "19 of 19",
-    "unit": "all local v1 / 0.1.0-rc1 work and live verification complete (benchmarks/evals parked by owner)",
-    "headline": "Local 0.1.0-rc1 complete and fully verified — removed agyident/PII, added WCAG-AA light theme, docs/privacy.md, CI workflow, Seatbelt OS escape tests, persisted ceilings, MCP notification ID correlation, 0 staticcheck warnings, full live dual-backend + PTY TUI verification, and re-notarized DMG (fe76703a).",
-    "run_label": "local 0.1.0-rc1 complete (6 decision panels; benchmarks parked)",
-    "head_sha": "a8e0b9c"
+    "number": "20 of 20",
+    "unit": "all local v1 / 0.1.0-rc1 work, 7-panel security/runtime remediation, and live verification complete (benchmarks/evals parked by owner)",
+    "headline": "Local 0.1.0-rc1 hardened and verified — Panel #7 (3-0 Option A) uncovered 13 real security/runtime gaps, all 13 fixed with live adversarial tests (SBX-6 sandboxed MCP/hooks, fail-closed MCP/delegate/policy/config, symlink-safe grep, SBPL raw regex fix, drive-agy POL-3 reviewer, balanced history/compaction, cancel-safe MCP, real verification gate), 43/43 race tests green, 7/7 perf budgets green, and DMG re-notarized (b0b0a50a).",
+    "run_label": "local 0.1.0-rc1 hardened (7 decision panels; benchmarks parked)",
+    "head_sha": "e2df702"
   },
   "tasks": [
     {
@@ -142,8 +142,8 @@
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "a8e0b9c",
-      "note": "dist/gravity-0.1.0-rc1-darwin-arm64.dmg notarized Accepted (fe76703a), stapled, SPDX-2.3 SBOM (22 pkgs), release-check PASS"
+      "version": "e2df702",
+      "note": "dist/gravity-0.1.0-rc1-darwin-arm64.dmg notarized Accepted (b0b0a50a), stapled, SPDX-2.3 SBOM (22 pkgs), release-check PASS"
     },
     {
       "id": "Bench & Harbor",
@@ -156,12 +156,21 @@
     },
     {
       "id": "Decision panels",
-      "title": "Resolve all remaining design/product questions via 6 /decision-panel runs",
+      "title": "Resolve all remaining design/product/audit questions via 7 /decision-panel runs",
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "a8e0b9c",
-      "note": "6 validated HTML decision pages + archived transcripts (18 total in docs/decisions/): trademark, DMG/M0, PERF-1, RC cut, agyident removal (3-1 B), v1 open gaps (3-1 E)"
+      "version": "e2df702",
+      "note": "7 validated HTML decision pages + archived transcripts (19 total in docs/decisions/): trademark, DMG/M0, PERF-1, RC cut, agyident removal (3-1 B), v1 open gaps (3-1 E), codebase & test audit (3-0 A)"
+    },
+    {
+      "id": "Panel #7 audit",
+      "title": "Remediate all 13 security, isolation & runtime defects uncovered by Panel #7",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "e2df702",
+      "note": "refused untrusted repo .gravity/mcp.json + SBX-6 Seatbelt MCP & hook wrapping; fail-closed MCP/mcp_invoke/delegate gating; Sensitive config keys + reject negative budgets; symlink-safe grep/find; git global flags/rebase/sh -c deny recursion; drive-agy POL-3 reviewer; plugin traversal block; SBPL raw regex fix; keyring CR/LF/Linux error fix; balanced decline/compaction history; cancel-safe MCP reader; real passing verification gate"
     },
     {
       "id": "Ship docs",
@@ -178,20 +187,20 @@
       "origin": "planned",
       "stage": "being checked",
       "outcome": "done",
-      "version": "a8e0b9c",
-      "note": "10 MiB stripped binary (sha256 2124753c) installed atomically to ~/.local/bin/gty and ~/go/bin/gty"
+      "version": "e2df702",
+      "note": "10 MiB stripped binary (sha256 66f6b3e0) installed atomically to ~/.local/bin/gty and ~/go/bin/gty"
     }
   ],
   "gates": [
     { "name": "Everything builds cleanly", "command": "go build ./...", "exit_code": 0, "counts": "44/44", "state": "done", "kind": "build" },
-    { "name": "Full race test suite passes", "command": "go test -race ./... (43 pkgs) + targeted re-run after final edits", "exit_code": 0, "counts": "43/43", "state": "done", "kind": "tests" },
+    { "name": "Full uncached race test suite", "command": "go test -race -count=1 -p 4 ./...", "exit_code": 0, "counts": "43/43", "state": "done", "kind": "tests" },
     { "name": "Static analysis & CI lint clean", "command": "go vet ./... && staticcheck@v0.8.2 ./... && gofmt && actionlint", "exit_code": 0, "counts": "0 warnings", "state": "done", "kind": "types" },
-    { "name": "macOS Seatbelt kernel escape suite", "command": "go test -race -v ./internal/sandbox/ (TestSeatbeltEnforcesBoundariesLive)", "exit_code": 0, "counts": "5/5 boundaries", "state": "done", "kind": "security" },
+    { "name": "macOS Seatbelt kernel escape suite", "command": "TestSeatbeltEnforcesBoundariesLive + TestDialServerSandboxedEnforcesSBX6 + TestSandboxedHookCannotReadSSH", "exit_code": 0, "counts": "9/9 boundaries", "state": "done", "kind": "security" },
     { "name": "TUI visual scenarios pass", "command": "scripts/tui-shots/run.sh", "exit_code": 0, "counts": "40/40", "state": "done", "kind": "design" },
     { "name": "All requirements & docs tracked", "command": "scripts/prd-gate.sh && scripts/docs-check.sh", "exit_code": 0, "counts": "211/211", "state": "done", "kind": "sign-off" },
     { "name": "Live performance budgets", "command": "scripts/perf-check.sh + TestPERF4/5/6", "exit_code": 0, "counts": "7/7 budgets", "state": "done", "kind": "perf" },
-    { "name": "Signed & notarized macOS DMG", "command": "scripts/make-macos-dmg.sh && scripts/release-check.sh dist", "exit_code": 0, "counts": "Accepted + stapled (fe76703a)", "state": "done", "kind": "release" },
-    { "name": "Live dual-backend & PTY TUI E2E", "command": "CLI 26-group matrix + 11-part live API-key matrix + light-theme PTY TUI + post-cleanup MODEL-9", "exit_code": 0, "counts": "34/34", "state": "done", "kind": "security" }
+    { "name": "Signed & notarized macOS DMG", "command": "scripts/make-macos-dmg.sh && scripts/release-check.sh dist", "exit_code": 0, "counts": "Accepted + stapled (b0b0a50a)", "state": "done", "kind": "release" },
+    { "name": "Live dual-backend & hardened MCP E2E", "command": "CLI 26-group + 11-part API-key + hardened repo-MCP refusal/sandboxed echo + light PTY TUI + MODEL-9", "exit_code": 0, "counts": "35/35", "state": "done", "kind": "security" }
   ],
   "armed": [
     { "check": "The tool service behaves to spec", "mutation": "ignored the caller's version, hid a tool error, named a tool wrong", "case_reddened": "the matching checks failed", "red": 3, "green": 10, "sha": "0de8f20", "armed": true },
@@ -229,15 +238,15 @@
   ],
   "roadmap": [],
   "artifacts": [
-    { "path": "docs/decisions/2026-11-27-agyident-embedded-prompt-and-pii.html", "kind": "html", "contains": "Panel #5 (3-1 Option B): removed embedded Google prompt, 76 personal paths, and subscription.present_as_agy.", "open_first": true },
+    { "path": "docs/decisions/2026-11-28-codebase-and-test-audit.html", "kind": "html", "contains": "Panel #7 (3-0 Option A): codebase & test audit uncovering 13 verified security/isolation/runtime defects, all fixed with adversarial tests.", "open_first": true },
+    { "path": "docs/decisions/2026-11-27-agyident-embedded-prompt-and-pii.html", "kind": "html", "contains": "Panel #5 (3-1 Option B): removed embedded Google prompt, 76 personal paths, and subscription.present_as_agy.", "open_first": false },
     { "path": "docs/decisions/2026-11-27-v1-remaining-open-questions.html", "kind": "html", "contains": "Panel #6 (3-1 Option E): privacy doc, WCAG-AA light theme, persisted ceilings, MCP notification IDs, and post-1.0 deferrals.", "open_first": false },
     { "path": "docs/privacy.md", "kind": "md", "contains": "PRIV-1 disclosure of every network destination, local state file/mode, and full purge instructions.", "open_first": false },
-    { "path": "docs/wiring-status.md", "kind": "md", "contains": "Honest map of every wired capability, live dual-backend verifications, and parked benchmarks.", "open_first": false },
-    { "path": "docs/traceability.md", "kind": "md", "contains": "All 211 PRD requirements mapped to code and test evidence.", "open_first": false }
+    { "path": "docs/wiring-status.md", "kind": "md", "contains": "Honest map of every wired capability, live dual-backend verifications, and parked benchmarks.", "open_first": false }
   ],
   "git": {
     "branch": "main",
-    "commits_ahead": 183,
+    "commits_ahead": 185,
     "worktree_clean": false,
     "pushed": false
   }
