@@ -44,3 +44,16 @@ func TestHiddenByteCount(t *testing.T) {
 		t.Error("zero-width and bidi bytes should be counted")
 	}
 }
+
+// Panel #8: HiddenCharCount strips normal ANSI color/title sequences so
+// colored terminal output never false-positives, while still counting hidden chars.
+func TestHiddenCharCountIgnoresANSI(t *testing.T) {
+	colored := "\x1b[32mPASS\x1b[0m\n\x1b]0;window title\x07ok\tplain\r\n"
+	if got := HiddenCharCount(colored); got != 0 {
+		t.Fatalf("HiddenCharCount on ANSI-colored output = %d, want 0", got)
+	}
+	smuggled := "\x1b[32mok\x1b[0m\u200b\u202e\x00"
+	if got := HiddenCharCount(smuggled); got != 3 {
+		t.Fatalf("HiddenCharCount on smuggled output = %d, want 3", got)
+	}
+}

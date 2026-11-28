@@ -1,6 +1,9 @@
 package sandbox
 
 import (
+	"bufio"
+	"bytes"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The allowlist proxy forwards an allowed host and refuses others.
@@ -147,5 +151,71 @@ func TestNetworkHostNormalisation(t *testing.T) {
 	np.AllowHosts = append(np.AllowHosts, "blocked.example.com")
 	if np.Allows("blocked.example.com:80") {
 		t.Error("a deny naming port 443 left port 80 open")
+	}
+}
+
+// Panel #8: CONNECT tunnels half-close cleanly and wait for both directions to
+// drain so buffered responses are never truncated when the client closes write.
+func TestProxyConnectTunnelDrainsFullPayload(t *testing.T) {
+	want := bytes.Repeat([]byte("GRAVITY-TUNNEL-PAYLOAD-0123456789\n"), 8000) // ~272 KiB
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// Wait until client finishes writing (half-close EOF), then write the full payload.
+		_, _ = io.ReadAll(conn)
+		_, _ = conn.Write(want)
+	}()
+
+	p, err := StartProxy(NetworkPolicy{AllowHosts: []string{ln.Addr().String()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	conn, err := net.DialTimeout("tcp", p.Addr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+
+	if _, err := conn.Write([]byte("CONNECT " + ln.Addr().String() + " HTTP/1.1\r\nHost: " + ln.Addr().String() + "\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	statusLine, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(statusLine, "200") {
+		t.Fatalf("CONNECT status = %q err=%v", statusLine, err)
+	}
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if line == "\r\n" {
+			break
+		}
+	}
+	// Send client data and half-close client->upstream while expecting the full 272 KiB reply.
+	if _, err := conn.Write([]byte("request-body")); err != nil {
+		t.Fatal(err)
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
+	got, err := io.ReadAll(br)
+	if err != nil {
+		t.Fatalf("reading tunneled response: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("tunneled response truncated: got %d bytes, want %d bytes", len(got), len(want))
 	}
 }

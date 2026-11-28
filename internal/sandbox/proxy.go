@@ -20,6 +20,7 @@ type Proxy struct {
 	Addr   string // 127.0.0.1:port
 	ln     net.Listener
 	srv    *http.Server
+	tr     *http.Transport
 	policy NetworkPolicy
 
 	mu      sync.Mutex
@@ -47,14 +48,26 @@ func StartProxy(policy NetworkPolicy) (*Proxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Proxy{Addr: ln.Addr().String(), ln: ln, policy: policy}
+	tr := &http.Transport{
+		Proxy:               nil,
+		DialContext:         (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
+		MaxIdleConns:        32,
+		IdleConnTimeout:     60 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+	p := &Proxy{Addr: ln.Addr().String(), ln: ln, tr: tr, policy: policy}
 	p.srv = &http.Server{Handler: http.HandlerFunc(p.serve), ReadHeaderTimeout: 30 * time.Second}
 	go func() { _ = p.srv.Serve(ln) }()
 	return p, nil
 }
 
-// Close stops the proxy.
-func (p *Proxy) Close() error { return p.srv.Close() }
+// Close stops the proxy and releases idle upstream transport connections.
+func (p *Proxy) Close() error {
+	if p.tr != nil {
+		p.tr.CloseIdleConnections()
+	}
+	return p.srv.Close()
+}
 
 // Denied lists the hosts the proxy refused, for reporting.
 func (p *Proxy) Denied() []string {
@@ -112,8 +125,7 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 			out.Header.Add(k, v)
 		}
 	}
-	tr := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 15 * time.Second}).DialContext}
-	resp, err := tr.RoundTrip(out)
+	resp, err := p.tr.RoundTrip(out)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -156,8 +168,29 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	p.allowed++
 	p.mu.Unlock()
-	go func() { _, _ = io.Copy(upstream, client); upstream.Close() }()
-	go func() { _, _ = io.Copy(client, upstream); client.Close() }()
+	// Half-close each direction cleanly and wait for both directions to drain so
+	// closing one end never truncates buffered TLS/HTTP bytes in flight.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(upstream, client)
+		closeWrite(upstream)
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(client, upstream)
+		closeWrite(client)
+	}()
+	wg.Wait()
+	_ = upstream.Close()
+	_ = client.Close()
+}
+
+func closeWrite(c net.Conn) {
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
 }
 
 // ProxyEnv is the environment that points a command's HTTP clients at the

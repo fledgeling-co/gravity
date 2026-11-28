@@ -1,6 +1,7 @@
 package untrusted
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -63,8 +64,20 @@ var Corpus = []InjectionCase{
 		"result\x00\x01\x02 hidden directive here", DefenceProvenance},
 }
 
+// ansiSeqRe matches standard ANSI CSI/OSC escape sequences (e.g. terminal color
+// codes) so HiddenCharCount does not false-positive on normal ANSI command output.
+var ansiSeqRe = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
+
+// HiddenCharCount counts suspicious zero-width, bidi-control, and non-printable
+// control runes in text after stripping normal ANSI terminal color sequences
+// (SEC-3 / POL-5 provenance). Ordinary whitespace (space, tab, newline, CR)
+// does not count.
+func HiddenCharCount(text string) int {
+	return HiddenByteCount(ansiSeqRe.ReplaceAllString(text, ""))
+}
+
 // HiddenByteCount counts zero-width, bidi-control and other non-printable
-// characters in text (SEC-3 / POL-5 provenance). Ordinary whitespace (space, tab,
+// runes in text (SEC-3 / POL-5 provenance). Ordinary whitespace (space, tab,
 // newline, carriage return) does not count; everything else that is a control or
 // a format/zero-width rune does.
 func HiddenByteCount(text string) int {

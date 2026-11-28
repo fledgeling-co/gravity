@@ -159,7 +159,7 @@ func (e *Executor) capResult(tool string, res ToolResult) ToolResult {
 // contents and returns the rendered, capped diagnostics (EDIT-8), or "" when no
 // server serves the language, none is configured, or the server reports nothing.
 func (e *Executor) diagnose(path string) string {
-	if len(e.LSP) == 0 {
+	if len(e.LSP) == 0 || e.CommandRefusal != nil {
 		return ""
 	}
 	ext := filepath.Ext(path)
@@ -191,8 +191,14 @@ func (e *Executor) diagnose(path string) string {
 	if e.Sandbox == sandbox.StateBwrap || e.Sandbox == sandbox.StatePartial {
 		state, root, home := e.Sandbox, e.WS.Root, e.Home
 		run.Wrap = func(argv []string) ([]string, error) {
-			wrapped, _, werr := sandbox.WrapCommand(state, root, home, sandbox.NetworkPolicy{}, argv)
-			return wrapped, werr // a server that cannot be sandboxed is not started
+			wrapped, inProc, werr := sandbox.WrapCommand(state, root, home, sandbox.NetworkPolicy{}, argv)
+			if werr != nil {
+				return nil, werr
+			}
+			if inProc {
+				return nil, fmt.Errorf("in-process Landlock sandbox (StatePartial) is not implemented on this build; refusing to run unwrapped (SBX-5)")
+			}
+			return wrapped, nil
 		}
 	}
 	ds, err := run.Diagnose(context.Background(), "file://"+abs, string(data), 10*time.Second)
@@ -672,8 +678,14 @@ func (e *Executor) runCommand(ctx context.Context, args map[string]any) ToolResu
 			"XDG_CACHE_HOME="+cacheBase,
 		)
 		opts.Wrap = func(argv []string) ([]string, error) {
-			wrapped, _, err := sandbox.WrapCommand(state, root, home, network, argv)
-			return wrapped, err // never run unwrapped when the sandbox cannot be applied (SBX-5)
+			wrapped, inProc, err := sandbox.WrapCommand(state, root, home, network, argv)
+			if err != nil {
+				return nil, err
+			}
+			if inProc {
+				return nil, fmt.Errorf("in-process Landlock sandbox (StatePartial) is not implemented on this build; refusing to run unwrapped (SBX-5)")
+			}
+			return wrapped, nil // never run unwrapped when the sandbox cannot be applied (SBX-5)
 		}
 	}
 	if argBool(args, "background") {
@@ -737,7 +749,7 @@ func (e *Executor) updatePlan(args map[string]any) ToolResult {
 			_ = np.SetStatus(id, plan.Status(s))
 		}
 	}
-	*e.Plan = *np
+	e.Plan.Replace(np.Snapshot())
 	return ToolResult{Output: fmt.Sprintf("plan updated: %d item(s), %d done", len(rawItems), e.Plan.Count(plan.Done))}
 }
 

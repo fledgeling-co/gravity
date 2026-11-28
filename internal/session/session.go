@@ -103,9 +103,6 @@ func Create(root, id string) (*Session, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
-	if err := writeMeta(dir, meta{ID: id, Schema: SchemaVersion}); err != nil {
-		return nil, err
-	}
 	s := &Session{ID: id, Dir: dir, now: time.Now}
 	locked, err := s.acquireLock()
 	if err != nil {
@@ -115,18 +112,25 @@ func Create(root, id string) (*Session, error) {
 		return nil, errs.New(errs.ReasonSessionLocked, "another process holds this session",
 			map[string]string{"session": id})
 	}
+	if err := writeMeta(dir, meta{ID: id, Schema: SchemaVersion}); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
 	if err := s.openLog(); err != nil {
+		_ = s.Close()
 		return nil, err
 	}
 	if err := s.Append(Event{Type: EventSessionStart, Data: map[string]any{"schema": SchemaVersion}}); err != nil {
+		_ = s.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
-// Open attaches to an existing session. It migrates an older schema forward and
-// refuses a newer one (SESS-6). If the writer lock is held, it attaches
-// read-only (SESS-5).
+// Open attaches to an existing session. It takes the lock before any mutation,
+// migrates an older schema forward (when writable), repairs any crash-torn
+// trailing JSONL fragment before opening O_APPEND, and refuses a newer schema
+// (SESS-5/6). If the writer lock is held, it attaches read-only.
 func Open(root, id string) (*Session, error) {
 	dir := filepath.Join(root, id)
 	m, err := readMeta(dir)
@@ -139,25 +143,34 @@ func Open(root, id string) (*Session, error) {
 			map[string]string{"session": id, "found": strconv.Itoa(m.Schema), "supported": strconv.Itoa(SchemaVersion)})
 	}
 	s := &Session{ID: id, Dir: dir, now: time.Now}
-	if m.Schema < SchemaVersion {
-		if err := applyMigrations(dir, m.Schema, SchemaVersion, migrations); err != nil {
-			return nil, err
-		}
-		if err := writeMeta(dir, meta{ID: id, Schema: SchemaVersion}); err != nil {
-			return nil, err
-		}
-	}
-	s.seq = s.countEvents()
 	locked, err := s.acquireLock()
 	if err != nil {
 		return nil, err
 	}
 	s.ReadOnly = !locked
 	if !s.ReadOnly {
+		if m.Schema < SchemaVersion {
+			if err := applyMigrations(dir, m.Schema, SchemaVersion, migrations); err != nil {
+				_ = s.Close()
+				return nil, err
+			}
+			if err := writeMeta(dir, meta{ID: id, Schema: SchemaVersion}); err != nil {
+				_ = s.Close()
+				return nil, err
+			}
+		}
+		// Truncate any crash-torn trailing JSONL line before O_APPEND writes so the
+		// next event is never glued onto a partial fragment and seq stays contiguous.
+		if err := s.repairTornTail(); err != nil {
+			_ = s.Close()
+			return nil, err
+		}
 		if err := s.openLog(); err != nil {
+			_ = s.Close()
 			return nil, err
 		}
 	}
+	s.seq = s.countEvents()
 	return s, nil
 }
 
@@ -213,6 +226,8 @@ func (s *Session) Append(ev Event) error {
 }
 
 // Events reads the whole log in order (SESS-2 resume rebuilds the view from it).
+// A crash-torn incomplete trailing line at EOF is tolerated so earlier valid
+// events remain recoverable; corruption before the last line still returns an error.
 func (s *Session) Events() ([]Event, error) {
 	f, err := os.Open(filepath.Join(s.Dir, logName))
 	if err != nil {
@@ -222,21 +237,92 @@ func (s *Session) Events() ([]Event, error) {
 		return nil, err
 	}
 	defer f.Close()
-	var out []Event
+	var lines [][]byte
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	for sc.Scan() {
-		line := sc.Bytes()
-		if len(line) == 0 {
+		raw := sc.Bytes()
+		if len(raw) == 0 {
 			continue
 		}
+		cp := make([]byte, len(raw))
+		copy(cp, raw)
+		lines = append(lines, cp)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]Event, 0, len(lines))
+	for i, line := range lines {
 		var ev Event
 		if err := json.Unmarshal(line, &ev); err != nil {
+			if i == len(lines)-1 {
+				break // recover valid prefix when a crash tore the final line
+			}
 			return nil, err
 		}
 		out = append(out, ev)
 	}
-	return out, sc.Err()
+	return out, nil
+}
+
+// repairTornTail truncates a crash-torn incomplete trailing JSONL fragment
+// under the writer lock so subsequent O_APPEND writes start on a clean line.
+func (s *Session) repairTornTail() error {
+	p := filepath.Join(s.Dir, logName)
+	data, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	var validEnd int
+	pos := 0
+	for pos < len(data) {
+		nl := pos
+		for nl < len(data) && data[nl] != '\n' {
+			nl++
+		}
+		hasNL := nl < len(data)
+		line := data[pos:nl]
+		if len(line) == 0 {
+			if hasNL {
+				validEnd = nl + 1
+				pos = nl + 1
+				continue
+			}
+			break
+		}
+		var ev Event
+		if json.Unmarshal(line, &ev) != nil {
+			// Only truncate if this bad fragment is the trailing line.
+			if !hasNL || nl+1 >= len(data) {
+				return os.Truncate(p, int64(validEnd))
+			}
+			return nil
+		}
+		if hasNL {
+			validEnd = nl + 1
+			pos = nl + 1
+		} else {
+			// Valid JSON missing trailing newline: append one so O_APPEND stays clean.
+			f, oerr := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0o600)
+			if oerr != nil {
+				return oerr
+			}
+			_, werr := f.Write([]byte{'\n'})
+			cerr := f.Close()
+			if werr != nil {
+				return werr
+			}
+			return cerr
+		}
+	}
+	return nil
 }
 
 func (s *Session) countEvents() int {
@@ -269,7 +355,43 @@ func (s *Session) Close() error {
 
 func writeMeta(dir string, m meta) error {
 	b, _ := json.MarshalIndent(m, "", "  ")
-	return os.WriteFile(filepath.Join(dir, metaName), b, 0o600)
+	return writeFileAtomic(filepath.Join(dir, metaName), b, 0o600)
+}
+
+// writeFileAtomic writes data to a sibling temp file, fsyncs it, and renames it
+// into place so a crash mid-write never leaves a truncated file.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
 }
 
 func readMeta(dir string) (meta, error) {

@@ -4,8 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/lprhodes/gravity/internal/errs"
 )
 
 // Resume detection (TUI-15). Sessions survive a resize and a terminal crash
@@ -16,14 +19,30 @@ import (
 
 const workdirName = "workdir"
 
-// RecordWorkDir stores the absolute working directory a session runs in, so a
-// later launch in the same directory can find it (TUI-15).
-func (s *Session) RecordWorkDir(dir string) error {
+func canonicalDir(dir string) (string, error) {
 	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real, nil
+	}
+	return abs, nil
+}
+
+// RecordWorkDir stores the symlink-resolved working directory a session runs in,
+// so a later launch in the same directory (even via symlink like /tmp vs /private/tmp)
+// finds it (TUI-15). Requires writer ownership.
+func (s *Session) RecordWorkDir(dir string) error {
+	if s.ReadOnly {
+		return errs.New(errs.ReasonSessionReadOnly, "this session is attached read-only",
+			map[string]string{"session": s.ID})
+	}
+	abs, err := canonicalDir(dir)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(s.Dir, workdirName), []byte(abs), 0o600)
+	return writeFileAtomic(filepath.Join(s.Dir, workdirName), []byte(abs), 0o600)
 }
 
 // WorkDir reads a session's recorded working directory, or "" if none.
@@ -42,12 +61,20 @@ type ResumeCandidate struct {
 }
 
 // FindResumeCandidate returns the most recently active session whose recorded
-// working directory is dir (TUI-15). It reports ok=false when none exists, so the
-// caller offers to resume only when there is something to resume. A session
-// currently locked by a live writer is skipped — it is not crash-recovery, it is
-// another running Gravity.
+// working directory is dir (TUI-15). It reports ok=false when none exists.
 func FindResumeCandidate(root, dir string) (ResumeCandidate, bool) {
-	abs, err := filepath.Abs(dir)
+	return findResumeCandidate(root, dir, false)
+}
+
+// FindResumeCandidateWithHistory is FindResumeCandidate restricted to sessions
+// that actually saved non-empty conversation history, so empty TUI or headless
+// sessions never shadow a resumable conversation.
+func FindResumeCandidateWithHistory(root, dir string) (ResumeCandidate, bool) {
+	return findResumeCandidate(root, dir, true)
+}
+
+func findResumeCandidate(root, dir string, requireHistory bool) (ResumeCandidate, bool) {
+	want, err := canonicalDir(dir)
 	if err != nil {
 		return ResumeCandidate{}, false
 	}
@@ -61,11 +88,23 @@ func FindResumeCandidate(root, dir string) (ResumeCandidate, bool) {
 			continue
 		}
 		sdir := filepath.Join(root, e.Name())
-		wd, err := os.ReadFile(filepath.Join(sdir, workdirName))
-		if err != nil || string(wd) != abs {
+		wdBytes, err := os.ReadFile(filepath.Join(sdir, workdirName))
+		if err != nil {
+			continue
+		}
+		recorded, err := canonicalDir(strings.TrimSpace(string(wdBytes)))
+		if err != nil || recorded != want {
 			continue
 		}
 		if lockedByLiveWriter(sdir) {
+			continue
+		}
+		if requireHistory {
+			hfi, herr := os.Stat(filepath.Join(sdir, historyName))
+			if herr != nil || hfi.Size() <= 2 { // empty or "[]"
+				continue
+			}
+			cands = append(cands, ResumeCandidate{ID: e.Name(), Modified: hfi.ModTime()})
 			continue
 		}
 		fi, err := os.Stat(filepath.Join(sdir, logName))
@@ -99,12 +138,15 @@ func lockedByLiveWriter(sdir string) bool {
 
 const historyName = "history.json"
 
-// SaveHistory writes the raw conversation bytes to the session dir at 0600, the
-// same protection as the event log, so a later launch can replay it (TUI-15).
-// The caller serialises the conversation; this stays type-agnostic to keep the
-// session package below the model layer.
+// SaveHistory atomically writes the raw conversation bytes to the session dir
+// at 0600, requiring writer ownership so a crash or read-only opener never
+// truncates saved history (TUI-15, SESS-5).
 func (s *Session) SaveHistory(data []byte) error {
-	return os.WriteFile(filepath.Join(s.Dir, historyName), data, 0o600)
+	if s.ReadOnly {
+		return errs.New(errs.ReasonSessionReadOnly, "this session is attached read-only",
+			map[string]string{"session": s.ID})
+	}
+	return writeFileAtomic(filepath.Join(s.Dir, historyName), data, 0o600)
 }
 
 // HistoryBytes reads the saved conversation for a session id under root without

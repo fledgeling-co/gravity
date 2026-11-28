@@ -91,3 +91,55 @@ func TestSaveAndLoadHistory(t *testing.T) {
 		t.Fatal("a missing session should report no history")
 	}
 }
+
+// Panel #8: FindResumeCandidate canonicalizes symlinks and
+// FindResumeCandidateWithHistory skips empty newer sessions.
+func TestFindResumeCandidateSymlinkAndHistory(t *testing.T) {
+	root := t.TempDir()
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real-proj")
+	linkDir := filepath.Join(base, "link-proj")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+
+	s1, err := Create(root, "with-history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.RecordWorkDir(realDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.SaveHistory([]byte(`[{"role":"user","parts":[{"text":"remember"}]}]`)); err != nil {
+		t.Fatal(err)
+	}
+	s1.Close()
+
+	time.Sleep(15 * time.Millisecond)
+
+	// A newer session with no history (e.g. headless or quit before first prompt)
+	// recorded via the symlink path.
+	s2, err := Create(root, "empty-newer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.RecordWorkDir(linkDir); err != nil {
+		t.Fatal(err)
+	}
+	s2.Close()
+
+	// FindResumeCandidate matches across symlink/real dir and returns newest (s2).
+	cand, ok := FindResumeCandidate(root, linkDir)
+	if !ok || cand.ID != "empty-newer" {
+		t.Fatalf("FindResumeCandidate via symlink = (%+v, %v), want empty-newer", cand, ok)
+	}
+
+	// FindResumeCandidateWithHistory skips empty s2 and returns s1 via symlink.
+	candH, ok := FindResumeCandidateWithHistory(root, linkDir)
+	if !ok || candH.ID != "with-history" {
+		t.Fatalf("FindResumeCandidateWithHistory via symlink = (%+v, %v), want with-history", candH, ok)
+	}
+}

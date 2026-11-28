@@ -22,6 +22,7 @@ import (
 	"github.com/lprhodes/gravity/internal/cli"
 	"github.com/lprhodes/gravity/internal/edit"
 	"github.com/lprhodes/gravity/internal/keyring"
+	"github.com/lprhodes/gravity/internal/mcp"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/perf"
@@ -37,7 +38,8 @@ import (
 	"github.com/lprhodes/gravity/internal/workspace"
 )
 
-const version = "0.0.0-dev"
+// version is a var (not const) so release builds can stamp it with -ldflags "-X main.version=...".
+var version = "0.0.0-dev"
 
 // defaultModel is the model id used when none is configured (MODEL-11). The
 // backend's own default applies server-side; this names a priced Gemini 4 model
@@ -51,10 +53,11 @@ func main() {
 }
 
 func run(args []string) int {
+	mcp.ClientVersion = version
 	promptText := ""
 	format := "text"
 	permission := ""      // --permission; "" takes permission.mode (default ask, §12.2)
-	backend := ""         // --backend override: "", "subscription" or "api-key"
+	backend := ""         // --backend override: "", "subscription", "api-key", or "gateway"
 	screenReader := false // --screen-reader: linear accessible session (TUI-13)
 	review := false       // --review: post-run diff review subagent (VER-2)
 	attempts := 1         // --attempts: independent attempts (VER-3, 1..5)
@@ -69,12 +72,21 @@ func run(args []string) int {
 	selectedBackend = ""
 	flagLayer = map[string]string{}
 
+	nextVal := func(flagName string, i *int) (string, bool) {
+		if *i+1 >= len(args) {
+			fmt.Fprintf(os.Stderr, "gty: %s requires a value\n", flagName)
+			return "", false
+		}
+		*i++
+		return args[*i], true
+	}
+
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "--no-splash":
 			noSplash = true
-		case a == "--version" || a == "version":
+		case a == "--version" || (a == "version" && len(rest) == 0):
 			fmt.Println("gty", version)
 			return 0
 		case a == "-h" || a == "--help":
@@ -86,34 +98,77 @@ func run(args []string) int {
 			}
 			return printHelp(group, os.Stdout)
 		case a == "-p" || a == "--prompt":
-			if i+1 < len(args) {
-				promptText = args[i+1]
-				i++
+			v, ok := nextVal(a, &i)
+			if !ok {
+				return outcome.ExitUsage
 			}
+			promptText = v
 		case strings.HasPrefix(a, "-p="):
 			promptText = a[len("-p="):]
 		case strings.HasPrefix(a, "--prompt="):
 			promptText = a[len("--prompt="):]
+		case a == "--output-format":
+			v, ok := nextVal(a, &i)
+			if !ok {
+				return outcome.ExitUsage
+			}
+			format = v
 		case strings.HasPrefix(a, "--output-format="):
 			format = a[len("--output-format="):]
+		case a == "--permission":
+			v, ok := nextVal(a, &i)
+			if !ok {
+				return outcome.ExitUsage
+			}
+			permission = v
+			flagLayer["permission.mode"] = permission
 		case strings.HasPrefix(a, "--permission="):
 			permission = a[len("--permission="):]
 			flagLayer["permission.mode"] = permission
+		case a == "--backend":
+			v, ok := nextVal(a, &i)
+			if !ok {
+				return outcome.ExitUsage
+			}
+			backend = v
+			selectedBackend = backend
 		case strings.HasPrefix(a, "--backend="):
 			backend = a[len("--backend="):]
 			selectedBackend = backend
+		case a == "--model":
+			v, ok := nextVal(a, &i)
+			if !ok {
+				return outcome.ExitUsage
+			}
+			flagLayer["model.default"] = v
+			rest = append(rest, "--model="+v) // preserve for subcommands like analyze/image/eval
 		case strings.HasPrefix(a, "--model="):
 			flagLayer["model.default"] = a[len("--model="):]
 			rest = append(rest, a) // preserve for subcommands like analyze/image/eval
+		case a == "--verbosity":
+			v, ok := nextVal(a, &i)
+			if !ok {
+				return outcome.ExitUsage
+			}
+			verbosity = v
 		case strings.HasPrefix(a, "--verbosity="):
 			verbosity = a[len("--verbosity="):]
+		case a == "--log-file":
+			v, ok := nextVal(a, &i)
+			if !ok {
+				return outcome.ExitUsage
+			}
+			logFile = v
 		case strings.HasPrefix(a, "--log-file="):
 			logFile = a[len("--log-file="):]
 		case strings.HasPrefix(a, "--config="):
 			selectedConfig = a[len("--config="):] // CFG-2: one configuration for this command
-		case a == "--config" && i+1 < len(args):
-			selectedConfig = args[i+1]
-			i++
+		case a == "--config":
+			v, ok := nextVal(a, &i)
+			if !ok {
+				return outcome.ExitUsage
+			}
+			selectedConfig = v
 		case a == "--no-sandbox":
 			flagLayer["sandbox.mode"] = "none" // SBX-5: the recorded "I accept no boundary"
 		case a == "--host-is-sandboxed":
@@ -122,15 +177,34 @@ func run(args []string) int {
 			screenReader = true
 		case a == "--review":
 			review = true
-		case strings.HasPrefix(a, "--attempts="):
-			n, err := strconv.Atoi(strings.TrimSpace(a[len("--attempts="):]))
+		case a == "--attempts" || strings.HasPrefix(a, "--attempts="):
+			var raw string
+			if a == "--attempts" {
+				v, ok := nextVal(a, &i)
+				if !ok {
+					return outcome.ExitUsage
+				}
+				raw = v
+			} else {
+				raw = a[len("--attempts="):]
+			}
+			n, err := strconv.Atoi(strings.TrimSpace(raw))
 			if err != nil || !(verify.Attempts{N: n}).Valid() {
 				fmt.Fprintf(os.Stderr, "gty: --attempts must be an integer between 1 and %d\n", verify.MaxAttempts)
 				return outcome.ExitUsage
 			}
 			attempts = n
-		case strings.HasPrefix(a, "--attempts-models="):
-			raw := a[len("--attempts-models="):]
+		case a == "--attempts-models" || strings.HasPrefix(a, "--attempts-models="):
+			var raw string
+			if a == "--attempts-models" {
+				v, ok := nextVal(a, &i)
+				if !ok {
+					return outcome.ExitUsage
+				}
+				raw = v
+			} else {
+				raw = a[len("--attempts-models="):]
+			}
 			for _, m := range strings.Split(raw, ",") {
 				if m = strings.TrimSpace(m); m != "" {
 					attemptModels = append(attemptModels, m)
@@ -147,6 +221,15 @@ func run(args []string) int {
 			group = rest[0]
 		}
 		return printHelp(group, os.Stdout)
+	}
+
+	if permission != "" && !runtime.ValidMode(runtime.PermissionMode(permission)) {
+		fmt.Fprintf(os.Stderr, "gty: unknown --permission %q (use auto, accept-edits, ask or plan)\n", permission)
+		return outcome.ExitUsage
+	}
+	if backend != "" && backend != "subscription" && backend != "api-key" && backend != "gateway" {
+		fmt.Fprintf(os.Stderr, "gty: unknown --backend %q (use subscription, api-key or gateway)\n", backend)
+		return outcome.ExitUsage
 	}
 
 	if len(rest) > 0 && rest[0] == "splash" {
@@ -177,6 +260,12 @@ func run(args []string) int {
 
 	// Headless run (CLI-4): -p drives a task with no TUI.
 	if promptText != "" {
+		for _, tok := range rest {
+			if strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--model=") {
+				fmt.Fprintf(os.Stderr, "gty: unknown flag %q\n", tok)
+				return outcome.ExitUsage
+			}
+		}
 		if attempts > 1 {
 			mode := runtime.PermissionMode(permission)
 			if !runtime.ValidMode(mode) {
@@ -225,7 +314,6 @@ func run(args []string) int {
 // prompt on the first-run screen stores a key and brings the runner to life
 // without leaving the TUI. The /plugins panel works regardless.
 func tuiOptions() ([]tui.Option, func()) {
-	noop := func() {}
 	cwd, _ := os.Getwd()
 	modelID := defaultModelID() // model.default (MODEL-11)
 	mcpEnv := buildEnvironment(cwd)
@@ -241,9 +329,13 @@ func tuiOptions() ([]tui.Option, func()) {
 	settings := tuiSettings{mode: modeOf, model: modelOf, think: thinkOf}
 	// The conversation and edit history threaded across prompts (memory + /rewind).
 	convo := newTuiConvo(cwd)
-	// A resumable session for this directory, offered on startup (TUI-15).
+	baseCleanup := func() {
+		convo.closeSession()
+		mcpEnv.Close()
+	}
+	// A resumable session with saved conversation history for this directory (TUI-15).
 	var resumeNote string
-	if cand, ok := session.FindResumeCandidate(session.DefaultRoot(), cwd); ok {
+	if cand, ok := session.FindResumeCandidateWithHistory(session.DefaultRoot(), cwd); ok {
 		if data, has := session.HistoryBytes(session.DefaultRoot(), cand.ID); has {
 			var hist []model.Content
 			if json.Unmarshal(data, &hist) == nil && len(hist) > 0 {
@@ -307,22 +399,25 @@ func tuiOptions() ([]tui.Option, func()) {
 	}
 	choice := resolveBackend(active, hasActive, selectedBackend)
 	if choice.Blocked != "" {
-		return opts, noop
+		return opts, baseCleanup
 	}
 
 	var newTransport func(id string, allowExternal bool) (model.Transport, error)
 	var failover func(error) (model.Transport, string)
 	if choice.Mode == account.Subscription {
 		if driveAgyEnabled() {
-			r, cleanup := tuiDriveRunner(cwd, settings, convo)
-			return append(opts, tui.WithRunner(r)), cleanup
+			r, driveCleanup := tuiDriveRunner(cwd, settings, convo)
+			return append(opts, tui.WithRunner(r)), func() {
+				driveCleanup()
+				baseCleanup()
+			}
 		}
 		res := buildSubscriptionTransport(modelID, runSurface(mcpEnv, modelID))
 		if res.TOSViolation && hasActive && store.MarkTOSDisabled(active.ID) {
 			_ = store.Save(accountsPath())
 		}
 		if res.Blocked != "" {
-			return opts, noop
+			return opts, baseCleanup
 		}
 		// Building a subscription transport runs the bootstrap call, so one is kept
 		// per model and reused across turns.
@@ -352,13 +447,13 @@ func tuiOptions() ([]tui.Option, func()) {
 	} else {
 		apiKey := resolveAPIKey()
 		if apiKey == "" {
-			return opts, noop // no credential yet; first-run key capture (keySink) is wired
+			return opts, baseCleanup // no credential yet; first-run key capture (keySink) is wired
 		}
 		newTransport = func(id string, allowExternal bool) (model.Transport, error) {
 			return apiKeyTransport(mcpEnv, id, apiKey, allowExternal && webSearchEnabled())
 		}
 	}
-	return append(opts, tui.WithRunner(tuiRunner(cwd, newTransport, mcpEnv, failover, settings, convo))), func() { mcpEnv.Close() }
+	return append(opts, tui.WithRunner(tuiRunner(cwd, newTransport, mcpEnv, failover, settings, convo))), baseCleanup
 }
 
 // markdownCommands maps the environment's discovered Markdown slash commands by
@@ -574,12 +669,16 @@ func (c *tuiConvo) planLines() string {
 	c.mu.Lock()
 	p := c.plan
 	c.mu.Unlock()
-	if p == nil || len(p.Items) == 0 {
+	if p == nil {
+		return ""
+	}
+	items := p.Snapshot()
+	if len(items) == 0 {
 		return ""
 	}
 	mark := map[plan.Status]string{plan.Done: "☒", plan.InProgress: "◐", plan.Pending: "☐", plan.Blocked: "⊘"}
 	var b strings.Builder
-	for _, it := range p.Items {
+	for _, it := range items {
 		m := mark[it.Status]
 		if m == "" {
 			m = "☐"
@@ -591,16 +690,51 @@ func (c *tuiConvo) planLines() string {
 
 // compact compacts the conversation now and returns a note for the user
 // (/compact, CTX-5). It drops the middle of the transcript, keeping the goal and
-// the recent turns, so the model keeps context while the window frees up.
+// the recent turns, and shifts/clamps rewind marks to stay consistent with the
+// compacted history slice.
 func (c *tuiConvo) compact() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	before := len(c.history)
 	out, dropped := runtime.ForceCompact(c.history)
 	if dropped == 0 {
 		return "nothing to compact yet"
 	}
 	c.history = out
+	shift := before - len(out)
+	for i, m := range c.marks {
+		if m <= shift+1 {
+			c.marks[i] = min(m, len(out))
+			if m > 1 {
+				c.marks[i] = 2 // after head + snapshot
+			}
+		} else {
+			c.marks[i] = m - shift
+		}
+		if c.marks[i] > len(out) {
+			c.marks[i] = len(out)
+		}
+	}
+	if c.sess != nil {
+		if data, err := json.Marshal(c.history); err == nil {
+			_ = c.sess.SaveHistory(data)
+		}
+	}
 	return fmt.Sprintf("compacted: %d turns summarised, %d kept", dropped, len(out))
+}
+
+func (c *tuiConvo) setSession(sess *session.Session) {
+	c.mu.Lock()
+	old := c.sess
+	c.sess = sess
+	c.mu.Unlock()
+	if old != nil && old != sess {
+		_ = old.Close()
+	}
+}
+
+func (c *tuiConvo) closeSession() {
+	c.setSession(nil)
 }
 
 func newTuiConvo(cwd string) *tuiConvo {
@@ -699,7 +833,11 @@ func (c *tuiConvo) rewind() (string, error) {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(abs, b, 0o644)
+		mode := os.FileMode(0o644)
+		if fi, serr := os.Stat(abs); serr == nil {
+			mode = fi.Mode().Perm()
+		}
+		return os.WriteFile(abs, b, mode)
 	}
 	remove := func(p string) error {
 		abs, err := resolve(p)
@@ -720,6 +858,11 @@ func (c *tuiConvo) rewind() (string, error) {
 	}
 	c.marks = c.marks[:len(c.marks)-1]
 	c.turn--
+	if c.sess != nil {
+		if data, err := json.Marshal(c.history); err == nil {
+			_ = c.sess.SaveHistory(data)
+		}
+	}
 	return "rewound the last turn — files and conversation restored", nil
 }
 
@@ -896,13 +1039,14 @@ func runScreenReader(permission, backend string) int {
 	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	var history []model.Content
 	for {
 		fmt.Fprint(os.Stdout, "you: ")
 		if !scanner.Scan() {
 			break
 		}
 		p := strings.TrimSpace(scanner.Text())
-		if p == "" {
+		if p == "" || p == "/quit" || p == "/exit" {
 			break
 		}
 		if useDrive {
@@ -919,6 +1063,9 @@ func runScreenReader(permission, backend string) int {
 		if code != 0 {
 			return code
 		}
+		if len(history) > 0 {
+			l.History = append([]model.Content{}, history...)
+		}
 		if sess != nil {
 			l.Session, l.SessionID = sess, sid
 		}
@@ -930,6 +1077,12 @@ func runScreenReader(permission, backend string) int {
 			sr.Line("tool", name+" ("+mark+")")
 		}
 		res, runErr := l.Run(context.Background(), p)
+		history = append([]model.Content{}, l.History...)
+		if sess != nil {
+			if data, err := json.Marshal(history); err == nil {
+				_ = sess.SaveHistory(data)
+			}
+		}
 		env.Close()
 		if runErr != nil {
 			sr.Line("error", runErr.Error())

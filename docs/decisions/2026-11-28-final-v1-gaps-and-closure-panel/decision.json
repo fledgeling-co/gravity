@@ -1,0 +1,116 @@
+{
+  "lang": "en-AU",
+  "title": "Which final remediation package closes all remaining Gravity 0.1.0-rc1 gaps?",
+  "kicker": "gravity · decision · 28 November 2026",
+  "status": "decided",
+  "decision": {
+    "option": "A",
+    "summary": "Execute the targeted high-signal closure: fix all confirmed CLI, TUI, ACP, session durability, proxy, HTTP/stdio MCP, fail-closed StatePartial, provenance-wiring, and doc defects (including the adjacent locking, rewind, cancel, and version-flag bugs surfaced by the panel), while keeping OWN-7 Vertex AI, MM-1 inline multimodal, and Linux Landlock syscalls deferred post-1.0.",
+    "confidence": "high",
+    "tally": "4 of 4 models chose A at high confidence (Argon, Astra, Fable, Grok); note: the coordinating model shares the Gemini family with Argon"
+  },
+  "why": "All four model families independently chose Option A at high confidence after reading the 13 source and doc files directly. Every defect in Option A is confirmed in code and locally verifiable on macOS arm64, whereas Option D leaves a fail-open sandbox path (executor.go:194,675 discarding inProcessLandlock from exec.go:130-131), TUI resource leaks, unchecked HTTP MCP errors, and an un-wired SEC-3/POL-5 provenance check. Option B requires Linux Landlock and seccomp syscalls that cannot be kernel-tested on this macOS host, and Option C reopens OWN-7 and MM-1 (deferred post-1.0 in docs/open-questions.md:253-254) with no live GCP Vertex project and only 1.05 MiB of PERF-1 RSS headroom. The panel also caught concrete bugs in the same files (session pre-lock mutations and torn-tail append corruption, TUI approval-cancel hang and planLines/updatePlan data race, /rewind losing executable bits and not persisting history, const version preventing ldflags injection, ACP capability/cancellation gaps, and stdio MCP server-request ID collisions) that fold directly into this closure pass.",
+  "next": [
+    {
+      "action": "Fix CLI flag parsing and validation (cmd/gty/main.go): accept both --flag=val and --flag val for global flags, reject missing -p values, unknown flags alongside -p, and invalid --permission/--backend values, change version from const to var for ldflags injection, and restrict bare 'version' matching to arg 0.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Close TUI resource leaks, cancel hangs, races, and /rewind defects (cmd/gty/main.go, cmd/gty/tuirunner.go, internal/plan/plan.go): always close mcpEnv and tuiSession on exit and /login replacement, move pending into turnTracker and clear on error, select on rctx.Done() during approval waits and event sends, guard Plan access with a mutex, preserve file modes and persist history on /rewind, and reconcile rewind marks on /compact.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Fix ACP, screen-reader, and HTTP/stdio MCP protocol bugs (internal/acp/server.go, cmd/gty/more_cmds.go, cmd/gty/main.go, internal/mcp/client.go): keep multi-turn history in gty acp and --screen-reader, track per-turn ACP cancel tokens and wait on Serve shutdown, report cancelled/non-done stop reasons and truthful capabilities, check HTTP status/ReadAll/response ID in httpClient.rpc, and ignore server-initiated requests in stdioClient.readLoop.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Harden session durability, SBX-4 proxy, fail-closed StatePartial/LSP refusal, HiddenByteCount provenance, and stale docs (internal/session/, internal/sandbox/proxy.go, internal/runtime/executor.go, internal/runtime/loop.go, internal/runtime/reviewer.go, internal/untrusted/injection.go, docs/wiring-status.md, docs/open-questions.md), backed by unit/race tests.",
+      "needs_confirmation": false
+    }
+  ],
+  "options": [
+    {
+      "id": "A",
+      "label": "Targeted high-signal closure (all confirmed bugs + fail-closed StatePartial + HiddenByteCount provenance + doc refresh; keep OWN-7/MM-1/Landlock deferred)",
+      "outcome": "chosen",
+      "votes": [
+        "Argon",
+        "Astra",
+        "Fable",
+        "Grok"
+      ],
+      "reason": "Closes every confirmed, locally testable 0.1.0-rc1 bug and race without expanding scope into unverified Linux syscalls or Vertex/multimodal bloat."
+    },
+    {
+      "id": "B",
+      "label": "Option A plus implement real Linux Landlock+seccomp (StatePartial) and wire/remove dead internal/git helpers",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Kernel- and arch-dependent Linux Landlock/seccomp syscalls cannot be live-tested on this macOS arm64 host."
+    },
+    {
+      "id": "C",
+      "label": "Option A plus pull forward OWN-7 (Vertex AI) and/or MM-1 (inline multimodal attachments)",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Reopens items already deferred post-1.0 with no live GCP Vertex project and only ~1 MiB of PERF-1 RSS headroom."
+    },
+    {
+      "id": "D",
+      "label": "Minimal bug-fix only (CLI flags, stateful ACP/screen-reader, session durability only)",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Leaves fail-open StatePartial execution, TUI/proxy leaks, unchecked HTTP MCP errors, and unwired HiddenByteCount in 0.1.0-rc1."
+    }
+  ],
+  "models": [
+    {
+      "name": "Argon",
+      "model": "gemini-4-neon-high",
+      "verdict": "chose",
+      "option": "A",
+      "position": "High confidence A: closes all confirmed bugs while flagging session pre-lock mutations, approval cancel hang, planLines race, rewind mode/history bugs, and HiddenByteCount ANSI false-positive pitfall."
+    },
+    {
+      "name": "Astra",
+      "model": "gpt-6-astra",
+      "verdict": "chose",
+      "option": "A",
+      "position": "High confidence A: closes confirmed defects and fail-closed StatePartial while flagging diagnose missing CommandRefusal, session writer ownership, TUI cancel blocking, and truthful ACP capability declarations."
+    },
+    {
+      "name": "Fable",
+      "model": "fable",
+      "verdict": "chose",
+      "option": "A",
+      "position": "High confidence A: closes confirmed defects while flagging const version blocking ldflags, torn-tail truncation on writable Open, empty-session resume shadowing, /rewind marks/mode bugs, and stdio MCP server-request ID collision."
+    },
+    {
+      "name": "Grok",
+      "model": "grok-4.7",
+      "verdict": "chose",
+      "option": "A",
+      "position": "High confidence A: closes every locally verifiable bug including fail-closed StatePartial, proxy reuse/tunnel close, HTTP MCP validation, and stale wiring-status claims without untested Linux syscalls or Vertex bloat."
+    }
+  ],
+  "evidence": [
+    "cmd/gty/main.go:40,77,88-141,231,269,310,317,573-604,683-724,867-943",
+    "cmd/gty/tuirunner.go:36,120-129,257,301-316",
+    "cmd/gty/more_cmds.go:191-275",
+    "internal/acp/server.go:47-62,76-77,96-114,130-193",
+    "internal/session/session.go:106-123,142-159,234-251,270-273",
+    "internal/session/resume.go:21-26,49-82,106-108",
+    "internal/sandbox/proxy.go:57,115,159-160",
+    "internal/sandbox/exec.go:130-131",
+    "internal/runtime/executor.go:161-198,661-678,740",
+    "internal/mcp/client.go:147-163,279-304",
+    "internal/untrusted/injection.go:70-82",
+    "docs/wiring-status.md:16,111-123,149",
+    "docs/open-questions.md:251-260"
+  ],
+  "made": [
+    "All four model families (Fable, Argon on A-to-D order; Astra, Grok on D-to-A order) read the 13 exact source and doc files with file-reading tools and answered cleanly in round one (zero lane failures).",
+    "All four lanes converged 4-0 at high confidence on Option A and surfaced overlapping adjacent bugs in those same files, settling the decision in round one; note that the coordinating model shares the Gemini family with Argon."
+  ],
+  "source": "docs/decisions/2026-11-28-final-v1-gaps-and-closure-panel/"
+}

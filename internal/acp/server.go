@@ -27,26 +27,33 @@ type Server struct {
 	wmu      sync.Mutex
 	w        io.Writer
 	mu       sync.Mutex
-	sessions map[string]string             // sessionId -> cwd
-	cancels  map[string]context.CancelFunc // active prompt cancel per session
+	sessions map[string]string                       // sessionId -> cwd
+	cancels  map[string]map[int64]context.CancelFunc // active prompt cancels per session/turn
+	wg       sync.WaitGroup
 	seq      atomic.Int64
 }
 
 // Serve reads JSON-RPC lines from r and writes responses and notifications to w
-// until EOF or ctx cancellation.
+// until EOF or ctx cancellation. On exit it cancels all in-flight turns and
+// waits for them to finish so no goroutine writes after Serve returns.
 func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
+	serveCtx, serveCancel := context.WithCancel(ctx)
+	defer func() {
+		serveCancel()
+		s.wg.Wait()
+	}()
 	s.w = w
 	if s.sessions == nil {
 		s.sessions = map[string]string{}
 	}
 	if s.cancels == nil {
-		s.cancels = map[string]context.CancelFunc{}
+		s.cancels = map[string]map[int64]context.CancelFunc{}
 	}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	for sc.Scan() {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if serveCtx.Err() != nil {
+			return serveCtx.Err()
 		}
 		line := sc.Bytes()
 		if len(line) == 0 {
@@ -57,7 +64,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			_ = s.writeResp(NewError(nil, CodeParseError, "parse error: "+err.Error()))
 			continue
 		}
-		s.handle(ctx, req)
+		s.handle(serveCtx, req)
 	}
 	return sc.Err()
 }
@@ -73,7 +80,7 @@ func (s *Server) handle(ctx context.Context, req Request) {
 			"protocolVersion": 1,
 			"agentInfo":       map[string]any{"name": "gravity", "version": ver},
 			"agentCapabilities": map[string]any{
-				"loadSession":        true,
+				"loadSession":        false,
 				"promptCapabilities": map[string]any{"image": false, "audio": false, "embeddedContext": true},
 			},
 		}))
@@ -102,15 +109,13 @@ func (s *Server) handle(ctx context.Context, req Request) {
 			_ = s.writeResp(NewError(req.ID, CodeInvalidParams, "session/load requires sessionId"))
 			return
 		}
-		cwd := p.CWD
-		if cwd == "" {
-			cwd = s.DefaultCWD
-		}
 		s.mu.Lock()
-		if _, ok := s.sessions[p.SessionID]; !ok {
-			s.sessions[p.SessionID] = cwd
-		}
+		_, exists := s.sessions[p.SessionID]
 		s.mu.Unlock()
+		if !exists {
+			_ = s.writeResp(NewError(req.ID, CodeInvalidParams, "unknown sessionId "+p.SessionID))
+			return
+		}
 		_ = s.writeResp(NewResponse(req.ID, map[string]any{"sessionId": p.SessionID}))
 	case "session/cancel":
 		var p struct {
@@ -118,10 +123,13 @@ func (s *Server) handle(ctx context.Context, req Request) {
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		s.mu.Lock()
-		cancel := s.cancels[p.SessionID]
+		var toCancel []context.CancelFunc
+		for _, fn := range s.cancels[p.SessionID] {
+			toCancel = append(toCancel, fn)
+		}
 		s.mu.Unlock()
-		if cancel != nil {
-			cancel()
+		for _, fn := range toCancel {
+			fn()
 		}
 		if req.ID != nil {
 			_ = s.writeResp(NewResponse(req.ID, map[string]any{"cancelled": true}))
@@ -130,8 +138,12 @@ func (s *Server) handle(ctx context.Context, req Request) {
 		var p struct {
 			SessionID string `json:"sessionId"`
 			Prompt    []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+				Type     string `json:"type"`
+				Text     string `json:"text"`
+				Resource *struct {
+					URI  string `json:"uri"`
+					Text string `json:"text"`
+				} `json:"resource,omitempty"`
 			} `json:"prompt"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil || p.SessionID == "" {
@@ -147,27 +159,46 @@ func (s *Server) handle(ctx context.Context, req Request) {
 		}
 		var text string
 		for _, item := range p.Prompt {
-			if item.Text != "" {
+			part := item.Text
+			if part == "" && item.Resource != nil && item.Resource.Text != "" {
+				if item.Resource.URI != "" {
+					part = fmt.Sprintf("[%s]\n%s", item.Resource.URI, item.Resource.Text)
+				} else {
+					part = item.Resource.Text
+				}
+			}
+			if part != "" {
 				if text != "" {
 					text += "\n"
 				}
-				text += item.Text
+				text += part
 			}
 		}
 		if s.RunTurn == nil {
 			_ = s.writeResp(NewError(req.ID, CodeInternalError, "acp server has no turn handler wired"))
 			return
 		}
+		turnID := s.seq.Add(1)
 		turnCtx, cancel := context.WithCancel(ctx)
 		s.mu.Lock()
-		s.cancels[p.SessionID] = cancel
+		if s.cancels[p.SessionID] == nil {
+			s.cancels[p.SessionID] = map[int64]context.CancelFunc{}
+		}
+		s.cancels[p.SessionID][turnID] = cancel
 		s.mu.Unlock()
+		s.wg.Add(1)
 		go func() {
 			defer func() {
 				cancel()
 				s.mu.Lock()
-				delete(s.cancels, p.SessionID)
+				if m := s.cancels[p.SessionID]; m != nil {
+					delete(m, turnID)
+					if len(m) == 0 {
+						delete(s.cancels, p.SessionID)
+					}
+				}
 				s.mu.Unlock()
+				s.wg.Done()
 			}()
 			emit := func(kind, chunk string) {
 				if kind == "" {
@@ -183,6 +214,10 @@ func (s *Server) handle(ctx context.Context, req Request) {
 			}
 			stop, err := s.RunTurn(turnCtx, p.SessionID, cwd, text, emit)
 			if err != nil {
+				if turnCtx.Err() != nil {
+					_ = s.writeResp(NewResponse(req.ID, map[string]any{"stopReason": "cancelled"}))
+					return
+				}
 				_ = s.writeResp(NewError(req.ID, CodeInternalError, err.Error()))
 				return
 			}

@@ -53,6 +53,13 @@ func main() {
 				w.WriteString("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"data\":\"hi\"}}\n")
 				w.Flush()
 			}
+			if os.Getenv("FAKEMCP_SERVER_PING") == "1" {
+				// Emit a server-initiated JSON-RPC request sharing the exact same numeric ID.
+				ping, _ := json.Marshal(map[string]interface{}{"jsonrpc": "2.0", "id": *req.ID, "method": "ping", "params": map[string]interface{}{}})
+				w.Write(ping)
+				w.WriteByte('\n')
+				w.Flush()
+			}
 			if ms, ok := req.Params.Arguments["delay_ms"].(float64); ok && ms > 0 {
 				time.Sleep(time.Duration(ms) * time.Millisecond)
 			}

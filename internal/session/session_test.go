@@ -190,3 +190,87 @@ func TestSEC2_AppendRedacts(t *testing.T) {
 type literalRedactor struct{ v string }
 
 func (l literalRedactor) Redact(s string) string { return strings.ReplaceAll(s, l.v, "[redacted]") }
+
+// Panel #8: a crash-torn trailing JSONL line is tolerated on read and repaired
+// under the writer lock on writable Open so subsequent appends stay valid and contiguous.
+func TestTornTailRecoveryAndRepair(t *testing.T) {
+	root := t.TempDir()
+	s, err := Create(root, "torn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(Event{Type: EventUserTurn, Turn: 1, Data: map[string]any{"text": "hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	// Append a simulated crash-torn trailing fragment without newline.
+	logPath := filepath.Join(root, "torn", logName)
+	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"seq":99,"type":"tool_call","turn":1`)
+	_ = f.Close()
+
+	// Writable Open repairs the torn tail and preserves contiguous seq.
+	s2, err := Open(root, "torn")
+	if err != nil {
+		t.Fatalf("Open with torn tail failed: %v", err)
+	}
+	if err := s2.Append(Event{Type: EventOutcome, Turn: 1, Data: map[string]any{"outcome": "done"}}); err != nil {
+		t.Fatalf("Append after repair failed: %v", err)
+	}
+	evs, err := s2.Events()
+	s2.Close()
+	if err != nil {
+		t.Fatalf("Events after repair failed: %v", err)
+	}
+	if len(evs) != 3 {
+		t.Fatalf("got %d events after torn-tail repair, want 3", len(evs))
+	}
+	if evs[2].Seq != 3 || evs[2].Type != EventOutcome {
+		t.Fatalf("repaired event = %+v, want seq=3 outcome", evs[2])
+	}
+
+	// Corruption in the middle of the log (not the final line) must still fail.
+	s3, _ := Create(root, "midcorrupt")
+	s3.Close()
+	midLog := filepath.Join(root, "midcorrupt", logName)
+	_ = os.WriteFile(midLog, []byte("{\"seq\":1,\"type\":\"session_start\"}\n{bad-mid-line\n{\"seq\":2,\"type\":\"outcome\"}\n"), 0o600)
+	ro, err := Open(root, "midcorrupt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if _, err := ro.Events(); err == nil {
+		t.Fatal("expected error for mid-log corruption, got nil")
+	}
+}
+
+// Panel #8: read-only sessions refuse RecordWorkDir and SaveHistory (SESS-5).
+func TestReadOnlyRefusesRecordWorkDirAndSaveHistory(t *testing.T) {
+	root := t.TempDir()
+	s1, err := Create(root, "ro-guard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close()
+
+	s2, err := Open(root, "ro-guard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if !s2.ReadOnly {
+		t.Fatal("expected s2 to be ReadOnly")
+	}
+	var ge *errs.Error
+	if err := s2.RecordWorkDir(t.TempDir()); !errors.As(err, &ge) || ge.Reason != errs.ReasonSessionReadOnly {
+		t.Fatalf("RecordWorkDir on read-only: err = %v, want SESSION_READ_ONLY", err)
+	}
+	ge = nil
+	if err := s2.SaveHistory([]byte(`[{"role":"user"}]`)); !errors.As(err, &ge) || ge.Reason != errs.ReasonSessionReadOnly {
+		t.Fatalf("SaveHistory on read-only: err = %v, want SESSION_READ_ONLY", err)
+	}
+}

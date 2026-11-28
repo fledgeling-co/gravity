@@ -8,12 +8,12 @@ tested, which is not the same as the capability being reachable by a user or
 callable by the model. `TestEveryCommandReachable` (cmd/gty) gates the command
 side; this document covers the in-loop tool surface the gate cannot see.
 
-Last reviewed: 2026-11-27.
+Last reviewed: 2026-11-28.
 
 ## End-to-end (reachable in the binary / driven by the loop, verified)
 
-- Headless `gty -p` — model transport (live `MODEL-9` drive-agy on subscription AND direct Gemini API), the 14 core tools, edit, shell (sandboxed), the loop (next-speaker, budgets, loop-detect, completion gate), permission gating, `text`/`json`/`stream-json` output formats, CLI-5 exit codes, `--review`, `--screen-reader`.
-- **MODEL-9 drive-agy (subscription default, live-verified 2026-11-27)** — `gty` drives real `agy` (1.5.18) over ACP against `~/.gemini`, enforces ACP `default` ask mode fail-closed via `session/set_mode`, bridges string/integer JSON-RPC IDs and dynamic permission `optionId` matching, exposes Gravity's gated tools via `gty __acp-tools` + `AllowOnly("gravity", ...)`, forwards tool outputs (`ctrl+o`), tracks pre/post edit snapshots for `/rewind` and session history for `/resume`, cleans up child processes and Unix sockets on TUI exit (zero orphans), and is live-verified end-to-end across `gty -p` (`text`, `json`, `stream-json`), `--review`, `--screen-reader`, `gty acp` (`session/prompt`), `gty eval run` + `report`, and interactive PTY TUI (`gty --no-splash`, including live Yes/No approvals and live edit + `ctrl+o` + `/rewind` restoring disk state). `subscription.present_as_agy` now defaults to `false`, and `prepareLoop` refuses silent fallback to wire-reconstruction while `subscription.drive_agy=true`. See `docs/agy-fidelity-2026-11-26.md`.
+- Headless `gty -p` — model transport (live `MODEL-9` drive-agy on subscription AND direct Gemini API), the 14 core tools, edit, shell (sandboxed), the loop (next-speaker, budgets, loop-detect, completion gate), permission gating, `text`/`json`/`stream-json` output formats, CLI-5 exit codes, `--review`, `--screen-reader` (stateful across turns).
+- **MODEL-9 drive-agy (subscription default, live-verified 2026-11-27/28)** — `gty` drives real `agy` (1.5.18) over ACP against `~/.gemini`, enforces ACP `default` ask mode fail-closed via `session/set_mode`, bridges string/integer JSON-RPC IDs and dynamic permission `optionId` matching, exposes Gravity's gated tools via `gty __acp-tools` + `AllowOnly("gravity", ...)` + POL-3 auto-mode reviewer + sandboxed plugin hooks, forwards tool outputs (`ctrl+o`), tracks pre/post edit snapshots for `/rewind` and session history for `/resume`, cleans up child processes, MCP environments, sessions, and Unix sockets on TUI exit, and is live-verified end-to-end across `gty -p` (`text`, `json`, `stream-json`), `--review`, `--screen-reader`, `gty acp` (`session/prompt`), `gty eval run` + `report`, and interactive PTY TUI. `internal/agyident` and `subscription.present_as_agy` were deleted completely per Panel #5 (`docs/decisions/2026-11-27-agyident-embedded-prompt-and-pii.html`), and `prepareLoop` refuses silent fallback to wire-reconstruction while `subscription.drive_agy=true`. See `docs/agy-fidelity-2026-11-26.md`.
 - **TUI-14 / CLI-2..3 / CLI-7 / LOG-4 / VER-3 / EVAL-1..7 (wired 2026-11-27):** all 22 built-in TUI slash commands wired (incl. `/fork`, `/agents`, `/research`, `/image`, `/analyze`, `/files`, `/tts`, `/video`, `/transcribe`), global `--format=NAME[ATTR](PROJECTION)` projections wired across subcommand dispatch (`cmd/gty/format.go`), gcloud-shaped man-page `gty help [group]`, redacted `.tar.gz` `gty doctor --bundle`, `--attempts=1..5` + `--attempts-models` (isolated worktrees, `verify.Select`, separate `pass@1` reporting), and persistent `eval.FileStore` + `gty eval list|run|report --compare` with `EVAL-2` paired CI and `EVAL-6` leak scanning.
 - Live-loop TUI — typing, streaming transcript, tool receipts (`ctrl+o` expand), Esc/ctrl+c, `/rewind` file restore, interactive approval prompts (both direct loop and `MODEL-9` Unix-socket bridge), and 40/40 interactive PTY scenarios (`scripts/tui-shots/run.sh`).
 - **All 26 CLI-4 subcommand groups wired (0 deferred):** `info`, `doctor`, `tools`, `config`, `policy`, `auth` (status/list/switch/login --import-agy/failover/ceiling), `usage [--explain]`, `sessions` (list/describe/fork/search/resume), `models list|describe`, `mcp list|add|remove|status`, `migrate agy` (inspects real `~/.gemini`), `acp` (real JSON-RPC 2.0 stdio ACP server: `initialize`, `authenticate`, `session/new`, `session/load`, `session/prompt`, `session/cancel`), `eval list|report|run`, `plugin`, `marketplace`, `skills`, `research` (90m default timeout, immediate interaction ID, `--timeout`, `--status=<id>`, `--resume=<id>`, `SIGINT`/`SIGTERM` resume trap exiting 130), `analyze`, `image`, `files list|delete`, `agent run|status|cancel|list|get|delete`, `tts`, `music`, `video`, `transcribe`.
@@ -108,19 +108,15 @@ Antigravity CLI. An honest User-Agent gets `UNSUPPORTED_CLIENT` [P1].
   1.5.18 over ACP), while `subscription.drive_agy=false` opts into the
   wire-reconstruction transport (still blocked only on a non-banned token) and
   `--backend=api-key` runs the live-verified direct Gemini API transport.
-- **The four live-only unknowns are now settled** (verified 2026-11-24): the
+- **The four live-only unknowns are settled** (verified 2026-11-24): the
   keyring token format (decoded by `token.go`), the envelope's `project` (set from
   the `loadCodeAssist` binding), the bootstrap itself (`bootstrap.go`), and that
   `auth_method` is the real string in the stored blob ("consumer" on the tested
-  account). What remains before `gty` uses the subscription path by default is an
-  account decision: the only agy token on this machine is ToS-banned for
-  generation, so routing the binary to it would 403.
-- **System prompt: not agy's.** The request body carries Gravity's own system
-  instruction ("Gravity is a coding agent…"). PROMPT-5 forbids claiming Google
-  authorship, and this is why. The gate is on the headers, not the body, so this
-  does not stop a run being served. It is a visible difference from agy if
-  Google inspects request bodies. Whether to match agy's prompt is the owner's
-  call.
+  account). Live subscription runs now default to `MODEL-9` drive-agy
+  (`subscription.drive_agy=true`, live-verified on `agy` 1.5.18); the opt-in
+  wire-reconstruction path (`subscription.drive_agy=false`) uses Gravity's own
+  system prompt and tools (Panel #5 deleted `internal/agyident` and
+  `subscription.present_as_agy` completely per PROMPT-5).
 
 
 ## Wired into the loop 2026-11-24 (panel audit follow-up)
@@ -153,3 +149,4 @@ non-test callers; each is now wired into the running loop and tested:
   - **Embedded `agy` prompt & PII removal (`docs/decisions/2026-11-27-agyident-embedded-prompt-and-pii.html`, 3–1 Option B):** deleted `internal/agyident` (proprietary Antigravity prompt + 76 personal `/Users/lukerhodes` paths) and `subscription.present_as_agy` completely; `MODEL-9` drive-agy is the live-verified subscription default while `internal/agyauth` OAuth/quota/headers stay intact. (Note: purging older git commits remains an owner-confirmed step before any public push.)
   - **Remaining non-benchmark open questions (`docs/decisions/2026-11-27-v1-remaining-open-questions.html`, 3–1 Option E):** shipped `docs/privacy.md` (`PRIV-1`), wired `theme=auto|light|dark` with WCAG-AA light palette and zero-latency `COLORFGBG` detection (`TUI-3`), fixed `internal/account/persist.go` global ceiling persistence (`AUTH-14`/`CFG-Q1`), added ID-correlated stdio MCP reading (`EXT-4`), and deferred `OWN-7` (Vertex AI) and `MM-1` (inline multimodal loop attachments, covered by `gty analyze`).
   - **Benchmarks/evals:** Owner confirmed (2026-11-27) harness benchmarks/evals are not needed yet (`docs/decisions/2026-11-27-m0-sweep-and-release-cut.html`, 4–0 Option A); `diolog-swe-bench` `gravity` adapter and `eval/harbor/gravity-acp.json` (`harbor 0.27.0`) remain ready whenever wanted.
+  - **Codebase & test audit + final gap closure (2026-11-28, Panels #7 & #8):** Panel #7 (3–0 Option A, `docs/decisions/2026-11-28-codebase-and-test-audit.html`) and Panel #8 (4–0 Option A, `docs/decisions/2026-11-28-final-v1-gaps-and-closure.html`) closed every confirmed security, isolation, runtime, protocol, CLI/TUI, and durability gap: refusing untrusted repo `.gravity/mcp.json`, Seatbelt-wrapping stdio MCP servers (`SBX-6`) and plugin hooks, fail-closed MCP/`mcp_invoke`/`delegate` gating, `Sensitive` config keys + negative-budget rejection, symlink-safe `grep_search`/`find_by_name`, git global-flag/`rebase`/`sh -c` policy recursion, `drive-agy` POL-3 reviewer, SBPL raw regex fix, keyring hardening, balanced decline/compaction history, cancel-safe stdio MCP + HTTP MCP validation, space-separated CLI flags + usage validation + `var version` ldflags support, TUI cleanup/cancel/plan-mutex/rewind fixes, stateful multi-turn `gty acp` & `--screen-reader`, crash-durable session locking/torn-tail repair/atomic writes/symlink resume, SBX-4 proxy transport reuse & graceful tunnel close, fail-closed `StatePartial`/LSP refusal, and `HiddenCharCount` provenance wiring.

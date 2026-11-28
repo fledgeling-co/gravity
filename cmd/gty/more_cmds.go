@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/lprhodes/gravity/internal/account"
 	"github.com/lprhodes/gravity/internal/acp"
@@ -185,15 +186,49 @@ func parseMCPMap(raw any, out *[]config.AgyMCPServer) {
 	}
 }
 
+// acpTurnRunner keeps per-session conversation history across session/prompt
+// turns so multi-turn ACP clients (editors, Harbor) retain context (EXT-6).
+type acpTurnRunner struct {
+	mu        sync.Mutex
+	histories map[string][]model.Content
+	driveSess map[string]*acpDriveSession
+}
+
+type acpDriveSession struct {
+	mu        sync.Mutex
+	sess      *agydrive.Session
+	remoteSID string
+}
+
+func newACPTurnRunner() *acpTurnRunner {
+	return &acpTurnRunner{
+		histories: map[string][]model.Content{},
+		driveSess: map[string]*acpDriveSession{},
+	}
+}
+
+func (r *acpTurnRunner) closeAll() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, ds := range r.driveSess {
+		if ds != nil && ds.sess != nil {
+			_ = ds.sess.Close()
+		}
+		delete(r.driveSess, id)
+	}
+}
+
 // cmdACP runs the real Agent Client Protocol stdio server (EXT-6, `gty acp`)
 // so editors and benchmark harnesses (such as Harbor's `acp:gty`) can drive
-// Gravity over JSON-RPC 2.0.
+// Gravity over JSON-RPC 2.0 with stateful multi-turn sessions.
 func cmdACP(w io.Writer) int {
 	cwd, _ := os.Getwd()
+	runner := newACPTurnRunner()
+	defer runner.closeAll()
 	srv := &acp.Server{
 		Version:    version,
 		DefaultCWD: cwd,
-		RunTurn:    runACPTurn,
+		RunTurn:    runner.runTurn,
 	}
 	if err := srv.Serve(context.Background(), os.Stdin, w); err != nil {
 		fmt.Fprintln(os.Stderr, "gty acp:", err)
@@ -202,10 +237,11 @@ func cmdACP(w io.Writer) int {
 	return outcome.ExitDone
 }
 
-// runACPTurn executes one ACP session/prompt turn through Gravity's real
-// runtime: MODEL-9 drive-agy for subscription accounts (when drive_agy is on),
-// or prepareLoop for api-key/gateway/reconstruct accounts.
-func runACPTurn(ctx context.Context, _, cwd, promptText string, emit func(kind, text string)) (string, error) {
+// runTurn executes one ACP session/prompt turn through Gravity's real runtime,
+// preserving per-session conversation state across turns: MODEL-9 drive-agy
+// keeps one live driven ACP session per sessionID; direct/api-key runs retain
+// l.History per sessionID.
+func (r *acpTurnRunner) runTurn(ctx context.Context, sessionID, cwd, promptText string, emit func(kind, text string)) (string, error) {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
@@ -220,38 +256,53 @@ func runACPTurn(ctx context.Context, _, cwd, promptText string, emit func(kind, 
 		return "", fmt.Errorf("%s", choice.Blocked)
 	}
 	if selectedBackend != "gateway" && choice.Mode == account.Subscription && driveAgyEnabled() {
-		agyPath := agyBinaryPath()
-		if agyPath == "" {
-			return "", fmt.Errorf("agy binary not found for subscription ACP turn")
+		r.mu.Lock()
+		ds := r.driveSess[sessionID]
+		if ds == nil {
+			ds = &acpDriveSession{}
+			r.driveSess[sessionID] = ds
 		}
-		gtyPath, err := os.Executable()
-		if err != nil {
-			return "", err
+		r.mu.Unlock()
+
+		ds.mu.Lock()
+		defer ds.mu.Unlock()
+		if ds.sess == nil {
+			agyPath := agyBinaryPath()
+			if agyPath == "" {
+				return "", fmt.Errorf("agy binary not found for subscription ACP turn")
+			}
+			gtyPath, err := os.Executable()
+			if err != nil {
+				return "", err
+			}
+			sess, err := agydrive.Spawn(context.Background(), agyPath, "", false)
+			if err != nil {
+				return "", err
+			}
+			sess.Client.OnPermission = agydrive.AllowOnly("gravity", coreToolNames()...)
+			if _, err := sess.Client.Initialize(ctx); err != nil {
+				_ = sess.Close()
+				return "", err
+			}
+			servers := []agydrive.MCPServer{{
+				Name:    "gravity",
+				Command: gtyPath,
+				Args:    []string{"__acp-tools", "--cwd", cwd, "--mode", string(mode)},
+			}}
+			sid, err := sess.Client.NewSession(ctx, cwd, servers, agydrive.ToolGuidance)
+			if err != nil {
+				_ = sess.Close()
+				return "", err
+			}
+			ds.sess = sess
+			ds.remoteSID = sid
 		}
-		sess, err := agydrive.Spawn(ctx, agyPath, "", false)
-		if err != nil {
-			return "", err
-		}
-		defer func() { _ = sess.Close() }()
-		sess.Client.OnPermission = agydrive.AllowOnly("gravity", coreToolNames()...)
-		sess.Client.OnUpdate = func(u agydrive.Update) {
+		ds.sess.Client.OnUpdate = func(u agydrive.Update) {
 			if u.Kind == "agent_message_chunk" && u.Text != "" {
 				emit("agent_message_chunk", u.Text)
 			}
 		}
-		if _, err := sess.Client.Initialize(ctx); err != nil {
-			return "", err
-		}
-		servers := []agydrive.MCPServer{{
-			Name:    "gravity",
-			Command: gtyPath,
-			Args:    []string{"__acp-tools", "--cwd", cwd, "--mode", string(mode)},
-		}}
-		sid, err := sess.Client.NewSession(ctx, cwd, servers, agydrive.ToolGuidance)
-		if err != nil {
-			return "", err
-		}
-		res, err := sess.Client.PromptFull(ctx, sid, promptText)
+		res, err := ds.sess.Client.PromptFull(ctx, ds.remoteSID, promptText)
 		if err != nil {
 			return "", err
 		}
@@ -263,13 +314,32 @@ func runACPTurn(ctx context.Context, _, cwd, promptText string, emit func(kind, 
 		return "", fmt.Errorf("failed to initialize Gravity runtime (exit %d)", code)
 	}
 	defer env.Close()
+	r.mu.Lock()
+	if prev := r.histories[sessionID]; len(prev) > 0 {
+		l.History = append([]model.Content{}, prev...)
+	}
+	r.mu.Unlock()
 	l.OnText = func(s string) { emit("agent_message_chunk", s) }
 	res, err := l.Run(ctx, promptText)
+	r.mu.Lock()
+	r.histories[sessionID] = append([]model.Content{}, l.History...)
+	r.mu.Unlock()
 	if err != nil {
 		return "", err
 	}
-	if res.Outcome == outcome.Error {
-		return "", fmt.Errorf("%s", res.Reason)
+	if ctx.Err() != nil {
+		return "cancelled", nil
 	}
-	return "end_turn", nil
+	switch res.Outcome {
+	case outcome.Error:
+		return "", fmt.Errorf("%s", res.Reason)
+	case outcome.NeedsApproval:
+		return "refusal", nil
+	case outcome.BudgetExhausted:
+		return "max_tokens", nil
+	case outcome.Stalled:
+		return "max_turn_requests", nil
+	default:
+		return "end_turn", nil
+	}
 }

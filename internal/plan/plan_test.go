@@ -49,3 +49,25 @@ func TestPlanCompletion(t *testing.T) {
 		t.Error("no open items when complete")
 	}
 }
+
+func TestPlanConcurrentSnapshotAndReplace(t *testing.T) {
+	var p Plan
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 100; i++ {
+			p.Replace([]Item{
+				{ID: "1", Text: "step one", Status: InProgress},
+				{ID: "2", Text: "step two", Status: Pending},
+			})
+			_ = p.SetStatus("1", Done)
+		}
+	}()
+	for i := 0; i < 100; i++ {
+		_ = p.Snapshot()
+		_ = p.OpenItems()
+		_ = p.Count(Done)
+		_ = p.Complete()
+	}
+	<-done
+}

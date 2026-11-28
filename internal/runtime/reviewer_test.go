@@ -125,3 +125,22 @@ func TestAutoReviewerSandboxBoundaryPRD12_2(t *testing.T) {
 		t.Error("unsandboxed command must trigger POL-3 reviewer")
 	}
 }
+
+// Panel #8: BuildReviewPrompt appends a provenance note when tool arguments
+// contain hidden zero-width/bidi/control characters, and stays silent for clean args.
+func TestBuildReviewPromptReportsHiddenChars(t *testing.T) {
+	p1, _ := BuildReviewPrompt(model.FunctionCall{
+		Name: "run_command",
+		Args: map[string]any{"command": "echo ok\u200b\u202e"},
+	})
+	if !strings.Contains(p1, "[PROVENANCE: 2 hidden") {
+		t.Fatalf("expected hidden-char provenance note in review prompt:\n%s", p1)
+	}
+	p2, _ := BuildReviewPrompt(model.FunctionCall{
+		Name: "run_command",
+		Args: map[string]any{"command": "echo ok"},
+	})
+	if strings.Contains(p2, "[PROVENANCE:") {
+		t.Fatalf("unexpected provenance note on clean args:\n%s", p2)
+	}
+}

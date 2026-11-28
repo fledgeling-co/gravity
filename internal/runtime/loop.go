@@ -754,15 +754,22 @@ func (l *Loop) finish(ctx context.Context, tr *toolRun) model.Part {
 }
 
 // responsePart builds a functionResponse part for a result, wrapping the output
-// as untrusted (PROMPT-1). Used for a denied call, which is answered but not run.
+// as untrusted (PROMPT-1) and annotating provenance if suspicious hidden control
+// or zero-width characters are present (SEC-3, excluding normal ANSI sequences).
 func (l *Loop) responsePart(c model.FunctionCall, res ToolResult) model.Part {
+	hidden := untrusted.HiddenCharCount(res.Output)
 	wrapped, err := untrusted.Wrap("untrusted_context", res.Output)
 	if err != nil {
 		wrapped = res.Output
 	}
+	resp := map[string]any{"output": wrapped, "is_error": res.IsError}
+	if hidden > 0 {
+		resp["hidden_chars"] = hidden
+		resp["output"] = fmt.Sprintf("[PROVENANCE: %d hidden control/zero-width characters detected in untrusted output]\n%s", hidden, wrapped)
+	}
 	return model.Part{FunctionResponse: &model.FunctionResponse{
 		Name:     c.Name,
-		Response: map[string]any{"output": wrapped, "is_error": res.IsError},
+		Response: resp,
 	}}
 }
 

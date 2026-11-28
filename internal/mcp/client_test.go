@@ -2,6 +2,9 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -150,5 +153,71 @@ func TestDialServerSandboxedEnforcesSBX6(t *testing.T) {
 	// Reading ~/.ssh/id_ed25519 is denied by macOS Seatbelt.
 	if out, isErr, err := c.Call(ctx, "echo", map[string]any{"read_path": secretFile}); err == nil && (!isErr || strings.Contains(out, "MCP-SSH-SECRET")) {
 		t.Fatalf("SBX-6 ESCAPE: stdio MCP child read %s: isErr=%v out=%q", secretFile, isErr, out)
+	}
+}
+
+// Panel #8: server-initiated JSON-RPC requests sharing a numeric ID with an
+// in-flight client RPC must not hijack the pending call's response channel.
+func TestStdioClientSkipsServerRequestsWithCollidingID(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "fakemcp")
+	if out, err := exec.Command("go", "build", "-o", bin, "./testdata/fakemcp").CombinedOutput(); err != nil {
+		t.Fatalf("build fakemcp: %v\n%s", err, out)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := DialStdio(ctx, bin, nil, []string{"FAKEMCP_SERVER_PING=1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	out, isErr, err := c.Call(ctx, "echo", map[string]any{"text": "ping-safe"})
+	if err != nil || isErr || out != "echo: ping-safe" {
+		t.Fatalf("Call with colliding server ping = %q isErr=%v err=%v, want \"echo: ping-safe\"", out, isErr, err)
+	}
+}
+
+// Panel #8: HTTP MCP client sets Accept header, rejects non-2xx HTTP status
+// codes with status/snippet, and verifies response JSON-RPC ID matches request ID.
+func TestHTTPClientChecksStatusAndID(t *testing.T) {
+	mode := "ok"
+	var sawAccept string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAccept = r.Header.Get("Accept")
+		var req struct {
+			ID int `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch mode {
+		case "status":
+			http.Error(w, "unauthorized token", http.StatusUnauthorized)
+		case "bad_id":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID + 99, "result": map[string]any{"tools": []any{}}})
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": []any{
+				map[string]any{"name": "ping_tool", "description": "ok"},
+			}}})
+		}
+	}))
+	defer srv.Close()
+
+	c := DialHTTP(srv.URL)
+	tools, err := c.ListTools(context.Background())
+	if err != nil || len(tools) != 1 || tools[0].Name != "ping_tool" {
+		t.Fatalf("HTTP ListTools ok = %+v err=%v", tools, err)
+	}
+	if !strings.Contains(sawAccept, "application/json") || !strings.Contains(sawAccept, "text/event-stream") {
+		t.Fatalf("HTTP Accept header = %q, want JSON + SSE", sawAccept)
+	}
+
+	mode = "status"
+	if _, err := c.ListTools(context.Background()); err == nil || !strings.Contains(err.Error(), "HTTP 401") {
+		t.Fatalf("expected HTTP 401 error, got %v", err)
+	}
+
+	mode = "bad_id"
+	if _, err := c.ListTools(context.Background()); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("expected ID mismatch error, got %v", err)
 	}
 }

@@ -3,7 +3,10 @@
 // the TUI, and updated only through update_plan.
 package plan
 
-import "fmt"
+import (
+	"fmt"
+	"sync"
+)
 
 // Status is an item's state (PLAN-1).
 type Status string
@@ -31,15 +34,39 @@ type Item struct {
 	Status Status
 }
 
-// Plan is an ordered list of items.
+// Plan is an ordered, concurrency-safe list of items.
 type Plan struct {
+	mu    sync.RWMutex
 	Items []Item
+}
+
+// Snapshot returns a copy of the plan's items safe to read concurrently while
+// the loop mutates the plan.
+func (p *Plan) Snapshot() []Item {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := make([]Item, len(p.Items))
+	copy(out, p.Items)
+	return out
+}
+
+// Replace atomically replaces all items in the plan without copying the mutex.
+func (p *Plan) Replace(items []Item) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cp := make([]Item, len(items))
+	copy(cp, items)
+	p.Items = cp
 }
 
 // Add appends a pending item. A duplicate id is rejected.
 func (p *Plan) Add(id, text string) error {
-	if _, ok := p.Get(id); ok {
-		return fmt.Errorf("duplicate plan item id %q", id)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, it := range p.Items {
+		if it.ID == id {
+			return fmt.Errorf("duplicate plan item id %q", id)
+		}
 	}
 	p.Items = append(p.Items, Item{ID: id, Text: text, Status: Pending})
 	return nil
@@ -47,6 +74,8 @@ func (p *Plan) Add(id, text string) error {
 
 // Get returns an item by id.
 func (p *Plan) Get(id string) (Item, bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	for _, it := range p.Items {
 		if it.ID == id {
 			return it, true
@@ -60,6 +89,8 @@ func (p *Plan) SetStatus(id string, s Status) error {
 	if !ValidStatus(s) {
 		return fmt.Errorf("invalid status %q", s)
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	for i := range p.Items {
 		if p.Items[i].ID == id {
 			p.Items[i].Status = s
@@ -71,6 +102,8 @@ func (p *Plan) SetStatus(id string, s Status) error {
 
 // Count returns how many items are in a given status.
 func (p *Plan) Count(s Status) int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	n := 0
 	for _, it := range p.Items {
 		if it.Status == s {
@@ -83,6 +116,8 @@ func (p *Plan) Count(s Status) int {
 // OpenItems returns the items that are not done (pending, in_progress, blocked),
 // used by LOOP-3 to decide whether the model should continue.
 func (p *Plan) OpenItems() []Item {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	var out []Item
 	for _, it := range p.Items {
 		if it.Status != Done {
@@ -94,5 +129,15 @@ func (p *Plan) OpenItems() []Item {
 
 // Complete reports whether every item is done.
 func (p *Plan) Complete() bool {
-	return len(p.Items) > 0 && p.Count(Done) == len(p.Items)
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if len(p.Items) == 0 {
+		return false
+	}
+	for _, it := range p.Items {
+		if it.Status != Done {
+			return false
+		}
+	}
+	return true
 }

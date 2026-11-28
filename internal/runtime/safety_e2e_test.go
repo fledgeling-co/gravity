@@ -1,13 +1,17 @@
 package runtime
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/lprhodes/gravity/internal/edit"
 	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/redact"
+	"github.com/lprhodes/gravity/internal/sandbox"
 	"github.com/lprhodes/gravity/internal/workspace"
 )
 
@@ -183,5 +187,64 @@ func TestWS6_SecretWrittenByCommandIsRedacted(t *testing.T) {
 	out := last[strings.Index(last, `"functionResponse"`):]
 	if strings.Contains(out, fresh) || !strings.Contains(out, "NEW_TOKEN=[redacted]") {
 		t.Fatalf("a value written to .env by the command reached the model in that command's output:\n%s", out)
+	}
+}
+
+// Panel #8: HiddenCharCount provenance is surfaced in tool results when hidden
+// zero-width/bidi characters appear, and stays silent for normal ANSI colors.
+func TestSEC3_HiddenCharsProvenanceInToolOutput(t *testing.T) {
+	l, ws, f := apiLoop(t,
+		fakeReply{calls: []model.FunctionCall{fc("view_file", map[string]any{"path": "tricky.txt"})}},
+		fakeReply{calls: []model.FunctionCall{fc("run_command", map[string]any{"command": "printf '\\033[32mPASS\\033[0m\\n'"})}},
+		fakeReply{text: "done"},
+	)
+	if err := os.WriteFile(filepath.Join(ws, "tricky.txt"), []byte("hello\u200b\u202eworld\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runLoop(t, l, "inspect")
+	reqs := f.requests()
+	if len(reqs) < 3 {
+		t.Fatalf("expected 3 requests, got %d", len(reqs))
+	}
+	// Request 1 carries view_file response for tricky.txt: must carry provenance + hidden_chars.
+	r1 := string(reqs[1])
+	if !strings.Contains(r1, "[PROVENANCE:") || !strings.Contains(r1, `"hidden_chars":2`) {
+		t.Fatalf("expected hidden-char provenance annotation in view_file response:\n%s", r1)
+	}
+	// Request 2 carries ANSI-colored run_command output: slice after last functionResponse and verify no provenance false positive.
+	r2 := string(reqs[2])
+	lastFR := r2[strings.LastIndex(r2, `"functionResponse"`):]
+	if strings.Contains(lastFR, "[PROVENANCE:") || strings.Contains(lastFR, `"hidden_chars"`) {
+		t.Fatalf("ANSI-colored run_command falsely triggered hidden-char provenance:\n%s", lastFR)
+	}
+}
+
+// Panel #8: StatePartial (unimplemented in-process Landlock) must fail closed
+// rather than running unwrapped, and diagnose() must respect CommandRefusal.
+func TestSBX5_StatePartialFailsClosed(t *testing.T) {
+	l, ws, _ := apiLoop(t, fakeReply{text: "done"})
+	marker := filepath.Join(ws, "escaped.txt")
+	l.Exec.Sandbox = sandbox.StatePartial
+	res := l.Exec.Execute(context.Background(), fc("run_command", map[string]any{"command": "echo escaped > " + marker}))
+	if !res.IsError || !strings.Contains(res.Output, "refusing to run unwrapped") {
+		t.Fatalf("StatePartial run_command = %+v, want fail-closed error", res)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("SBX-5 ESCAPE: command executed under StatePartial")
+	}
+
+	// diagnose() must refuse to spawn an LSP when CommandRefusal is set.
+	lspMarker := filepath.Join(ws, "lsp-ran.txt")
+	l.Exec.Sandbox = sandbox.StateNone
+	l.Exec.CommandRefusal = errors.New("commands refused")
+	l.Exec.LSP = []edit.LSPServer{{
+		Langs:   []string{".go"},
+		Command: "/bin/sh",
+		Args:    []string{"-c", "touch " + lspMarker},
+	}}
+	_ = os.WriteFile(filepath.Join(ws, "a.go"), []byte("package a\n"), 0o644)
+	_ = l.Exec.diagnose("a.go")
+	if _, err := os.Stat(lspMarker); err == nil {
+		t.Fatalf("SBX-5 ESCAPE: LSP spawned despite CommandRefusal")
 	}
 }

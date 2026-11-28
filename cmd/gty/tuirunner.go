@@ -34,7 +34,7 @@ type tuiSettings struct {
 
 func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (model.Transport, error), mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), set tuiSettings, convo *tuiConvo) tui.Runner {
 	tuiSession, tuiSessionID := startSession(cwd)
-	convo.sess = tuiSession // save the conversation for resume (TUI-15)
+	convo.setSession(tuiSession) // save the conversation for resume (TUI-15), closing any prior session
 	var (
 		envOnce sync.Once
 		tuiEnv  string
@@ -85,7 +85,9 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 		l.Session, l.SessionID = tuiSession, tuiSessionID
 		l.EnvSnapshot = tuiEnv    // turn-0 environment context (LOOP-7)
 		l.Exec.LSP = lspServers() // EDIT-8
-		mcpEnv.ApplyTo(l)
+		if mcpEnv != nil {
+			mcpEnv.ApplyTo(l)
+		}
 		if delegationEnabled() {
 			l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks, l.Limiter) // AGENT-1/2/4
 		}
@@ -93,7 +95,7 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 			l.Failover = failover
 		}
 
-		tr := &turnTracker{ws: l.Exec.WS, before: map[string]string{}}
+		tr := &turnTracker{ws: l.Exec.WS, before: map[string]string{}, pending: map[string]string{}}
 		price, priced := model.Price{}, false
 		if md, ok := reg.Get(modelID); ok {
 			price, priced = md.Price, true
@@ -103,7 +105,17 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 			budget = ctx.DefaultViewBudgetTokens
 		}
 
-		// Approval bridges to the UI (TUI-10): the loop blocks until the user answers.
+		sendEv := func(ev tui.SessionEvent) bool {
+			select {
+			case ch <- ev:
+				return true
+			case <-rctx.Done():
+				return false
+			}
+		}
+
+		// Approval bridges to the UI (TUI-10): the loop blocks until the user answers
+		// or the turn context is cancelled so a cancelled prompt never leaks a goroutine.
 		l.Approve = func(call model.FunctionCall) bool {
 			reply := make(chan tui.ApprovalDecision, 1)
 			ev := tui.EvApproval{Tool: call.Name, Destructive: destructiveCall(call), Reply: reply}
@@ -117,23 +129,30 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 				ev.Subject = sanitizeApproval(argOf(call, "path"))
 				ev.Preview = tr.preview(call)
 			}
-			ch <- ev
-			d := <-reply
+			if !sendEv(ev) {
+				return false
+			}
+			var d tui.ApprovalDecision
+			select {
+			case d = <-reply:
+			case <-rctx.Done():
+				return false
+			}
 			if d == tui.ApproveAndRule {
 				if err := addAllowRule(call); err != nil {
-					ch <- tui.EvText{Text: "\n(could not write the allow rule: " + err.Error() + ")\n"}
+					sendEv(tui.EvText{Text: "\n(could not write the allow rule: " + err.Error() + ")\n"})
 				}
 			}
 			return d != tui.Decline
 		}
-		l.OnText = func(s string) { ch <- tui.EvText{Text: s} }
+		l.OnText = func(s string) { sendEv(tui.EvText{Text: s}) }
 		l.OnToolStart = func(c model.FunctionCall) {
 			tr.snapshot(c)
-			ch <- tui.EvToolStart{Name: c.Name, Args: c.Args}
+			sendEv(tui.EvToolStart{Name: c.Name, Args: c.Args})
 		}
 		l.OnToolResult = func(c model.FunctionCall, res runtime.ToolResult, d time.Duration) {
-			ch <- tui.EvTool{Name: c.Name, Args: c.Args, Output: res.Output, IsError: res.IsError, Dur: d,
-				Diff: tr.diff(c, res)}
+			sendEv(tui.EvTool{Name: c.Name, Args: c.Args, Output: res.Output, IsError: res.IsError, Dur: d,
+				Diff: tr.diff(c, res)})
 			tr.note(c, res)
 		}
 		l.OnUsage = func(u model.Usage) {
@@ -141,26 +160,26 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 			if priced {
 				ev.Cost, ev.Priced = u.Cost(price), true
 			}
-			ch <- ev
+			sendEv(ev)
 		}
 		l.OnRetry = func(ev model.RetryEvent) {
-			ch <- tui.EvRetry{Attempt: ev.Attempt, Max: ev.Max, Status: ev.Status, Delay: ev.Delay, Message: ev.Message}
+			sendEv(tui.EvRetry{Attempt: ev.Attempt, Max: ev.Max, Status: ev.Status, Delay: ev.Delay, Message: ev.Message})
 		}
 		go func() {
 			defer close(ch)
 			res, runErr := l.Run(rctx, promptText)
 			convo.commit(l.History) // retain the exchange for the next prompt and /rewind
 			if runErr != nil {
-				ch <- tui.EvErr{Err: runErr}
+				sendEv(tui.EvErr{Err: runErr})
 				return
 			}
 			if res.Err != nil { // an error outcome with its structured cause (ERR-4), or an interruption
-				ch <- tui.EvErr{Err: res.Err}
+				sendEv(tui.EvErr{Err: res.Err})
 				return
 			}
 			files, added, removed := tr.totals()
-			ch <- tui.EvDone{Outcome: string(res.Outcome), Reason: res.Reason, Text: res.Text,
-				Tokens: res.Usage.Total(), Verified: tr.verified, Files: files, Added: added, Removed: removed}
+			sendEv(tui.EvDone{Outcome: string(res.Outcome), Reason: res.Reason, Text: res.Text,
+				Tokens: res.Usage.Total(), Verified: tr.verified, Files: files, Added: added, Removed: removed})
 		}()
 		return ch
 	}
@@ -235,6 +254,7 @@ type turnTracker struct {
 	ws       *workspace.Workspace
 	mu       sync.Mutex
 	before   map[string]string // path → content before this turn's first edit
+	pending  map[string]string // per-turn call key → pre-edit content
 	existed  map[string]bool   // path → whether the file existed before this turn
 	changed  []string
 	verified string
@@ -252,18 +272,17 @@ func (t *turnTracker) read(path string) (string, bool) {
 	return string(b), true
 }
 
-// pending holds the content of the file an edit is about to change, keyed per
-// call, so its result can be diffed against it.
-var pending sync.Map
-
 func (t *turnTracker) snapshot(c model.FunctionCall) {
 	if c.Name != "edit" && c.Name != "write_to_file" {
 		return
 	}
 	path := argOf(c, "path")
 	cur, ok := t.read(path)
-	pending.Store(t.key(c), cur)
 	t.mu.Lock()
+	if t.pending == nil {
+		t.pending = map[string]string{}
+	}
+	t.pending[t.key(c)] = cur
 	if t.existed == nil {
 		t.existed = map[string]bool{}
 	}
@@ -302,17 +321,21 @@ func (t *turnTracker) key(c model.FunctionCall) string {
 	return argOf(c, "path") + "\x00" + c.Name
 }
 
-// diff is the change an edit or write made, for its receipt.
+// diff is the change an edit or write made, for its receipt. Always removes
+// the pending snapshot even when the tool errored so snapshots never leak.
 func (t *turnTracker) diff(c model.FunctionCall, res runtime.ToolResult) []tui.DiffLine {
-	if (c.Name != "edit" && c.Name != "write_to_file") || res.IsError {
+	if c.Name != "edit" && c.Name != "write_to_file" {
 		return nil
 	}
-	v, ok := pending.LoadAndDelete(t.key(c))
-	if !ok {
+	t.mu.Lock()
+	v, ok := t.pending[t.key(c)]
+	delete(t.pending, t.key(c))
+	t.mu.Unlock()
+	if res.IsError || !ok {
 		return nil
 	}
 	after, _ := t.read(argOf(c, "path"))
-	return tui.LineDiff(v.(string), after)
+	return tui.LineDiff(v, after)
 }
 
 // preview is the diff an edit or write would make, for the approval (TUI-10).

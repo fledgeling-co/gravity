@@ -92,6 +92,10 @@ type stdioClient struct {
 	readDone  chan struct{}
 }
 
+// ClientVersion is reported in MCP initialize clientInfo (set by cmd/gty from
+// the build version var so ldflags version injection propagates to MCP).
+var ClientVersion = "0.0.0-dev"
+
 // DialStdio spawns an MCP server process and performs the initialize handshake.
 func DialStdio(ctx context.Context, command string, args []string, env []string) (Client, error) {
 	cmd := exec.Command(command, args...)
@@ -118,7 +122,7 @@ func DialStdio(ctx context.Context, command string, args []string, env []string)
 	if _, err := c.rpc(ctx, "initialize", map[string]any{
 		"protocolVersion": "2025-06-18",
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "gravity", "version": "0.0.0-dev"},
+		"clientInfo":      map[string]any{"name": "gravity", "version": ClientVersion},
 	}); err != nil {
 		c.Close()
 		return nil, err
@@ -142,9 +146,10 @@ func (c *stdioClient) readLoop(r *bufio.Reader) {
 		if err := json.Unmarshal(raw, &resp); err != nil {
 			continue
 		}
-		// Skip unsolicited JSON-RPC notifications (e.g. notifications/tools/list_changed)
-		// so they never corrupt or desync calls (EXT-4).
-		if resp.ID == nil {
+		// Skip unsolicited JSON-RPC notifications (resp.ID == nil) AND server-initiated
+		// JSON-RPC requests (resp.Method != "", e.g. ping) so they never hijack a
+		// pending client call that shares the same numeric ID (EXT-4).
+		if resp.ID == nil || resp.Method != "" {
 			continue
 		}
 		c.pendingMu.Lock()
@@ -287,15 +292,29 @@ func (c *httpClient) rpc(ctx context.Context, method string, params any) (json.R
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, fmt.Errorf("mcp %s: read response: %w", method, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := strings.TrimSpace(string(data))
+		if len(msg) > 200 {
+			msg = msg[:200] + "…"
+		}
+		return nil, fmt.Errorf("mcp %s: HTTP %d: %s", method, resp.StatusCode, msg)
+	}
 	var r rpcResponse
 	if err := json.Unmarshal(data, &r); err != nil {
 		return nil, err
+	}
+	if r.ID != nil && *r.ID != id {
+		return nil, fmt.Errorf("mcp %s: response id %d does not match request id %d", method, *r.ID, id)
 	}
 	if r.Error != nil {
 		return nil, fmt.Errorf("mcp %s: %s", method, r.Error.Message)
