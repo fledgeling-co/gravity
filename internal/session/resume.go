@@ -32,7 +32,8 @@ func canonicalDir(dir string) (string, error) {
 
 // RecordWorkDir stores the symlink-resolved working directory a session runs in,
 // so a later launch in the same directory (even via symlink like /tmp vs /private/tmp)
-// finds it (TUI-15). Requires writer ownership.
+// finds it (TUI-15). Requires writer ownership. When the session has no recorded
+// git branch yet, RecordWorkDir also populates git_branch from `.git/HEAD`.
 func (s *Session) RecordWorkDir(dir string) error {
 	if s.ReadOnly {
 		return errs.New(errs.ReasonSessionReadOnly, "this session is attached read-only",
@@ -42,7 +43,15 @@ func (s *Session) RecordWorkDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(s.Dir, workdirName), []byte(abs), 0o600)
+	if err := writeFileAtomic(filepath.Join(s.Dir, workdirName), []byte(abs), 0o600); err != nil {
+		return err
+	}
+	if s.GitBranch() == "" {
+		if br := DetectGitBranch(abs); br != "" {
+			_ = s.SetGitBranch(br)
+		}
+	}
+	return nil
 }
 
 // WorkDir reads a session's recorded working directory, or "" if none.
@@ -51,7 +60,7 @@ func (s *Session) WorkDir() string {
 	if err != nil {
 		return ""
 	}
-	return string(b)
+	return strings.TrimSpace(string(b))
 }
 
 // ResumeCandidate is the newest resumable session for a directory (TUI-15).
@@ -60,8 +69,9 @@ type ResumeCandidate struct {
 	Modified time.Time
 }
 
-// FindResumeCandidate returns the most recently active session whose recorded
-// working directory is dir (TUI-15). It reports ok=false when none exists.
+// FindResumeCandidate returns the most recently active non-archived session
+// whose recorded working directory is dir (TUI-15). It reports ok=false when
+// none exists.
 func FindResumeCandidate(root, dir string) (ResumeCandidate, bool) {
 	return findResumeCandidate(root, dir, false)
 }
@@ -84,10 +94,15 @@ func findResumeCandidate(root, dir string, requireHistory bool) (ResumeCandidate
 	}
 	var cands []ResumeCandidate
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !e.IsDir() || validSessionID(e.Name()) != nil {
 			continue
 		}
 		sdir := filepath.Join(root, e.Name())
+		if m, merr := readMeta(sdir); merr == nil {
+			if m.Archived || m.Schema > SchemaVersion {
+				continue
+			}
+		}
 		wdBytes, err := os.ReadFile(filepath.Join(sdir, workdirName))
 		if err != nil {
 			continue
@@ -152,6 +167,9 @@ func (s *Session) SaveHistory(data []byte) error {
 // HistoryBytes reads the saved conversation for a session id under root without
 // attaching to it (TUI-15), for the resume offer.
 func HistoryBytes(root, id string) ([]byte, bool) {
+	if validSessionID(id) != nil {
+		return nil, false
+	}
 	data, err := os.ReadFile(filepath.Join(root, id, historyName))
 	if err != nil {
 		return nil, false

@@ -2,16 +2,66 @@ package session
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/redact"
 )
 
 // migration migrates a session directory from one schema version to the next.
 type migration func(dir string) error
 
-// migrations[v] takes a session at schema v to schema v+1 (SESS-6). It is empty
-// while SchemaVersion is 1; each future bump adds its migration here.
-var migrations = map[int]migration{}
+// migrations[v] takes a session at schema v to schema v+1 (SESS-6).
+var migrations = map[int]migration{
+	1: migrateV1ToV2,
+}
+
+// migrateV1ToV2 upgrades a schema v1 session directory to schema v2 (SESS-8).
+// It preserves existing metadata fields, derives a redacted/sanitized default
+// title from the first recorded user turn (or saved history) when none is set,
+// and backfills git_branch from the recorded workdir's `.git/HEAD` when available.
+func migrateV1ToV2(dir string) error {
+	m, err := readMeta(dir)
+	if err != nil {
+		return err
+	}
+	if m.Title == "" {
+		if evs, eerr := readEventsFile(filepath.Join(dir, logName)); eerr == nil {
+			for _, ev := range evs {
+				if ev.Type == EventUserTurn {
+					if txt, ok := ev.Data["text"].(string); ok && txt != "" {
+						m.Title = AutoTitle(redact.Redact(txt))
+						if m.Title != "" {
+							break
+						}
+					}
+				}
+			}
+		}
+		if m.Title == "" {
+			if first := firstHistoryPrompt(filepath.Join(dir, historyName)); first != "" {
+				m.Title = AutoTitle(redact.Redact(first))
+			}
+		}
+	} else {
+		m.Title = SanitizeWindowTitle(redact.Redact(m.Title))
+	}
+	if m.GitBranch == "" {
+		if wdBytes, werr := os.ReadFile(filepath.Join(dir, workdirName)); werr == nil {
+			if wd := strings.TrimSpace(string(wdBytes)); wd != "" {
+				if br := DetectGitBranch(wd); br != "" {
+					m.GitBranch = br
+				}
+			}
+		}
+	} else {
+		m.GitBranch = SanitizeWindowTitle(redact.Redact(m.GitBranch))
+	}
+	m.Schema = 2
+	return writeMeta(dir, m)
+}
 
 // applyMigrations runs the registered migrations in order from `from` to `to`.
 // A missing step is an error rather than a silent skip, so an un-migratable log
