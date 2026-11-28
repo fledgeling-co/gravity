@@ -44,6 +44,11 @@ var Registry = []Command{
 	{"init", nil, "analyze this repository and draft AGENTS.md or GEMINI.md"},
 	{"completions", []string{"bash", "zsh", "fish"}, "generate shell completion scripts"},
 	{"update", nil, "check for or install verified Gravity releases"},
+	{"attach", nil, "attach interactively to a running detached background session"},
+	{"logs", nil, "stream redacted logs from a detached background session"},
+	{"stop", nil, "stop a running detached background session"},
+	{"queue", nil, "queue a follow-up prompt on a detached background session"},
+	{"agents", nil, "inspect active and settled sessions and subagent threads"},
 	{"info", nil, "version, paths, backend, sandbox and terminal capabilities"},
 	{"doctor", nil, "checks with a pass or fail line each and a fix for each failure"},
 }

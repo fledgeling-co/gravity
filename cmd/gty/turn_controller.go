@@ -33,7 +33,10 @@ type tuiTurnController struct {
 	tuiEnv  string
 }
 
-var _ tui.TurnController = (*tuiTurnController)(nil)
+var (
+	_ tui.TurnController      = (*tuiTurnController)(nil)
+	_ tui.MediaTurnController = (*tuiTurnController)(nil)
+)
 
 // newTUITurnController constructs a TurnController backed by convo and the live
 // model transport factory.
@@ -75,6 +78,13 @@ func (tc *tuiTurnController) Steer(msg string) error {
 // streams events to the TUI. Terminal EvErr/EvDone events are written directly
 // to ch without racing <-rctx.Done() so cancellation never wedges the UI.
 func (tc *tuiTurnController) Start(rctx context.Context, promptText string) <-chan tui.SessionEvent {
+	return tc.StartWithMedia(rctx, promptText, nil)
+}
+
+// StartWithMedia begins a main conversation turn with optional validated
+// multimodal attachments (MM-1) serialized as canonical Gemini inlineData
+// parts on the user turn without mutating the cached system prefix (CTX-1).
+func (tc *tuiTurnController) StartWithMedia(rctx context.Context, promptText string, attachments []tui.MediaAttachment) <-chan tui.SessionEvent {
 	tc.envOnce.Do(func() { tc.tuiEnv = envSnapshot(tc.cwd) })
 	ch := make(chan tui.SessionEvent, 64)
 	mode := runtime.PermissionMode(tc.set.mode())
@@ -88,6 +98,23 @@ func (tc *tuiTurnController) Start(rctx context.Context, promptText string) <-ch
 			}()
 			return ch
 		}
+	}
+	var mediaParts []model.Part
+	if len(attachments) > 0 {
+		home, _ := os.UserHomeDir()
+		mp, merr := BuildModelParts("", attachments, MediaAttachOptions{
+			MaxBytes:      MaxAttachmentBytesFromResolver(configResolver()),
+			Home:          home,
+			WorkspaceRoot: tc.cwd,
+		})
+		if merr != nil {
+			go func() {
+				defer close(ch)
+				ch <- tui.EvErr{Err: merr}
+			}()
+			return ch
+		}
+		mediaParts = mp
 	}
 	if tc.set.fast != nil && tc.set.fast() {
 		modelID, think = resolveFastRouting(modelID, think, true)
@@ -108,6 +135,9 @@ func (tc *tuiTurnController) Start(rctx context.Context, promptText string) <-ch
 			ch <- tui.EvErr{Err: err}
 		}()
 		return ch
+	}
+	if len(mediaParts) > 0 {
+		l.PendingUserParts = mediaParts
 	}
 	l.Mode = mode
 	configureRun(l, runSurface(tc.mcpEnv, modelID), modelID, false)

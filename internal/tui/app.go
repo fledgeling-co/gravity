@@ -52,10 +52,42 @@ const (
 	phaseResumePicker
 	phaseForkPicker
 	phaseDiff
+	phaseAgentsDash
 )
 
 type initialPromptMsg struct {
 	text string
+}
+
+// voiceTranscribedMsg delivers the result of an async push-to-talk or audio
+// file transcription (TUI-30).
+type voiceTranscribedMsg struct {
+	text string
+	err  error
+}
+
+// mediaClipboardMsg delivers the result of an explicit on-demand Ctrl+V
+// clipboard image capture (MM-1).
+type mediaClipboardMsg struct {
+	att MediaAttachment
+	err error
+}
+
+// MediaTurnController is an optional extension of TurnController that accepts
+// validated multimodal attachments alongside the user prompt text (MM-1).
+type MediaTurnController interface {
+	StartWithMedia(ctx context.Context, prompt string, attachments []MediaAttachment) <-chan SessionEvent
+}
+
+// voicePushToTalk is the optional push-to-talk lifecycle satisfied by
+// *voice.Service when voice.enabled=true (TUI-30).
+type voicePushToTalk interface {
+	VoiceTranscriber
+	Enabled() bool
+	Recording() bool
+	Start(ctx context.Context) error
+	StopAndTranscribe(ctx context.Context) (string, error)
+	Cancel()
 }
 
 type tickMsg struct{}
@@ -212,14 +244,31 @@ type Model struct {
 	priced        bool
 	contextPct    int
 
-	// extension, MCP & diff management panels (§15.2, MCP-4, EXT-10, GIT-6)
-	ext           ExtensionManager
-	extSnap       ExtensionSnapshot
-	extStatus     string
-	mcpMgr        MCPManager
-	mcpPanel      *MCPPanel
-	diffView      *DiffView
-	initialPrompt string
+	// extension, MCP, diff & Wave 3 surfaces (§15.2, MCP-4, EXT-10, GIT-6, MM-1, TUI-30..32)
+	ext               ExtensionManager
+	extSnap           ExtensionSnapshot
+	extStatus         string
+	mcpMgr            MCPManager
+	mcpPanel          *MCPPanel
+	diffView          *DiffView
+	initialPrompt     string
+	mediaTray         *MediaTray
+	queuedMedia       map[int][]MediaAttachment
+	mediaRunner       func(ctx context.Context, prompt string, attachments []MediaAttachment) <-chan SessionEvent
+	voice             VoiceTranscriber
+	voiceRecording    bool
+	bgMgr             BgSessionManager
+	agentsStore       AgentsDashStore
+	agentsDash        *AgentsDash
+	vim               *VimController
+	keyModePersist    func(string) error
+	suggestions       *SuggestionController
+	lastUserPrompt    string
+	lastAssistantText string
+	turnRanDiff       bool
+	turnTestsFailed   bool
+	turnTestsPassed   bool
+	turnCreatedPlan   bool
 }
 
 // Option configures the model.
@@ -398,6 +447,51 @@ func WithCopyOptions(opts CopyOptions) Option {
 	return func(m *Model) { m.copyOpts = opts }
 }
 
+// WithMediaPasteConfig configures the composer's inline multimodal attachment
+// tray (MM-1: PNG/JPEG/WebP/PDF paste, drop, and on-demand Ctrl+V clipboard).
+func WithMediaPasteConfig(cfg MediaPasteConfig) Option {
+	return func(m *Model) { m.mediaTray = NewMediaTray(cfg) }
+}
+
+// WithMediaRunner wires a turn runner that accepts validated multimodal
+// attachments alongside the user prompt text (MM-1).
+func WithMediaRunner(fn func(ctx context.Context, prompt string, attachments []MediaAttachment) <-chan SessionEvent) Option {
+	return func(m *Model) { m.mediaRunner = fn }
+}
+
+// WithVoiceTranscriber wires the opt-in push-to-talk and audio-file voice
+// transcriber backing `/voice` and `F5` (TUI-30).
+func WithVoiceTranscriber(v VoiceTranscriber) Option {
+	return func(m *Model) { m.voice = v }
+}
+
+// WithBgSessionManager wires the opt-in background session manager for the
+// `/agents` dashboard and `←` quick toggle (TUI-31).
+func WithBgSessionManager(mgr BgSessionManager) Option {
+	return func(m *Model) { m.bgMgr = mgr }
+}
+
+// WithAgentsDashStore wires the active/settled sessions and subagent store for
+// the `/agents` dashboard and `←` quick toggle (TUI-31).
+func WithAgentsDashStore(store AgentsDashStore) Option {
+	return func(m *Model) { m.agentsStore = store }
+}
+
+// WithKeyMode configures composer editing keybindings (`ui.key_mode`:
+// "default" or "vim") and an optional callback persisting `/vim` changes (TUI-32).
+func WithKeyMode(mode string, persist func(string) error) Option {
+	return func(m *Model) {
+		m.vim = NewVimController(strings.EqualFold(strings.TrimSpace(mode), "vim"))
+		m.keyModePersist = persist
+	}
+}
+
+// WithPromptSuggestions wires opt-in post-turn ghost-text next-prompt
+// suggestions (`ui.prompt_suggestions`, strictly OFF by default, TUI-32).
+func WithPromptSuggestions(ctrl *SuggestionController) Option {
+	return func(m *Model) { m.suggestions = ctrl }
+}
+
 // modeCycle is the order shift+tab and /mode step through (TUI-11).
 var modeCycle = []string{"ask", "accept-edits", "auto", "plan"}
 
@@ -532,6 +626,12 @@ func New(noSplash bool, opts ...Option) Model {
 			m.ws = ws
 		}
 	}
+	if m.mediaTray == nil {
+		m.mediaTray = NewMediaTray(MediaPasteConfig{WorkspaceRoot: m.cwd})
+	}
+	if m.vim == nil {
+		m.vim = NewVimController(false)
+	}
 	if m.resumeNote != "" {
 		m.note(m.resumeNote) // TUI-15: the resume offer sits above the input on launch
 	}
@@ -574,6 +674,12 @@ func (m Model) currentSessionTitle() string {
 }
 
 func (m Model) quitCmd() tea.Cmd {
+	if m.suggestions != nil {
+		m.suggestions.Close()
+	}
+	if ptt, ok := m.voice.(voicePushToTalk); ok && ptt.Recording() {
+		ptt.Cancel()
+	}
 	if !m.setWindowTitle {
 		return tea.Quit
 	}
@@ -689,6 +795,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			dv, c := m.diffView.Update(msg)
 			updated := dv.(DiffView)
 			m.diffView = &updated
+			if c != nil {
+				cmds = append(cmds, c)
+			}
+		}
+		if m.phase == phaseAgentsDash && m.agentsDash != nil {
+			ad, c := m.agentsDash.Update(msg)
+			updated := ad.(AgentsDash)
+			m.agentsDash = &updated
 			if c != nil {
 				cmds = append(cmds, c)
 			}
@@ -823,6 +937,91 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		mm, cmd := m.submitOrQueuePrompt(msg.Prompt)
 		return mm.flush(cmd)
+	case AgentsDashClosedMsg:
+		m.phase = phaseFirstRun
+		m.agentsDash = nil
+		return m, nil
+	case AgentsDashOpenMsg:
+		m.phase = phaseFirstRun
+		m.agentsDash = nil
+		if msg.Item.Detached && m.bgMgr != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			note, err := m.bgMgr.Attach(ctx, msg.Item.ID)
+			cancel()
+			if err != nil {
+				m.note("attach failed: " + err.Error())
+			} else {
+				m.note(note + " — run `gty attach " + msg.Item.ID + "` in a terminal to stream interactively")
+			}
+			return m.flush(nil)
+		}
+		if m.sessions != nil && strings.TrimSpace(msg.Item.ID) != "" {
+			note, err := m.sessions.Resume(msg.Item.ID)
+			if err != nil {
+				m.note("resume failed: " + err.Error())
+				return m.flush(nil)
+			}
+			m.sessionTitle = m.sessions.Title()
+			m.note(note)
+			return m.flush(WindowTitleCmd(m.setWindowTitle, m.sessionTitle, m.repoName))
+		}
+		return m, nil
+	case AgentsDashStoppedMsg:
+		if strings.TrimSpace(msg.ID) != "" {
+			m.note("stopped background session " + msg.ID)
+			if m.toasts != nil {
+				_, tcmd := m.toasts.Info("stopped " + msg.ID)
+				return m.flush(tcmd)
+			}
+		}
+		return m.flush(nil)
+	case PromptSuggestionMsg:
+		if m.suggestions != nil {
+			m.suggestions.Update(msg)
+		}
+		return m, nil
+	case voiceTranscribedMsg:
+		m.voiceRecording = false
+		if msg.err != nil {
+			m.note("voice: " + msg.err.Error())
+			if m.toasts != nil {
+				_, tcmd := m.toasts.Error(msg.err.Error())
+				return m.flush(tcmd)
+			}
+			return m.flush(nil)
+		}
+		transcript := strings.TrimSpace(msg.text)
+		if transcript == "" {
+			m.note("voice: no speech detected")
+			return m.flush(nil)
+		}
+		cur := m.ta.Value()
+		if cur != "" && !strings.HasSuffix(cur, " ") && !strings.HasSuffix(cur, "\n") {
+			cur += " "
+		}
+		m.ta.SetValue(cur + transcript)
+		m.ta.CursorEnd()
+		m.layoutInput()
+		m.refreshPalette()
+		if m.toasts != nil {
+			_, tcmd := m.toasts.Success("transcribed voice input")
+			return m.flush(tcmd)
+		}
+		return m.flush(nil)
+	case mediaClipboardMsg:
+		if msg.err != nil {
+			m.note("paste media: " + msg.err.Error())
+			if m.toasts != nil {
+				_, tcmd := m.toasts.Warn(msg.err.Error())
+				return m.flush(tcmd)
+			}
+			return m.flush(nil)
+		}
+		if m.toasts != nil {
+			_, tcmd := m.toasts.Success("attached " + msg.att.Label)
+			return m.flush(tcmd)
+		}
+		return m.flush(nil)
 	case initialPromptMsg:
 		m.initialPrompt = ""
 		if strings.TrimSpace(msg.text) == "" || m.showKeyEntry() {
@@ -867,6 +1066,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		_, cmd := m.mcpPanel.Update(msg)
 		return m, cmd
 	}
+	if m.phase == phaseAgentsDash && m.agentsDash != nil {
+		ad, cmd := m.agentsDash.Update(msg)
+		updated := ad.(AgentsDash)
+		m.agentsDash = &updated
+		if m.agentsDash.Closed() {
+			m.phase = phaseFirstRun
+			m.agentsDash = nil
+		}
+		return m, cmd
+	}
 	return m, nil
 }
 
@@ -906,12 +1115,20 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			resume = true
 		}
 		switch {
-		case m.phase == phasePlugins || m.phase == phaseMCP || m.phase == phaseResumePicker || m.phase == phaseForkPicker || m.phase == phaseDiff:
+		case m.voiceRecording:
+			if ptt, ok := m.voice.(voicePushToTalk); ok {
+				ptt.Cancel()
+			}
+			m.voiceRecording = false
+			m.note("voice recording cancelled")
+			return m, nil
+		case m.phase == phasePlugins || m.phase == phaseMCP || m.phase == phaseResumePicker || m.phase == phaseForkPicker || m.phase == phaseDiff || m.phase == phaseAgentsDash:
 			m.phase = phaseFirstRun
 			m.mcpPanel = nil
 			m.resumePicker = nil
 			m.forkPicker = nil
 			m.diffView = nil
+			m.agentsDash = nil
 			m.forkPendingName = ""
 			return m, nil
 		case m.reverseSearch != nil && m.reverseSearch.Active():
@@ -925,9 +1142,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 				return m, waitForEvent(m.evCh)
 			}
 			return m, nil
-		case m.ta.Value() != "": // then clears the input
+		case m.ta.Value() != "" || (m.mediaTray != nil && m.mediaTray.Count() > 0): // then clears the input & media tray
 			m.ta.Reset()
 			m.pastes = nil
+			if m.mediaTray != nil {
+				m.mediaTray.Clear()
+			}
 			m.palette = nil
 			if m.popup != nil {
 				m.popup.Close()
@@ -969,6 +1189,16 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.diffView = &updated
 		return m, cmd
 	}
+	if m.phase == phaseAgentsDash && m.agentsDash != nil {
+		ad, cmd := m.agentsDash.Update(msg)
+		updated := ad.(AgentsDash)
+		m.agentsDash = &updated
+		if m.agentsDash.Closed() {
+			m.phase = phaseFirstRun
+			m.agentsDash = nil
+		}
+		return m, cmd
+	}
 	if m.picker != nil {
 		mm, cmd := m.handlePickerKey(msg)
 		return mm.(Model), cmd
@@ -982,7 +1212,27 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if msg.Type == tea.KeyF5 && !m.showKeyEntry() {
+		mm, cmd := m.toggleVoice()
+		return mm.(Model), cmd
+	}
+	if msg.Type == tea.KeyCtrlV && !m.showKeyEntry() && m.mediaTray != nil {
+		tray := m.mediaTray
+		return m, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			att, err := tray.PasteClipboard(ctx)
+			return mediaClipboardMsg{att: att, err: err}
+		}
+	}
 	if msg.Type == tea.KeyCtrlR && !m.showKeyEntry() {
+		if m.vim != nil && m.vim.Enabled() && m.vim.Mode() == VimModeNormal {
+			res := m.vim.HandleKey(msg, &m.ta)
+			if res.Consumed {
+				m.refreshPalette()
+				return m, nil
+			}
+		}
 		if m.popup != nil {
 			m.popup.Close()
 		}
@@ -1006,6 +1256,50 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		}
 		return m, cmd
 	}
+	// Opt-in ghost-text prompt suggestions (TUI-32): Tab or Right accepts on an
+	// empty idle composer; any other key dismisses immediately so typing is never
+	// obstructed. Strictly inactive when disabled (default).
+	popupOpen := (m.popup != nil && m.popup.Active()) || len(m.palette) > 0
+	if !m.showKeyEntry() && !m.running && !popupOpen && m.suggestions != nil && m.suggestions.Enabled() && m.suggestions.GhostText() != "" {
+		act, accepted := m.suggestions.HandleKey(msg, m.ta.Value())
+		if act == SuggestionActionAccept && accepted != "" {
+			m.ta.SetValue(accepted)
+			m.ta.CursorEnd()
+			m.refreshPalette()
+			return m, nil
+		}
+	}
+	// TUI-31: pressing Left arrow on an empty idle composer opens the /agents dashboard.
+	if msg.Type == tea.KeyLeft && !m.showKeyEntry() && !m.running && !popupOpen && m.ta.Value() == "" &&
+		(m.vim == nil || !m.vim.Enabled() || m.vim.Mode() == VimModeNormal) &&
+		(m.agentsStore != nil || m.bgMgr != nil) {
+		mm, cmd := m.openAgentsDash()
+		return mm.(Model), cmd
+	}
+	// TUI-32: Vim modal editing layer. Popup navigation takes precedence while
+	// autocomplete is open; Esc transitions INSERT/VISUAL -> NORMAL (consuming
+	// Esc) and bubbles out of idle NORMAL to Gravity's interrupt / double-Esc.
+	if !m.showKeyEntry() && m.vim != nil && m.vim.Enabled() {
+		if msg.Type == tea.KeyEsc && m.voiceRecording {
+			if ptt, ok := m.voice.(voicePushToTalk); ok {
+				ptt.Cancel()
+			}
+			m.voiceRecording = false
+			m.note("voice recording cancelled")
+			return m, nil
+		}
+		popupKey := popupOpen && (msg.Type == tea.KeyUp || msg.Type == tea.KeyDown ||
+			msg.Type == tea.KeyTab || msg.Type == tea.KeyEnter || msg.Type == tea.KeyEsc ||
+			msg.Type == tea.KeyPgUp || msg.Type == tea.KeyPgDown || msg.Type == tea.KeyHome || msg.Type == tea.KeyEnd)
+		if !popupKey && !msg.Paste {
+			res := m.vim.HandleKey(msg, &m.ta)
+			if res.Consumed {
+				m.escAt = time.Time{}
+				m.refreshPalette()
+				return m, nil
+			}
+		}
+	}
 	switch msg.Type {
 	case tea.KeyShiftTab:
 		if !m.running {
@@ -1014,6 +1308,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyEsc:
 		switch {
+		case m.voiceRecording:
+			if ptt, ok := m.voice.(voicePushToTalk); ok {
+				ptt.Cancel()
+			}
+			m.voiceRecording = false
+			m.note("voice recording cancelled")
 		case m.capturingKey && !m.needKey():
 			m.capturingKey = false
 			m.authStatus = ""
@@ -1157,10 +1457,40 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		if !msg.Paste && string(msg.Runes) == "?" && m.ta.Value() == "" && !m.showKeyEntry() {
 			return m.openPicker(m.keysPicker()), nil
 		}
+	case tea.KeyBackspace:
+		if !m.showKeyEntry() && m.ta.Value() == "" && m.mediaTray != nil && m.mediaTray.Count() > 0 {
+			m.mediaTray.RemoveLast()
+			return m, nil
+		}
 	}
 	m.escAt = time.Time{}
 	if msg.Paste && len(msg.Runes) > 0 {
-		m.pastes = append(m.pastes, string(msg.Runes))
+		rawPaste := string(msg.Runes)
+		if !m.showKeyEntry() && m.mediaTray != nil {
+			added, handled, err := m.mediaTray.AddFromPaste(rawPaste)
+			if err != nil {
+				m.note("media attachment refused: " + err.Error())
+				if m.toasts != nil {
+					_, tcmd := m.toasts.Error(err.Error())
+					return m, tcmd
+				}
+				return m, nil
+			}
+			if handled && len(added) > 0 {
+				var labels []string
+				for _, a := range added {
+					labels = append(labels, a.Label)
+				}
+				msgText := "attached " + strings.Join(labels, " ")
+				if m.toasts != nil {
+					_, tcmd := m.toasts.Success(msgText)
+					return m, tcmd
+				}
+				m.note(msgText)
+				return m, nil
+			}
+		}
+		m.pastes = append(m.pastes, rawPaste)
 	}
 	if msg.Type == tea.KeySpace && len(msg.Runes) == 0 {
 		msg.Runes = []rune{' '} // some sources send the space key without its rune
@@ -1292,8 +1622,12 @@ func (m *Model) toggleExpand() {
 // when a turn is running (TUI-25), or a prompt to the model.
 func (m Model) send() (Model, tea.Cmd) {
 	text := strings.TrimSpace(m.ta.Value())
-	if text == "" {
+	hasMedia := m.mediaTray != nil && m.mediaTray.Count() > 0
+	if text == "" && !hasMedia {
 		return m, nil
+	}
+	if text == "" && hasMedia && !m.showKeyEntry() {
+		text = "Analyze the attached media."
 	}
 	if m.showKeyEntry() {
 		m.ta.Reset()
@@ -1368,6 +1702,11 @@ func (m Model) runShellEscape(esc ShellEscape) (Model, tea.Cmd) {
 }
 
 func (m Model) submitOrQueuePrompt(text string) (Model, tea.Cmd) {
+	var attachments []MediaAttachment
+	if m.mediaTray != nil && m.mediaTray.Count() > 0 {
+		attachments = m.mediaTray.Attachments()
+		m.mediaTray.Clear()
+	}
 	if m.running {
 		if m.promptQueue == nil {
 			m.promptQueue = runtime.NewPromptQueue()
@@ -1384,7 +1723,16 @@ func (m Model) submitOrQueuePrompt(text string) (Model, tea.Cmd) {
 			m.queuedPastes[id] = append([]string(nil), m.pastes...)
 			m.pastes = nil
 		}
+		if len(attachments) > 0 {
+			if m.queuedMedia == nil {
+				m.queuedMedia = map[int][]MediaAttachment{}
+			}
+			m.queuedMedia[id] = attachments
+		}
 		m.ta.Reset()
+		if m.vim != nil {
+			m.vim.ResetForNewPrompt()
+		}
 		m.palette = nil
 		if m.popup != nil {
 			m.popup.Close()
@@ -1397,7 +1745,105 @@ func (m Model) submitOrQueuePrompt(text string) (Model, tea.Cmd) {
 	}
 	pastes := m.pastes
 	m.pastes = nil
-	return m.runPromptWithPastes(text, pastes, true)
+	return m.runPromptWithMedia(text, pastes, attachments, true)
+}
+
+func (m Model) openAgentsDash() (tea.Model, tea.Cmd) {
+	if m.agentsStore == nil && m.bgMgr == nil {
+		m.note("agents dashboard is not available in this session")
+		return m, nil
+	}
+	opts := []AgentsDashOption{
+		WithDashTheme(m.caps, m.themeMode),
+		WithDashSize(m.width(), m.h),
+	}
+	if m.bgMgr != nil {
+		opts = append(opts, WithDashBgManager(m.bgMgr))
+	}
+	d := NewAgentsDash(m.agentsStore, opts...)
+	m.agentsDash = &d
+	m.phase = phaseAgentsDash
+	return m, m.agentsDash.Init()
+}
+
+func (m Model) handleVoiceCommand(arg string) (tea.Model, tea.Cmd) {
+	trimmed := strings.TrimSpace(arg)
+	if strings.EqualFold(trimmed, "cancel") || strings.EqualFold(trimmed, "abort") {
+		if ptt, ok := m.voice.(voicePushToTalk); ok && ptt.Recording() {
+			ptt.Cancel()
+			m.voiceRecording = false
+			m.note("voice recording cancelled")
+			return m, nil
+		}
+		m.voiceRecording = false
+		m.note("voice: not currently recording")
+		return m, nil
+	}
+	if trimmed != "" && !strings.EqualFold(trimmed, "start") && !strings.EqualFold(trimmed, "stop") && !strings.EqualFold(trimmed, "toggle") {
+		if m.voice == nil {
+			m.note("voice is disabled (set voice.enabled=true in user config to opt in)")
+			return m, nil
+		}
+		if err := m.voice.Available(); err != nil {
+			m.note("voice: " + err.Error())
+			return m, nil
+		}
+		v := m.voice
+		path := trimmed
+		m.note("voice: transcribing " + path + "…")
+		return m, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			text, err := v.Transcribe(ctx, path)
+			return voiceTranscribedMsg{text: text, err: err}
+		}
+	}
+	return m.toggleVoice()
+}
+
+func (m Model) toggleVoice() (tea.Model, tea.Cmd) {
+	if m.voice == nil {
+		m.note("voice is disabled (set voice.enabled=true in user config to opt in)")
+		return m, nil
+	}
+	if err := m.voice.Available(); err != nil {
+		m.note("voice: " + err.Error())
+		if m.toasts != nil {
+			_, tcmd := m.toasts.Warn(err.Error())
+			return m, tcmd
+		}
+		return m, nil
+	}
+	ptt, ok := m.voice.(voicePushToTalk)
+	if !ok {
+		m.note("voice: pass /voice <audio-file> to transcribe an audio file")
+		return m, nil
+	}
+	if ptt.Recording() || m.voiceRecording {
+		m.voiceRecording = false
+		m.note("voice: stopping and transcribing…")
+		return m, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			text, err := ptt.StopAndTranscribe(ctx)
+			return voiceTranscribedMsg{text: text, err: err}
+		}
+	}
+	if err := ptt.Start(context.Background()); err != nil {
+		m.note("voice: " + err.Error())
+		if m.toasts != nil {
+			_, tcmd := m.toasts.Error(err.Error())
+			return m, tcmd
+		}
+		return m, nil
+	}
+	m.voiceRecording = true
+	m.note("voice recording started — press F5 or run /voice to stop and transcribe (esc cancels)")
+	if m.toasts != nil {
+		_, tcmd := m.toasts.Info("recording voice (F5 to stop)")
+		return m, tcmd
+	}
+	return m, nil
 }
 
 func (m Model) steerActiveTurn(msg string) (tea.Model, tea.Cmd) {
@@ -1507,16 +1953,31 @@ func (m *Model) finishBtw(body string) {
 func (m Model) runPrompt(text string) (Model, tea.Cmd) {
 	pastes := m.pastes
 	m.pastes = nil
-	return m.runPromptWithPastes(text, pastes, true)
+	var attachments []MediaAttachment
+	if m.mediaTray != nil && m.mediaTray.Count() > 0 {
+		attachments = m.mediaTray.Attachments()
+		m.mediaTray.Clear()
+	}
+	return m.runPromptWithMedia(text, pastes, attachments, true)
 }
 
-func (m Model) runPromptWithPastes(text string, pastes []string, clearInput bool) (Model, tea.Cmd) {
+func (m Model) runPromptWithMedia(text string, pastes []string, attachments []MediaAttachment, clearInput bool) (Model, tea.Cmd) {
 	if m.running {
 		return m, nil // callers use submitOrQueuePrompt to enqueue while running
 	}
-	if m.runner == nil && m.turnCtrl == nil {
+	if m.runner == nil && m.turnCtrl == nil && m.mediaRunner == nil {
 		m.note("no model is connected — run /login to add a Gemini API key")
 		return m, nil
+	}
+	if len(attachments) > 0 {
+		_, hasMediaCtrl := m.turnCtrl.(MediaTurnController)
+		if !hasMediaCtrl && m.mediaRunner == nil {
+			m.note("inline media attachments require the direct loop (--backend=api-key or --backend=gateway); use `gty analyze <file>` on the driven agy path")
+			return m, nil
+		}
+	}
+	if m.suggestions != nil {
+		m.suggestions.Dismiss()
 	}
 	// Build user-turn enrichments (CTX-1: system prefix stays byte-stable).
 	var prefixBlocks []string
@@ -1562,9 +2023,20 @@ func (m Model) runPromptWithPastes(text string, pastes []string, clearInput bool
 	}
 
 	commit := m.commitThrough(len(m.entries)) // the previous turn goes to scrollback
-	m.entries = append(m.entries, entry{kind: entUser, text: text})
+	displayPrompt := text
+	if len(attachments) > 0 {
+		labels := make([]string, 0, len(attachments))
+		for _, a := range attachments {
+			labels = append(labels, a.Label)
+		}
+		displayPrompt = strings.Join(labels, " ") + "\n" + text
+	}
+	m.entries = append(m.entries, entry{kind: entUser, text: displayPrompt})
 	if clearInput {
 		m.ta.Reset()
+		if m.vim != nil {
+			m.vim.ResetForNewPrompt()
+		}
 		m.palette = nil
 		if m.popup != nil {
 			m.popup.Close()
@@ -1572,6 +2044,11 @@ func (m Model) runPromptWithPastes(text string, pastes []string, clearInput bool
 	}
 	m.running = true
 	m.turnUsage = false
+	m.lastUserPrompt = text
+	m.lastAssistantText = ""
+	m.turnTestsFailed = false
+	m.turnTestsPassed = false
+	m.turnCreatedPlan = false
 	m.cur.Reset()
 	m.turnStart = time.Now()
 	m.step = "thinking"
@@ -1591,8 +2068,20 @@ func (m Model) runPromptWithPastes(text string, pastes []string, clearInput bool
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
-	if m.turnCtrl != nil {
+	if len(attachments) > 0 {
+		if mtc, ok := m.turnCtrl.(MediaTurnController); ok {
+			m.evCh = mtc.StartWithMedia(runCtx, forModel, attachments)
+		} else if m.mediaRunner != nil {
+			m.evCh = m.mediaRunner(runCtx, forModel, attachments)
+		} else if m.turnCtrl != nil {
+			m.evCh = m.turnCtrl.Start(runCtx, forModel)
+		} else {
+			m.evCh = m.runner(runCtx, forModel)
+		}
+	} else if m.turnCtrl != nil {
 		m.evCh = m.turnCtrl.Start(runCtx, forModel)
+	} else if m.mediaRunner != nil {
+		m.evCh = m.mediaRunner(runCtx, forModel, nil)
 	} else {
 		m.evCh = m.runner(runCtx, forModel)
 	}
@@ -1654,6 +2143,16 @@ func (m Model) handleEvent(ev SessionEvent) (Model, tea.Cmd) {
 			m.entries = append(m.entries, entry{kind: entTool, tool: &toolEntry{name: e.Name, args: e.Args,
 				isErr: e.IsError, output: e.Output, dur: e.Dur, diff: e.Diff}})
 		}
+		if e.Name == "update_plan" && !e.IsError {
+			m.turnCreatedPlan = true
+		}
+		if e.Name == "run_command" && runtime.IsVerification(argStr(e.Args, "command")) {
+			if e.IsError {
+				m.turnTestsFailed = true
+			} else {
+				m.turnTestsPassed = true
+			}
+		}
 		m.step = "thinking"
 		return m, waitForEvent(m.evCh)
 	case EvUsage:
@@ -1700,6 +2199,11 @@ func (m Model) handleEvent(ev SessionEvent) (Model, tea.Cmd) {
 		if m.cur.Len() == 0 && e.Text != "" && !m.turnHasText() {
 			m.cur.WriteString(e.Text)
 		}
+		if m.cur.Len() > 0 {
+			m.lastAssistantText = m.cur.String()
+		} else if e.Text != "" {
+			m.lastAssistantText = e.Text
+		}
 		m.finishText()
 		if !m.turnUsage {
 			m.sessionTokens += e.Tokens
@@ -1723,9 +2227,25 @@ func (m Model) handleEvent(ev SessionEvent) (Model, tea.Cmd) {
 			if next, ok := m.promptQueue.Pop(); ok {
 				pastes := m.queuedPastes[next.ID]
 				delete(m.queuedPastes, next.ID)
-				m2, nextCmd := m.runPromptWithPastes(next.Text, pastes, false)
+				media := m.queuedMedia[next.ID]
+				delete(m.queuedMedia, next.ID)
+				m2, nextCmd := m.runPromptWithMedia(next.Text, pastes, media, false)
 				cmds = append(cmds, nextCmd)
 				return m2, batchNonNil(cmds...)
+			}
+		}
+		if !wasCanceled && m.suggestions != nil && m.suggestions.Enabled() {
+			sig := TurnSignals{
+				EditedFiles: e.Files,
+				RanDiff:     m.turnRanDiff,
+				TestsFailed: m.turnTestsFailed,
+				TestsPassed: m.turnTestsPassed || e.Verified != "",
+				CreatedPlan: m.turnCreatedPlan,
+				Outcome:     e.Outcome,
+			}
+			m.turnRanDiff = false
+			if scmd := m.suggestions.OnTurnComplete(sig, m.lastUserPrompt, m.lastAssistantText); scmd != nil {
+				cmds = append(cmds, scmd)
 			}
 		}
 		return m, batchNonNil(cmds...)
@@ -1741,6 +2261,12 @@ func (m Model) handleEvent(ev SessionEvent) (Model, tea.Cmd) {
 		var cmds []tea.Cmd
 		if !canceled {
 			cmds = append(cmds, m.notifyCmd(NotifyError, 0, "Gravity turn failed", e.Err.Error()))
+			if m.suggestions != nil && m.suggestions.Enabled() {
+				sig := TurnSignals{HadError: true, TestsFailed: m.turnTestsFailed}
+				if scmd := m.suggestions.OnTurnComplete(sig, m.lastUserPrompt, e.Err.Error()); scmd != nil {
+					cmds = append(cmds, scmd)
+				}
+			}
 		}
 		cmds = append(cmds, m.refreshStatuslineCmd())
 		return m, batchNonNil(cmds...)
@@ -2096,6 +2622,8 @@ func (m Model) footerLines() []string {
 		parts = append(parts, strings.Split(m.forkPicker.View(), "\n")...)
 	case m.phase == phaseDiff && m.diffView != nil:
 		parts = append(parts, strings.Split(m.diffView.View(), "\n")...)
+	case m.phase == phaseAgentsDash && m.agentsDash != nil:
+		parts = append(parts, strings.Split(m.agentsDash.View(), "\n")...)
 	case m.picker != nil:
 		parts = append(parts, strings.Split(m.viewPicker(), "\n")...)
 	case m.reverseSearch != nil && m.reverseSearch.Active():
@@ -2108,6 +2636,11 @@ func (m Model) footerLines() []string {
 	if m.running && m.approval == nil {
 		parts = append(parts, m.statusLine())
 	}
+	if !m.showKeyEntry() && m.mediaTray != nil && m.mediaTray.Count() > 0 {
+		if trayView := m.mediaTray.Render(m.width(), m.caps, m.themeMode); trayView != "" {
+			parts = append(parts, strings.Split(trayView, "\n")...)
+		}
+	}
 	if m.showKeyEntry() {
 		parts = append(parts, m.st.Text.Render("Paste your Gemini API key and press enter — create one at https://aistudio.google.com/apikey"))
 		parts = append(parts, strings.Split(m.inputBox([]string{m.st.Accent.Render("› ") + m.st.Text.Render(strings.Repeat("•", len([]rune(m.ta.Value()))))}), "\n")...)
@@ -2115,7 +2648,13 @@ func (m Model) footerLines() []string {
 			parts = append(parts, m.st.Dim.Render(m.authStatus))
 		}
 	} else {
-		parts = append(parts, strings.Split(m.inputBox(strings.Split(m.ta.View(), "\n")), "\n")...)
+		body := strings.Split(m.ta.View(), "\n")
+		if m.ta.Value() == "" && !m.running && m.suggestions != nil && m.suggestions.Enabled() {
+			if ghost := m.suggestions.ViewInline(m.st.Accent.Render("› "), m.width()-4, m.caps, m.themeMode); ghost != "" {
+				body = []string{ghost}
+			}
+		}
+		parts = append(parts, strings.Split(m.inputBox(body), "\n")...)
 	}
 	parts = append(parts, m.keybar())
 	return parts

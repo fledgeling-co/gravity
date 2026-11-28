@@ -173,6 +173,12 @@ func cloneParts(src []model.Part) []model.Part {
 			Thought:          p.Thought,
 			ThoughtSignature: p.ThoughtSignature,
 		}
+		if p.InlineData != nil {
+			cp.InlineData = &model.InlineData{
+				MIMEType: p.InlineData.MIMEType,
+				Data:     p.InlineData.Data,
+			}
+		}
 		if p.FunctionCall != nil {
 			cp.FunctionCall = &model.FunctionCall{
 				ID:   p.FunctionCall.ID,

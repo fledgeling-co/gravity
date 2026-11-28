@@ -84,6 +84,8 @@ func printHelp(group string, w io.Writer) int {
 	fmt.Fprintln(w, "EXAMPLES")
 	fmt.Fprintln(w, "    gty")
 	fmt.Fprintln(w, "    gty -p \"fix the failing test in ./internal/edit\" --permission=auto")
+	fmt.Fprintln(w, "    gty --bg -p \"run the full verification suite\"")
+	fmt.Fprintln(w, "    gty agents")
 	fmt.Fprintln(w, "    gty research \"compare Go 1.26 GC changes\" --max --timeout=90m")
 	fmt.Fprintln(w, "    gty doctor --bundle")
 	fmt.Fprintln(w, "    gty help research")

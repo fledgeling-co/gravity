@@ -28,24 +28,33 @@ Gravity runs as **one OS process** at idle (`PERF-3`: `17.3 MiB RSS`, `1 proc`).
 ## 2. Package map
 
 ```text
-cmd/gty                  CLI entry point, flag parser, 26 subcommand groups, TUI/headless/ACP wiring
-internal/runtime         Agent loop, executor, compaction, POL-3 reviewer, environment assembly
+cmd/gty                  CLI entry point, TopFlags parser, 35 subcommand groups, TUI/headless/ACP/bg wiring
+internal/runtime         Agent loop, executor, compaction, POL-3 reviewer, steer/btw, structured & stream-json drivers
 internal/loop            Deterministic next-speaker check, 3-layer loop/stall detector, budgets
-internal/context         Byte-stable prefix builder, batched observation masking, 128k compaction
-internal/model           Canonical generateContent transport (Gemini API, Gateway, optional Cloud Code)
-internal/edit            Transactional edit engine (read-before-write, hash guard, 2-rung repair, syntax/LSP)
-internal/sandbox         macOS Seatbelt profiles, Linux bubblewrap/Landlock wrappers, loopback HTTP/CONNECT proxy
-internal/policy          Deny-wins policy merge, permission modes, destructive command & git-flag unwrapper
-internal/workspace       Symlink-safe root resolution, .gitignore/.gravityignore, secret classifier & rehydrator
+internal/ctx             Byte-stable prefix builder, nested AGENTS.md tracker, batched masking, 128k compaction, test filter
+internal/model           Canonical generateContent transport (incl. InlineData), dynamic catalog, OpenRouter/OpenAI-compat, ZDR
+internal/account         Account persistence, failover chain, spend ceilings, cancellable rate-limit auto-resume
+internal/edit            Transactional edit engine (read-before-write, hash guard, 2-rung repair, syntax, lazy multi-lang LSPPool & lsp_query)
+internal/sandbox         macOS Seatbelt profiles, Linux bubblewrap/Landlock wrappers, extra-dir widening, loopback HTTP/CONNECT proxy
+internal/policy          Deny-wins policy merge, permission modes, full POSIX AST compound-command evaluator (POL-7)
+internal/workspace       Symlink-safe primary & MultiWorkspace (--add-dir) resolution, .gitignore/.gravityignore, secret redactor/rehydrator
 internal/redact          Unified secret redactor across tools, session logs, diagnostic logs, and bundles
 internal/untrusted       <untrusted_context> tag neutralizer, ANSI-safe HiddenCharCount provenance, CI corpus
-internal/session         Lock-ordered JSONL event log, atomic writes, torn-tail repair, FTS index, resume/fork
+internal/session         Lock-ordered v2 JSONL event log, atomic writes, torn-tail repair, FTS index, resume/fork/export/import
 internal/shell           Stateless subprocess runner, process-group kill, background jobs, ready_when probes
-internal/mcp             ID-correlated cancel-safe stdio client, validated HTTP client, lazy deferral index
+internal/mcp             ID-correlated cancel-safe stdio client, HTTP/SSE + OAuth 2.1 PKCE, content-hashed project trust, lazy deferral
+internal/plugins         Marketplace store, 4-tab catalog/details/changelog/doctor management, plugin manifests
+internal/ext             Lifecycle hooks (sandboxed), multi-source SKILL.md index, agy/claude/codex migration applier
+internal/git             Read-only git inspection, isolated session worktrees (-w/--worktree) & .worktreeinclude
+internal/memory          Two-scope redacted persistent memory (save_memory/recall_memory) & preview-first /init repo analyzer
+internal/codemode        Opt-in sandboxed batch tool scripting (Seatbelt/bwrap + 0600 RPC socket with policy/SBX-3 parity)
+internal/schedule        Session-scoped bounded recurring task scheduler (cron/duration, 0600 store, iteration & USD caps)
+internal/daemon          Opt-in --bg detached session supervisor over 0600 Unix sockets (0 idle procs)
+internal/voice           Opt-in /voice & F5 push-to-talk audio capture and Gemini transcription (voice.enabled=true)
 internal/acp             Concurrent-safe stateful JSON-RPC 2.0 ACP server (`gty acp`)
 internal/agydrive        Opt-in ACP client driving local `agy` behind Gravity's GatedHost + Unix-socket approvals
 internal/agents          In-process goroutine subagents (depth 1, concurrency 3, git worktree writers)
-internal/tui             Inline Bubble Tea TUI, lazy goldmark+lipgloss markdown, WCAG-AA light/dark palettes
+internal/tui             Inline Bubble Tea TUI, Composer v2 (/ & @ completion, !cmd, Ctrl+R/G, media paste, /vim, opt-in suggestions), modals (/mcp, /plugins, /diff, /resume, /agents)
 internal/errs            AIP-193 ErrorInfo catalogue (audited bidirectionally against docs/errors.md)
 internal/eval            Persistent eval store, paired 95% CI comparator, git-history leak scanner
 internal/gemapi          Native Go Gemini API tools (Deep Research Interactions, analyze, image, files)

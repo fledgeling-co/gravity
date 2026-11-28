@@ -36,6 +36,7 @@ func collapsePassingTestsEnabled() bool { return setting("test_output.collapse_p
 func fastRoutingEnabled() bool          { return setting("routing.fast") == "true" }
 func zdrOnlyEnabled() bool              { return setting("routing.zdr_only") == "true" }
 func autoResumeEnabled() bool           { return setting("auth.auto_resume_on_reset") == "true" }
+func codemodeEnabled() bool             { return CodeModeEnabled(configResolver()) }
 func autoReviewerMode() string {
 	switch setting("policy.auto_reviewer") {
 	case "false":
@@ -86,6 +87,9 @@ func runSurface(env *runtime.Environment, modelID string) runtime.ToolSurface {
 	}
 	if delegationEnabled() {
 		s.Extra = append(s.Extra, delegateDeclaration())
+	}
+	if decl, ok := CodeModeToolDeclaration(codemodeEnabled()); ok {
+		s.Extra = append(s.Extra, decl)
 	}
 	if geminiAPIToolsEnabled() {
 		_, cliAvail := gemapi.CLIAvailable(os.Getenv("GEMINI_API_BIN"))
@@ -305,6 +309,17 @@ func wireWave2Loop(l *runtime.Loop, cwd string, extraDirs []string, sharedPool *
 				l.MemoryBlock = block
 			}
 		}
+	}
+	if codemodeEnabled() {
+		l.Exec.CodeMode = NewCodeModeRunner(
+			cwd,
+			l.Exec.Home,
+			sandbox.Outcome{State: l.Exec.Sandbox, CommandsAllowed: l.Exec.CommandRefusal == nil},
+			l.Exec,
+			l.Mode,
+			l.Policy,
+			true,
+		)
 	}
 	if sharedPool != nil {
 		l.Exec.LSPPool = sharedPool

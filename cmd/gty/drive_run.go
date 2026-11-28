@@ -46,6 +46,9 @@ func unsupportedDriveAgyFlags(fastActive bool) []string {
 	if fastActive {
 		names = append(names, "--fast / routing.fast")
 	}
+	if codemodeEnabled() {
+		names = append(names, "codemode.enabled")
+	}
 	if flagLayer != nil {
 		if strings.TrimSpace(flagLayer["budget.turns"]) != "" {
 			names = append(names, "--max-turns")

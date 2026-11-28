@@ -43,7 +43,7 @@ var commandHelp = map[string]string{
 	"/marketplaces": "manage plugin marketplaces",
 	"/compact":      "compact the conversation to free context",
 	"/jobs":         "background jobs",
-	"/agents":       "subagents",
+	"/agents":       "inspect active and settled sessions and subagents",
 	"/plan":         "the current todo list",
 	"/rename":       "rename this session and update the window title",
 	"/fork":         "fork this session (supports --pick or turn number)",
@@ -58,6 +58,9 @@ var commandHelp = map[string]string{
 	"/init":         "analyze this repo and preview/write AGENTS.md or GEMINI.md",
 	"/fast":         "toggle low-latency fast routing for this session",
 	"/zdr":          "toggle Zero Data Retention routing (fail closed)",
+	"/voice":        "push-to-talk voice dictation or transcribe an audio file (opt-in)",
+	"/vim":          "toggle vim modal composer keybindings (/vim on|off|toggle)",
+	"/schedule":     "manage bounded recurring session tasks (list|add|pause|resume|stop)",
 	"/clear":        "clear the conversation",
 	"/quit":         "quit gravity",
 	"/research":     "deep research, in the background (needs billing)",
@@ -76,6 +79,7 @@ var ownCommands = []string{
 	"/rename", "/export", "/context", "/copy", "/theme",
 	"/btw", "/steer", "/doctor", "/status", "/permissions", "/hooks",
 	"/diff", "/add-dir", "/memory", "/init", "/fast", "/zdr",
+	"/voice", "/vim", "/schedule",
 }
 
 // allCommands is the sorted union of the glyph registry and the TUI's own
@@ -273,9 +277,33 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 			m.note("diff failed: " + err.Error())
 			return m, nil
 		}
+		m.turnRanDiff = true
 		m.diffView = &dv
 		m.phase = phaseDiff
 		return m, m.diffView.Init()
+	case "/agents":
+		if (strings.TrimSpace(arg) == "" || strings.EqualFold(strings.TrimSpace(arg), "dash")) && (m.agentsStore != nil || m.bgMgr != nil) {
+			return m.openAgentsDash()
+		}
+	case "/voice":
+		return m.handleVoiceCommand(arg)
+	case "/vim":
+		if m.vim == nil {
+			m.vim = NewVimController(false)
+		}
+		keyMode, note, err := m.vim.ApplyCommand(arg)
+		if err != nil {
+			m.note(err.Error())
+			return m, nil
+		}
+		if m.keyModePersist != nil {
+			if perr := m.keyModePersist(keyMode); perr != nil {
+				m.note(fmt.Sprintf("%s (could not save ui.key_mode: %v)", note, perr))
+				return m, nil
+			}
+		}
+		m.note(note)
+		return m, nil
 	case "/rename":
 		if m.sessions == nil {
 			m.note("session rename is not available in this session")
@@ -471,6 +499,16 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 		m.cur.Reset()
 		m.pastes = nil
 		m.queuedPastes = nil
+		m.queuedMedia = nil
+		if m.mediaTray != nil {
+			m.mediaTray.Clear()
+		}
+		if m.vim != nil {
+			m.vim.ResetForNewPrompt()
+		}
+		if m.suggestions != nil {
+			m.suggestions.Dismiss()
+		}
 		m.pendingShellNotes = nil
 		if m.promptQueue != nil {
 			m.promptQueue.Clear()

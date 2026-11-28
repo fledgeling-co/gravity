@@ -13,12 +13,20 @@ const (
 	RoleModel Role = "model"
 )
 
-// Part is one piece of a turn. Exactly one of Text, FunctionCall or
+// InlineData carries verified base64-encoded multimodal payload bytes
+// (PNG, JPEG, WebP, PDF) in Gemini's canonical generateContent wire shape (MM-1).
+type InlineData struct {
+	MIMEType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
+// Part is one piece of a turn. Exactly one of Text, InlineData, FunctionCall or
 // FunctionResponse is set; Thought marks a reasoning part; ThoughtSignature is
 // the opaque signature Gemini attaches and Gravity must preserve byte-identical
-// (MODEL-2, MODEL-3).
+// (MODEL-2, MODEL-3, MM-1).
 type Part struct {
 	Text             string            `json:"text,omitempty"`
+	InlineData       *InlineData       `json:"inlineData,omitempty"`
 	Thought          bool              `json:"thought,omitempty"`
 	FunctionCall     *FunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *FunctionResponse `json:"functionResponse,omitempty"`

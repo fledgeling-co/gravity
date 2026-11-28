@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fledgeling-co/gravity/internal/codemode"
 	gctx "github.com/fledgeling-co/gravity/internal/ctx"
 	"github.com/fledgeling-co/gravity/internal/edit"
 	"github.com/fledgeling-co/gravity/internal/errs"
@@ -90,6 +91,9 @@ type Executor struct {
 	LSPPool *edit.LSPPool
 	// Memory backs the persistent `save_memory` and `recall_memory` tools (MEM-1).
 	Memory *memory.Store
+	// CodeMode backs the opt-in `code_mode_exec` sandboxed batch scripting tool
+	// (`codemode.enabled=true`, EXT-14a). Strictly nil when disabled.
+	CodeMode *codemode.Runner
 	// CollapsePassingTests enables smart passing-test output collapsing on exit 0
 	// (`test_output.collapse_passing`, CTX-12).
 	CollapsePassingTests bool
@@ -308,6 +312,8 @@ func (e *Executor) execute(ctx context.Context, call model.FunctionCall) ToolRes
 		return e.saveMemory(call.Args)
 	case "recall_memory":
 		return e.recallMemory(call.Args)
+	case codemode.ToolName:
+		return e.runCodeMode(ctx, call.Args)
 	case "tool_search":
 		return e.toolSearch(call.Args)
 	case "mcp_invoke":
@@ -367,6 +373,39 @@ func (e *Executor) recallMemory(args map[string]any) ToolResult {
 		return errResult("%v", err)
 	}
 	return ToolResult{Output: out}
+}
+
+func (e *Executor) runCodeMode(ctx context.Context, args map[string]any) ToolResult {
+	if e.CommandRefusal != nil {
+		return errResult("%v", e.CommandRefusal)
+	}
+	if e.CodeMode == nil {
+		return errResult("%v", errs.New(errs.ReasonPolicyApprovalRequired,
+			"code_mode_exec is disabled; set codemode.enabled=true in user config to opt in", nil))
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return errResult("invalid code_mode_exec arguments: %v", err)
+	}
+	var req codemode.ExecRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return errResult("decode code_mode_exec arguments: %v", err)
+	}
+	res, runErr := e.CodeMode.Run(ctx, req)
+	if runErr != nil {
+		return errResult("%v", runErr)
+	}
+	out := res.Output
+	if res.Mode == "pipeline" && len(res.Steps) > 0 {
+		if b, merr := json.MarshalIndent(res, "", "  "); merr == nil {
+			out = string(b)
+		}
+	}
+	return ToolResult{
+		Output:   out,
+		IsError:  res.ExitCode != 0 || res.TimedOut,
+		Artifact: res.Artifact,
+	}
 }
 
 func (e *Executor) viewFile(args map[string]any) ToolResult {

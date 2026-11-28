@@ -136,6 +136,14 @@ func (m Model) boxedWithBottomLeft(title, right, bottomLeft, bottom string, body
 // count, and optional sandboxed ui.statusline_command output (TUI-28).
 func (m Model) bottomLeftShelf(narrow bool) string {
 	var parts []string
+	if m.vim != nil && m.vim.Enabled() {
+		if badge := m.vim.Badge(m.caps, m.themeMode); badge != "" {
+			parts = append(parts, badge)
+		}
+	}
+	if m.voiceRecording {
+		parts = append(parts, "[REC F5]")
+	}
 	if br := cleanLine(strings.TrimSpace(m.gitBranch)); br != "" {
 		parts = append(parts, "git:"+truncate(br, 20))
 	}

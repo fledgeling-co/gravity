@@ -27,6 +27,22 @@
    "agents"
   ],
   [
+   "key",
+   "esc"
+  ],
+  [
+   "type",
+   "/agents status"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "shot",
+   "agents-status"
+  ],
+  [
    "type",
    "/policy rm -rf /"
   ],
@@ -153,6 +169,10 @@
  ],
  "expect": {
   "agents": [
+   "agents inbox",
+   "esc"
+  ],
+  "agents-status": [
    "explore",
    "worker",
    "review"

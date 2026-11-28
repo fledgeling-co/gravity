@@ -38,6 +38,8 @@ func TopFlagSpecs() []TopFlagSpec {
 	return []TopFlagSpec{
 		{Long: "prompt", Short: "p", TakesArg: true, Help: "Run one task headless without the TUI"},
 		{Long: "prompt-interactive", Short: "i", TakesArg: true, Help: "Start the interactive TUI pre-seeded with a prompt"},
+		{Long: "bg", Help: "Launch a detached background session supervisor for -p/<prompt>"},
+		{Long: "background", Help: "Alias for --bg (launch a detached background session supervisor)"},
 		{Long: "output-format", TakesArg: true, Values: []string{"text", "json", "stream-json"}, Help: "Headless output format"},
 		{Long: "input-format", TakesArg: true, Values: []string{"text", "stream-json"}, Help: "Headless stdin format"},
 		{Long: "json-schema", TakesArg: true, Help: "Inline JSON Schema or path constraining headless output"},
@@ -80,6 +82,7 @@ type TopFlags struct {
 	HasPrompt            bool
 	InteractivePrompt    string // -i / --prompt-interactive or positional [prompt]
 	HasInteractivePrompt bool
+	Background           bool   // --bg / --background (opt-in detached supervisor, TUI-31)
 	OutputFormat         string // --output-format (default "text")
 	InputFormat          string // --input-format (default "text")
 
@@ -190,6 +193,8 @@ func ParseTopFlags(args []string) (TopFlags, error) {
 		switch {
 		case a == "--no-splash":
 			f.NoSplash = true
+		case a == "--bg" || a == "--background":
+			f.Background = true
 		case a == "--version" || (a == "version" && len(positionals) == 0 && len(f.Rest) == 0):
 			f.Version = true
 			return f, nil

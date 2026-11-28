@@ -178,6 +178,13 @@ func BuildOpenAICompatBody(r Request, decls []tools.FunctionDeclaration, stream,
 		default: // RoleUser
 			var text strings.Builder
 			var toolMsgs []openAIMessage
+			var mediaParts []map[string]any
+			hasMedia := false
+			for _, p := range c.Parts {
+				if p.InlineData != nil && strings.TrimSpace(p.InlineData.Data) != "" {
+					hasMedia = true
+				}
+			}
 			for _, p := range c.Parts {
 				if p.FunctionResponse != nil {
 					callID := p.FunctionResponse.ID
@@ -210,6 +217,40 @@ func BuildOpenAICompatBody(r Request, decls []tools.FunctionDeclaration, stream,
 					})
 					continue
 				}
+				if hasMedia {
+					if p.Text != "" {
+						mediaParts = append(mediaParts, map[string]any{
+							"type": "text",
+							"text": p.Text,
+						})
+					}
+					if p.InlineData != nil && strings.TrimSpace(p.InlineData.Data) != "" {
+						mime := strings.TrimSpace(p.InlineData.MIMEType)
+						if mime == "" {
+							mime = "application/octet-stream"
+						}
+						dataURI := "data:" + mime + ";base64," + p.InlineData.Data
+						if strings.HasPrefix(mime, "image/") {
+							mediaParts = append(mediaParts, map[string]any{
+								"type":      "image_url",
+								"image_url": map[string]any{"url": dataURI},
+							})
+						} else {
+							filename := "attachment"
+							if mime == "application/pdf" {
+								filename = "attachment.pdf"
+							}
+							mediaParts = append(mediaParts, map[string]any{
+								"type": "file",
+								"file": map[string]any{
+									"filename":  filename,
+									"file_data": dataURI,
+								},
+							})
+						}
+					}
+					continue
+				}
 				if p.Text != "" {
 					if text.Len() > 0 {
 						text.WriteByte('\n')
@@ -220,7 +261,12 @@ func BuildOpenAICompatBody(r Request, decls []tools.FunctionDeclaration, stream,
 			// Emit tool results before any piggybacked user text (e.g. steering)
 			// so tool messages remain immediately adjacent to assistant tool_calls.
 			msgs = append(msgs, toolMsgs...)
-			if text.Len() > 0 || len(toolMsgs) == 0 {
+			if hasMedia && len(mediaParts) > 0 {
+				msgs = append(msgs, openAIMessage{
+					Role:    "user",
+					Content: mediaParts,
+				})
+			} else if text.Len() > 0 || len(toolMsgs) == 0 {
 				msgs = append(msgs, openAIMessage{
 					Role:    "user",
 					Content: text.String(),

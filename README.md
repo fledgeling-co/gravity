@@ -179,10 +179,14 @@ export GEMINI_API_KEY="your-key"
 gty auth login --backend=api-key
 
 gty doctor                                         # verify sandbox, auth, MCP & terminal (0 tokens)
-gty --backend=api-key                              # launch interactive inline TUI
+gty --backend=api-key                              # launch interactive inline TUI (/, @, !cmd, /diff, /mcp, /plugins, /vim, /agents)
+gty --backend=api-key "fix tests"                  # start interactive TUI pre-seeded with a prompt
 gty --backend=api-key -p "fix tests" --permission=auto
-gty --backend=api-key -p "audit pkg/" --output-format=json
+gty --backend=api-key -p "audit pkg/" --output-format=json --json-schema=./schema.json
 gty --backend=api-key -p "fix bug" --output-format=stream-json
+gty --backend=api-key --bg -p "run full suite"     # opt-in detached background session (0 idle daemon procs)
+gty agents                                         # active/settled sessions & nested subagent inbox dashboard
+gty -w feature-x --backend=api-key                 # launch inside an isolated managed git worktree
 gty acp --backend=api-key --permission=auto        # stateful stdio JSON-RPC 2.0 ACP server
 gty --screen-reader --backend=api-key              # linear append-only accessible transcript
 ```
@@ -197,7 +201,13 @@ gty files list | delete <name>                                     # Gemini File
 gty tts "summary" --out=clip.wav                                   # lazy CLI bridge when installed
 ```
 
-Run `gty help` for 6-section man-page help across all **26 subcommand groups** (`sessions`, `models`, `mcp`, `policy`, `config`, `auth`, `usage`, `eval`, `plugin`, `marketplace`, `skills`, `tools`, `acp`, `migrate`, `research`, `analyze`, `image`, `files`, `agent`, `info`, `doctor`, and more).
+Run `gty help` for 6-section man-page help across all **35 subcommand groups** (`sessions`, `models`, `mcp`, `policy`, `config`, `auth`, `usage`, `eval`, `plugin`, `marketplace`, `skills`, `tools`, `acp`, `migrate`, `worktree`, `memory`, `init`, `completions`, `update`, `attach`, `logs`, `stop`, `queue`, `agents`, `research`, `analyze`, `image`, `files`, `agent`, `info`, `doctor`, and more).
+
+### v2.0 interactive & scripting highlights
+
+- **Composer v2 & inline media (`TUI-20..24`, `MM-1`, `TUI-30`, `TUI-32`):** sub-20ms cursor-aware `/` (commands + multi-skill) and `@`/`@@` workspace completion, sandboxed `!cmd`/`!!cmd` shell escape, `Ctrl+R` history search, `Ctrl+G` external `$EDITOR`, inline PNG/JPEG/WebP/PDF paste & on-demand `Ctrl+V` clipboard chips, `/vim` modal editing, and opt-in `/voice` (`F5`, `voice.enabled=true`) + opt-in ghost suggestions (`ui.prompt_suggestions=true`).
+- **Live turn control & session workflows (`TUI-25..29`, `SESS-7..10`, `TUI-31`):** `Alt+Enter`/`/steer` mid-turn steering + FIFO follow-up queue, isolated read-only `/btw` side queries, `/resume` picker (`-c`/`-r`), `/fork --pick`, redacted `/export` & guarded `import`, interactive `/diff` viewer, opt-in `--bg` detached sessions (`attach`/`logs`/`stop`/`queue`), and the `/agents` / `gty agents` inbox dashboard (`←` on empty idle prompt).
+- **MCP v2, LSP, AST policy, memory & automation (`MCP-1..4`, `EXT-10..14`, `EDIT-11..12`, `CTX-10..12`, `POL-7`, `MEM-1..2`, `MODEL-14`, `CLI-9..10`):** HTTP/SSE MCP + OAuth 2.1 PKCE + content-hashed project `.mcp.json` trust + `/mcp` & 4-tab `/plugins` modals, lazy sandboxed multi-language LSP + `lsp_query`, nested `AGENTS.md` user-turn discovery, POSIX AST compound-command policy, persistent `/memory` & preview-first `/init`, OpenRouter/OpenAI-compat gateway + fail-closed `/zdr` + `/fast` + auto-resume, opt-in sandboxed `code_mode_exec` (`codemode.enabled=true`), session `/schedule`, shell `completions`, and checksum-verified `gty update`.
 
 ---
 

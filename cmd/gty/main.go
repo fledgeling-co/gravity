@@ -24,6 +24,7 @@ import (
 	"github.com/fledgeling-co/gravity/internal/cli"
 	"github.com/fledgeling-co/gravity/internal/config"
 	gctx "github.com/fledgeling-co/gravity/internal/ctx"
+	"github.com/fledgeling-co/gravity/internal/daemon"
 	"github.com/fledgeling-co/gravity/internal/edit"
 	"github.com/fledgeling-co/gravity/internal/git"
 	"github.com/fledgeling-co/gravity/internal/keyring"
@@ -36,6 +37,7 @@ import (
 	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/runtime"
 	"github.com/fledgeling-co/gravity/internal/sandbox"
+	"github.com/fledgeling-co/gravity/internal/schedule"
 	"github.com/fledgeling-co/gravity/internal/session"
 	"github.com/fledgeling-co/gravity/internal/shell"
 	"github.com/fledgeling-co/gravity/internal/theme"
@@ -145,6 +147,26 @@ func run(args []string) int {
 			return outcome.ExitError
 		}
 		fmt.Fprintf(os.Stderr, "gty: worktree %s (%s) → %s\n", wt.Name, wt.Branch, wt.Path)
+	}
+
+	// TUI-31: opt-in detached background session supervisor (`gty --bg -p ...`).
+	// Never spawned unless `--bg` / `--background` is explicitly passed (PERF-3).
+	if tf.Background {
+		bgPrompt := tf.Prompt
+		if bgPrompt == "" {
+			bgPrompt = tf.InteractivePrompt
+		}
+		inv := cli.Invocation{
+			Flags: map[string]string{
+				"prompt":     bgPrompt,
+				"permission": permission,
+				"backend":    tf.Backend,
+			},
+			Bools: map[string]bool{
+				"json": tf.OutputFormat == "json",
+			},
+		}
+		return cmdBgStart(inv, os.Stdout)
 	}
 
 	// Multi-turn NDJSON stdin driver (`--input-format stream-json`, CLI-9).
@@ -407,9 +429,56 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 		applyRestoredHistory(convo, restored)
 	}
 
+	// Wave 3 session-scoped opt-in services (zero background procs/goroutines
+	// at idle, PERF-3; zero mic/token spend when disabled by default).
+	voiceSvc := NewVoiceServiceFromConfig(cfgRes, "", "")
+	bgMgr := newBgSessionManager(daemon.DefaultRoot(), workDir)
+	agentsStore := newAgentsDashAdapter(daemon.DefaultRoot(), session.DefaultRoot(), workDir)
+	suggestions := tui.NewSuggestionController(tui.SuggestionConfig{
+		Enabled:  getSetting("ui.prompt_suggestions") == "true",
+		Redactor: red,
+	})
+	schedDir := filepath.Join(session.DefaultRoot(), "_schedules")
+	if curSess, _ := convo.activeSession(); curSess != nil && curSess.Dir != "" {
+		schedDir = curSess.Dir
+	}
+	sched, _ := schedule.New(schedule.Options{
+		SessionDir:    schedDir,
+		MaxIterations: ScheduleMaxIterations(cfgRes),
+		Redactor:      red,
+		Runner: func(sctx context.Context, task schedule.Task) (schedule.RunResult, error) {
+			l, env, code := prepareLoop(workDir, modelOf(), runtime.PermissionMode(modeOf()), selectedBackend)
+			if code != 0 || l == nil {
+				return schedule.RunResult{}, fmt.Errorf("scheduled run could not start loop (exit %d)", code)
+			}
+			defer env.Close()
+			res, err := l.Run(sctx, task.Prompt)
+			if err != nil {
+				return schedule.RunResult{}, err
+			}
+			if res.Err != nil {
+				return schedule.RunResult{}, res.Err
+			}
+			var costUSD float64
+			if l.Price != nil {
+				costUSD = res.Usage.Cost(*l.Price)
+			}
+			return schedule.RunResult{Output: res.Text, CostUSD: costUSD}, nil
+		},
+	})
+
 	compCtx, cancelComp := context.WithCancel(context.Background())
 	baseCleanup := func() {
 		cancelComp()
+		if sched != nil {
+			_ = sched.Close()
+		}
+		if suggestions != nil {
+			suggestions.Close()
+		}
+		if voiceSvc != nil {
+			voiceSvc.Cancel()
+		}
 		convo.closeLSPPool()
 		convo.closeSession()
 		mcpEnv.Close()
@@ -515,14 +584,26 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 		tui.WithMCPManager(newMCPManager(workDir)),
 		tui.WithExtensionsV2(newExtManager(workDir).V2()), // 4-tab /plugins modal (EXT-10)
 		tui.WithTurnKeyEntry(keyTurnSink),                 // /login rotation and first-run key capture
-		tui.WithCommandInfo(commandInfoWithWave2(workDir, modelOf, modeOf, gitBranch, sbxState, mcpEnv, convo, red, &curFast, &curZDR, checkZDR)), // read-only & Wave 2 slash commands
-		tui.WithModeControl(modeOf(), func(s string) { curMode.Store(s) }),                                                                        // /mode and shift+tab (TUI-11)
-		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),                                                                       // /model picker
-		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }),                                                                   // /think picker (MODEL-5)
+		tui.WithCommandInfo(commandInfoWithWave3(workDir, modelOf, modeOf, gitBranch, sbxState, mcpEnv, convo, red, &curFast, &curZDR, checkZDR, sched)), // read-only, Wave 2 & Wave 3 slash commands
+		tui.WithModeControl(modeOf(), func(s string) { curMode.Store(s) }),                                                                               // /mode and shift+tab (TUI-11)
+		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),                                                                              // /model picker
+		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }),                                                                          // /think picker (MODEL-5)
 		tui.WithRewind(convo.rewind),               // /rewind (EDIT-10, SESS-3)
 		tui.WithClear(convo.clear),                 // /clear (SESS-7)
 		tui.WithCommands(markdownCommands(mcpEnv)), // EXT-8: Markdown slash commands
 		tui.WithResume(resumeNote),                 // TUI-15: resume offer
+		tui.WithMediaPasteConfig(tui.MediaPasteConfig{
+			MaxBytes:      MaxAttachmentBytesFromResolver(cfgRes),
+			Home:          home,
+			WorkspaceRoot: workDir,
+		}),
+		tui.WithVoiceTranscriber(voiceSvc),
+		tui.WithBgSessionManager(bgMgr),
+		tui.WithAgentsDashStore(agentsStore),
+		tui.WithKeyMode(getSetting("ui.key_mode"), func(km string) error {
+			return config.WriteUser(selectedConfig, "ui.key_mode", km)
+		}),
+		tui.WithPromptSuggestions(suggestions),
 	}
 
 	// Select the backend by the active account's mode (decision 2026-11-24). A
@@ -718,6 +799,21 @@ func commandInfoWithWave2(
 	red *redact.Redactor,
 	curFast, curZDR *atomic.Bool,
 	checkZDR func() error,
+) func(name, arg string) (string, bool) {
+	return commandInfoWithWave3(cwd, modelOf, modeOf, gitBranch, sbxState, mcpEnv, convo, red, curFast, curZDR, checkZDR, nil)
+}
+
+func commandInfoWithWave3(
+	cwd string,
+	modelOf, modeOf func() string,
+	gitBranch string,
+	sbxState sandbox.State,
+	mcpEnv *runtime.Environment,
+	convo *tuiConvo,
+	red *redact.Redactor,
+	curFast, curZDR *atomic.Bool,
+	checkZDR func() error,
+	sched *schedule.Scheduler,
 ) func(name, arg string) (string, bool) {
 	return func(name, arg string) (string, bool) {
 		var b strings.Builder
@@ -915,6 +1011,14 @@ func commandInfoWithWave2(
 				fmt.Fprint(&b, "zdr routing: on (Zero Data Retention enforced)")
 			} else {
 				fmt.Fprint(&b, "zdr routing: off")
+			}
+		case "/schedule": // EXT-14b: bounded session-scoped recurring tasks
+			if sched == nil {
+				fmt.Fprint(&b, "scheduler is not available in this session")
+			} else if out, err := HandleScheduleCommand(sched, arg); err != nil {
+				fmt.Fprintf(&b, "schedule error: %v", err)
+			} else {
+				fmt.Fprint(&b, out)
 			}
 		default:
 			return "", false

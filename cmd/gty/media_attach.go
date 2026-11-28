@@ -202,6 +202,32 @@ func BuildMultimodalParts(prompt string, attachments []tui.MediaAttachment, opts
 	return parts, nil
 }
 
+// BuildModelParts validates attachments and converts them directly into
+// canonical model.Part values carrying Gemini `inlineData` payloads (MM-1).
+// When includePrompt is false, only the inlineData attachment parts are
+// returned (for Loop.PendingUserParts alongside `<user_request>`).
+func BuildModelParts(prompt string, attachments []tui.MediaAttachment, opts MediaAttachOptions) ([]model.Part, error) {
+	mp, err := BuildMultimodalParts(prompt, attachments, opts)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.Part, 0, len(mp))
+	for _, p := range mp {
+		var inl *model.InlineData
+		if p.InlineData != nil {
+			inl = &model.InlineData{
+				MIMEType: p.InlineData.MIMEType,
+				Data:     p.InlineData.Data,
+			}
+		}
+		out = append(out, model.Part{
+			Text:       p.Text,
+			InlineData: inl,
+		})
+	}
+	return out, nil
+}
+
 // BuildModelPartsWithAttachmentSummary converts a prompt and verified
 // MultimodalParts into []model.Part for callers using the pre-integration
 // model.Part struct (before internal/model/content.go gains InlineData).

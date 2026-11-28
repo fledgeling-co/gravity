@@ -152,6 +152,11 @@ type Loop struct {
 	// PromptHash is the hash of the system prompt version, recorded on every run
 	// (PROMPT-6).
 	PromptHash string
+	// PendingUserParts carries validated non-text user parts (such as MM-1
+	// inlineData PNG/JPEG/WebP/PDF attachments) attached to this turn's user
+	// message without mutating the cached system prefix (CTX-1). Consumed once
+	// by Run().
+	PendingUserParts []model.Part
 
 	gate        loop.Gate
 	started     time.Time
@@ -302,6 +307,10 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 		}
 	}
 	userParts = append(userParts, model.Part{Text: "<user_request>\n" + userPrompt + "\n</user_request>"})
+	if len(l.PendingUserParts) > 0 {
+		userParts = append(userParts, l.PendingUserParts...)
+		l.PendingUserParts = nil
+	}
 	contents := append(append([]model.Content{}, l.History...), model.Content{Role: model.RoleUser, Parts: userParts})
 	// Persist the whole exchange back as history so the next prompt continues it (SESS-1).
 	defer func() { l.History = contents }()
@@ -1002,7 +1011,7 @@ func (l *Loop) discoverNestedForCalls(calls []model.FunctionCall) string {
 func dataBearingParts(parts []model.Part) []model.Part {
 	out := parts[:0:0]
 	for _, p := range parts {
-		if p.IsCall() || p.IsResult() || p.Text != "" {
+		if p.IsCall() || p.IsResult() || p.Text != "" || p.InlineData != nil {
 			out = append(out, p)
 		}
 	}

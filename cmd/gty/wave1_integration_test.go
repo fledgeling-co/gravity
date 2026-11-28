@@ -475,9 +475,9 @@ func TestWave1_CLIRegistryAndBuiltinCommandsNoDrift(t *testing.T) {
 		}
 		have[b.Name] = true
 	}
-	for _, want := range []string{"/add-dir", "/diff", "/fast", "/init", "/memory", "/zdr"} {
+	for _, want := range []string{"/add-dir", "/diff", "/fast", "/init", "/memory", "/zdr", "/agents", "/schedule", "/vim", "/voice"} {
 		if !have[want] {
-			t.Errorf("shipped Wave 2 command %q missing from defaultBuiltinCommands", want)
+			t.Errorf("shipped slash command %q missing from defaultBuiltinCommands", want)
 		}
 	}
 }

@@ -322,7 +322,8 @@ scenario("37-palette-tab-mode-and-errors", [
 })
 
 scenario("38-all-slash-commands", [
-    ["type", "/agents"], ["key", "enter"], ["shot", "agents"],
+    ["type", "/agents"], ["key", "enter"], ["shot", "agents"], ["key", "esc"],
+    ["type", "/agents status"], ["key", "enter"], ["shot", "agents-status"],
     ["type", "/policy rm -rf /"], ["key", "enter"], ["shot", "policy"],
     ["type", "/mcp"], ["key", "enter"], ["shot", "mcp"], ["key", "esc"],
     ["type", "/plan"], ["key", "enter"], ["shot", "plan"],
@@ -334,7 +335,8 @@ scenario("38-all-slash-commands", [
     ["type", "/tts hi"], ["key", "enter"], ["shot", "tts-err"],
     ["type", "/clear"], ["key", "enter"], ["shot", "cleared"],
 ], args=["--no-splash"], env={"GEMINI_API_BIN": "/nonexistent/gemini-api"}, expect={
-    "agents": ["explore", "worker", "review"],
+    "agents": ["agents inbox", "esc"],
+    "agents-status": ["explore", "worker", "review"],
     "policy": ["destructive: yes"],
     "mcp": ["MCP", "esc"],
     "plan": ["no plan yet"],

@@ -30,6 +30,10 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 	if args[0] == "__acp-tools" {
 		return true, cmdACPTools(args[1:])
 	}
+	// Internal: opt-in detached background session supervisor (`gty --bg`, TUI-31).
+	if args[0] == "__bg-supervise" {
+		return true, runBgSupervisor(args[1:])
+	}
 	inv, err := cli.Parse(args)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
@@ -132,6 +136,16 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 		return finish(cmdCompletions(inv, targetW))
 	case "update":
 		return finish(cmdUpdate(inv, targetW))
+	case "attach":
+		return true, cmdBgAttach(inv, w)
+	case "logs":
+		return finish(cmdBgLogs(inv, targetW))
+	case "stop":
+		return finish(cmdBgStop(inv, targetW))
+	case "queue":
+		return finish(cmdBgQueue(inv, targetW))
+	case "agents":
+		return true, cmdAgentsDash(inv, w)
 	default:
 		// A known group that is not wired in this build must say WHY (a live
 		// credential or endpoint it needs), never a bare "not available". The
@@ -199,6 +213,7 @@ var implementedGroups = map[string]bool{
 	"mcp": true, "migrate": true, "acp": true, "eval": true,
 	"plugin": true, "marketplace": true, "skills": true,
 	"worktree": true, "memory": true, "init": true, "completions": true, "update": true,
+	"attach": true, "logs": true, "stop": true, "queue": true, "agents": true,
 	"research": true, "analyze": true, "image": true, "files": true, "agent": true,
 	"tts": true, "music": true, "video": true, "transcribe": true,
 }

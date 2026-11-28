@@ -49,7 +49,7 @@ type BuiltinCommandMeta struct {
 var defaultBuiltinCommands = []BuiltinCommandMeta{
 	{Name: "/account", Description: "the signed-in account"},
 	{Name: "/add-dir", Description: "grant workspace access to an extra companion directory"},
-	{Name: "/agents", Description: "subagents"},
+	{Name: "/agents", Description: "inspect active and settled sessions and subagents"},
 	{Name: "/analyze", Description: "analyze media (needs billing)"},
 	{Name: "/btw", Description: "ask a read-only side question without interrupting the active turn"},
 	{Name: "/clear", Description: "clear the conversation"},
@@ -83,6 +83,7 @@ var defaultBuiltinCommands = []BuiltinCommandMeta{
 	{Name: "/research", Description: "deep research, in the background (needs billing)"},
 	{Name: "/resume", Description: "continue a previous session"},
 	{Name: "/rewind", Description: "undo the last turn's edits and conversation"},
+	{Name: "/schedule", Description: "manage bounded recurring session tasks (list|add|pause|resume|stop)"},
 	{Name: "/skills", Description: "list available skills"},
 	{Name: "/status", Description: "show active session, model and sandbox status"},
 	{Name: "/steer", Description: "redirect the active turn after the current tool batch"},
@@ -92,6 +93,8 @@ var defaultBuiltinCommands = []BuiltinCommandMeta{
 	{Name: "/tts", Description: "text to speech (needs billing)"},
 	{Name: "/usage", Description: "remaining quota and credits"},
 	{Name: "/video", Description: "generate video (needs billing)"},
+	{Name: "/vim", Description: "toggle vim modal composer keybindings (/vim on|off|toggle)"},
+	{Name: "/voice", Description: "push-to-talk voice dictation or transcribe an audio file (opt-in)"},
 	{Name: "/zdr", Description: "toggle Zero Data Retention routing (fail closed)"},
 }
 
