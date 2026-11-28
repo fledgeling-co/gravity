@@ -1,0 +1,127 @@
+{
+  "lang": "en-AU",
+  "title": "Which remaining Gravity codebase, CI, and test gaps carry the highest risk before live Gemini API testing?",
+  "kicker": "gravity · decision · 28 November 2026",
+  "status": "decided",
+  "decision": {
+    "option": "A",
+    "summary": "Fix the four verified security-boundary bypasses and both broken macOS CI/release workflows first, backed by adversarial regression tests, then follow with the confirmed Gemini stream-decoder and auth-login bugs before relying on live API runs.",
+    "confidence": "high",
+    "tally": "4 of 4 models chose A in round two (Argon high, Astra high, Fable medium, Grok high) after a 2-1 round-one split; note that the coordinating model shares the Gemini family with Argon"
+  },
+  "why": "Every model verified four silent trust-boundary bypasses at HEAD (b3f9143) that live API testing would trigger without flagging. A repository .gravity/settings.yaml can pass a fractional budget such as 0.5 for budget.turns or budget.tokens (internal/config/config.go:166-171,209,244) that cmd/gty/runconfig.go:95-96 truncates to 0, disabling the user cap in internal/loop/loop.go:54-57, and can override five non-Sensitive control keys (failover, tools.surface, tools.choice, model.retries, subscription.drive_agy at config.go:86-92,214-218). In auto mode, Seatbelt allows reads outside eight denied paths (internal/sandbox/exec.go:28, sandbox.go:103-114) while CrossesSandbox misses absolute /Users/ and /home/ paths (internal/runtime/reviewer.go:144-164), and view_file, edit, and write_to_file check WS-6 on the un-resolved basename rather than the symlink target (internal/runtime/executor.go:289,298,603,638 vs 453). Both GitHub workflows still request retired macos-14 (.github/workflows/ci.yml:20, release.yml:20), keeping the macOS PERF gate dark (ci.yml:51-53), and release.yml:63 selects the first executable gty across a Linux+Darwin GoReleaser dist/ (.goreleaser.yaml:17).",
+  "next": [
+    {
+      "action": "Close the four Option A security-boundary holes and add adversarial regression tests: reject fractional values on integer budgets (budget.turns, budget.tokens) and guard int conversion; mark failover, tools.surface, tools.choice, model.retries, and subscription.drive_agy Sensitive; resolve symlinks before WS-6 secret checks in view_file, edit, and write_to_file; match absolute home paths (/Users/, /home/) in CrossesSandbox and extend SBX-3 ReadDenyPaths (.git-credentials, .netrc, ~/.gemini/mcp-oauth-tokens*.json) and default redaction patterns.",
+      "needs_confirmation": true
+    },
+    {
+      "action": "Fix both GitHub Actions workflows: replace retired macos-14 with macos-15 in .github/workflows/ci.yml:20 and .github/workflows/release.yml:20, and narrow release.yml:63 so DMG packaging selects the Darwin universal gty binary rather than the first executable in dist/.",
+      "needs_confirmation": true
+    },
+    {
+      "action": "Follow immediately with the verified Class B and Class C defects surfaced by the panel: surface promptFeedback and mid-stream error payloads in internal/model/transport.go:86-108, avoid storing empty parts: [] model turns and classify non-STOP/MAX_TOKENS or missing finish reasons in internal/runtime/loop.go:358,364,400-403,560,912-920, and fix README.md:174 / cmd/gty/auth_cmd.go:116 so gty auth login --backend=api-key stores an API key instead of opening browser OAuth.",
+      "needs_confirmation": true
+    },
+    {
+      "action": "Push the remediation commits to public fledgeling-co/gravity main and confirm both ubuntu-latest and macos-15 CI jobs turn green.",
+      "needs_confirmation": true
+    }
+  ],
+  "options": [
+    {
+      "id": "A",
+      "label": "CI/release pipeline, cross-platform & security-boundary hardening first",
+      "outcome": "chosen",
+      "votes": [
+        "Argon",
+        "Astra",
+        "Fable",
+        "Grok"
+      ],
+      "reason": "Four verified trust-boundary bypasses leak secrets or lift spend caps silently during live runs, and retired macos-14 keeps the macOS PERF gate dark in CI."
+    },
+    {
+      "id": "B",
+      "label": "Core runtime, protocol, concurrency & edit/session durability hardening first",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "The verified SSE decoder, empty model-turn, and non-STOP finish-reason defects are real and follow immediately after Option A, because they fail visibly rather than leaking credentials silently."
+    },
+    {
+      "id": "C",
+      "label": "CLI/TUI entry-point, plugin/extension & low-coverage surface hardening first",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "gty auth login --backend=api-key entering browser OAuth is a real doc/CLI defect to fix in the follow-up pass, while the severe entry-point flaws (fractional budget truncation, non-Sensitive keys) belong to Option A."
+    },
+    {
+      "id": "D",
+      "label": "Fix only the broken CI macos-14 runner and proceed directly to live Gemini API testing",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Ruled out by four verified security-boundary bypasses, the release.yml Linux/Darwin binary picker bug, and the Gemini stream-decoder gaps."
+    }
+  ],
+  "models": [
+    {
+      "name": "Argon",
+      "model": "gemini-4-argon-medium",
+      "verdict": "chose",
+      "option": "A",
+      "position": "High confidence A: confirmed absolute /Users/ and /home/ reviewer bypass, symlink WS-6 bypass, fractional budget truncation to 0, five non-Sensitive repo keys, retired macos-14, and release.yml:63 Linux/Darwin binary selection.",
+      "changed": "Failed twice in round one (0 bytes after headless agy auto-denied a shell command); answered cleanly in round two when given explicit file paths."
+    },
+    {
+      "name": "Astra",
+      "model": "gpt-6.2-astra",
+      "verdict": "chose",
+      "option": "A",
+      "position": "High confidence A: uncovered fractional repo budget truncation disabling turns/tokens caps, release.yml:63 dist/ binary picker bug, missing finish-reason stream completion, and gty auth login --backend=api-key entering OAuth.",
+      "changed": "Held A across both rounds."
+    },
+    {
+      "name": "Fable",
+      "model": "claude-fable-5-2",
+      "verdict": "chose",
+      "option": "A",
+      "position": "Medium confidence A: uncovered SSE promptFeedback/error drop, empty parts: [] model-turn history corruption, and non-STOP finish-reason fallthrough in round one; flipped from B to A in round two after directly verifying the reviewer, fractional-budget, and non-Sensitive config bypasses in source.",
+      "changed": "Changed from B to A on newly read source evidence in internal/runtime/reviewer.go:148-164, internal/sandbox/sandbox.go:103-113, internal/config/config.go:86-92,166-171,214-218,244, and cmd/gty/runconfig.go:95-96."
+    },
+    {
+      "name": "Grok",
+      "model": "grok-4.7",
+      "verdict": "chose",
+      "option": "A",
+      "position": "High confidence A: uncovered absolute /Users/ CrossesSandbox bypass over Seatbelt's allow-read profile, symlink-to-.env WS-6 bypass in view_file/edit/write_to_file, and five non-Sensitive repo config keys.",
+      "changed": "Held A across both rounds."
+    }
+  ],
+  "dissent": [],
+  "evidence": [
+    "internal/config/config.go:86-92,166-172,207-218,233-245",
+    "cmd/gty/runconfig.go:46-50,94-99,133-140",
+    "internal/loop/loop.go:53-65",
+    "internal/runtime/reviewer.go:144-164",
+    "internal/sandbox/exec.go:28-33",
+    "internal/sandbox/sandbox.go:103-114",
+    "internal/redact/redact.go:19-25",
+    "internal/runtime/executor.go:289-302,453,603-608,638-640",
+    ".github/workflows/ci.yml:20,51-53",
+    ".github/workflows/release.yml:20,63",
+    ".goreleaser.yaml:17",
+    "internal/model/transport.go:86-110",
+    "internal/runtime/loop.go:358,364,400-403,554-573,912-920",
+    "internal/model/retry.go:83-94",
+    "README.md:174",
+    "cmd/gty/auth_cmd.go:116",
+    "cmd/gty/auth_login.go:67-88",
+    "internal/keyring/keyring.go:154-157,176-183"
+  ],
+  "made": [
+    "Round one ran four model families with swapped option order (Fable and Argon A-to-D; Astra and Grok D-to-A) at HEAD b3f9143; Argon (gemini-4-argon-medium) failed twice with 0 bytes after headless agy auto-denied a shell command, leaving Astra and Grok on A and Fable on B (2-1 split, tally exit 3).",
+    "Round two ran all four families with shuffled anonymous reviewer quotes, a new option order (B, D, A, C), explicit file paths, and file-reading-only instructions; Argon (pinned to gemini-4-argon-medium, no carbon or neon fallback) answered in full and Fable changed from B to A on newly verified source files, settling 4-0 for Option A.",
+    "The coordinating model independently read every cited file:line at b3f9143 and shares the Gemini family with Argon."
+  ],
+  "source": "docs/decisions/2026-11-28-post-publish-codebase-and-test-audit-panel/"
+}

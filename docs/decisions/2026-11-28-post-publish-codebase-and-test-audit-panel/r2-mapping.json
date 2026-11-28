@@ -1,0 +1,9 @@
+{
+  "Reviewer A": { "lane": "fable", "model": "claude-fable-5-2", "r1_verdict": "B" },
+  "Reviewer B": { "lane": "grok", "model": "grok-4.7", "r1_verdict": "A" },
+  "Reviewer C": { "lane": "astra", "model": "gpt-6.2-astra", "r1_verdict": "A" },
+  "failed_r1": [
+    { "lane": "argon", "model": "gemini-4-argon-medium", "reason": "0 bytes (headless agy auto-denied shell command tool on both attempts)" }
+  ],
+  "r2_option_order": ["B", "D", "A", "C"]
+}

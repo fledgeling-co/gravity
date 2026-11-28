@@ -1,0 +1,15 @@
+VERDICT: A
+CONFIDENCE: high
+
+### Changed from round one
+Did not vote in round one (or No, if aligned with A). Reading the security-boundary, config, and CI files directly confirms multiple concrete bypasses of Gravity's core security guarantees (SBX-3, WS-6, CFG-3, LOOP-4) and broken CI/release pipelines that carry a higher immediate risk than runtime edge cases when beginning live Gemini API testing.
+
+### Why
+1. **Unreviewed host credential reads and symlink secret exfiltration**: In `ModeAuto` under a Seatbelt sandbox (`internal/sandbox/exec.go:28` has `(allow file-read*)` and only blocks paths in `internal/sandbox/sandbox.go:103-114`), `ShouldReviewAutoCommand` (`internal/runtime/reviewer.go:144-164`) skips the POL-3 reviewer unless `CrossesSandbox` matches, which checks `~/` and `$HOME` but omits `/Users/` or `/home/`—allowing commands like `cat /Users/<user>/.git-credentials` or `.netrc` to run unreviewed and bypass `internal/redact/redact.go:19-25` into live Gemini prompts; additionally, `view_file`, `edit`, and `write_to_file` check `workspace.IsSecretFile(filepath.Base(path))` on the un-resolved path (`internal/runtime/executor.go:289,298,603,638`) rather than the symlink target like `grep_search` (`internal/runtime/executor.go:453`), allowing a workspace symlink to `.env` to read or overwrite raw secrets in the clear.
+2. **Untrusted repo config disables turn/token budgets and overrides sensitive settings**: `validValue` and `repoStricter` accept fractional strings like `"0.5"` for `budget.turns` and `budget.tokens` as strictly tighter than a user's cap (`internal/config/config.go:166-172,233-244`), which `runBudget` then truncates via `int(...)` to `0` (`cmd/gty/runconfig.go:95-96`), turning the user's budget into "unlimited" (`internal/loop/loop.go:53-58`, `internal/runtime/loop.go:301`).
+3. **Missing `Sensitive: true` on security/spend-relevant keys**: `failover`, `tools.surface`, `tools.choice`, `model.retries`, and `subscription.drive_agy` are not marked `Sensitive` (`internal/config/config.go:86-92`), allowing an untrusted `.gravity/settings.yaml` (`internal/config/config.go:214-218`, `internal/config/load.go:76-79`) to seed the account failover chain (`cmd/gty/failover.go:115-126`) or alter tool/transport boundaries (`cmd/gty/runconfig.go:46-50,135-139`).
+4. **Broken macOS CI and release pipelines**: Both `.github/workflows/ci.yml:20` and `.github/workflows/release.yml:20` specify the retired `macos-14` runner (keeping the macOS test and `PERF-1/2/3/7/9` gates at `ci.yml:51-53` dark), and `.github/workflows/release.yml:63` selects the first executable `gty` in `dist/` via `find ... | head -1` across a multi-OS `linux`/`darwin` GoReleaser build (`.goreleaser.yaml:17`), risking packaging a Linux ELF binary into the macOS `.dmg`.
+
+Assumptions:
+- Assumed my role corresponds to the fourth round-one lane that failed with 0 bytes ("Did not vote in round one"), while also noting "No" in case this instance maps to one of the two round-one A voters.
+- Assumed "Assumptions" required by global user rules is permitted after the four-sentence "Why" section and within the 600-word cap.

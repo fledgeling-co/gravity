@@ -39,12 +39,24 @@ type Transport interface {
 	Stream(ctx context.Context, r Request) (<-chan StreamEvent, error)
 }
 
+// apiStreamError is an inline Google API error payload emitted inside an SSE event.
+type apiStreamError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Status  string `json:"status"`
+}
+
 // genContentResponse is the decoded JSON of one SSE event (the public shape).
 type genContentResponse struct {
 	Candidates []struct {
 		Content      Content `json:"content"`
 		FinishReason string  `json:"finishReason"`
 	} `json:"candidates"`
+	PromptFeedback *struct {
+		BlockReason        string `json:"blockReason"`
+		BlockReasonMessage string `json:"blockReasonMessage"`
+	} `json:"promptFeedback"`
+	Error         *apiStreamError `json:"error"`
 	UsageMetadata *struct {
 		PromptTokenCount        int `json:"promptTokenCount"`
 		CandidatesTokenCount    int `json:"candidatesTokenCount"`
@@ -56,6 +68,31 @@ type genContentResponse struct {
 // responseEnvelope is the Cloud Code Assist wrapper around each event (AUTH-10).
 type responseEnvelope struct {
 	Response json.RawMessage `json:"response"`
+	Error    *apiStreamError `json:"error"`
+}
+
+func streamAPIError(e *apiStreamError, raw []byte) error {
+	if aip := errs.ParseAIP(raw); aip != nil {
+		return aip
+	}
+	msg := sanitizeForTerminal(e.Message)
+	status := sanitizeForTerminal(e.Status)
+	if e.Code > 0 {
+		if status != "" && msg != "" {
+			return fmt.Errorf("model stream error (%d %s): %s", e.Code, status, msg)
+		}
+		if msg != "" {
+			return fmt.Errorf("model stream error (%d): %s", e.Code, msg)
+		}
+		return fmt.Errorf("model stream error (%d %s)", e.Code, status)
+	}
+	if msg == "" {
+		msg = status
+	}
+	if msg == "" {
+		msg = "unknown stream error"
+	}
+	return fmt.Errorf("model stream error: %s", msg)
 }
 
 // DecodeSSE reads an `alt=sse` body and emits one StreamEvent per data event. It
@@ -79,13 +116,32 @@ func DecodeSSE(ctx context.Context, body io.Reader, unwrapResponse bool) <-chan 
 			raw := []byte(payload)
 			if unwrapResponse {
 				var env responseEnvelope
-				if err := json.Unmarshal(raw, &env); err == nil && len(env.Response) > 0 {
-					raw = env.Response
+				if err := json.Unmarshal(raw, &env); err == nil {
+					if env.Error != nil {
+						send(ctx, out, StreamEvent{Err: streamAPIError(env.Error, raw)})
+						return
+					}
+					if len(env.Response) > 0 {
+						raw = env.Response
+					}
 				}
 			}
 			var gc genContentResponse
 			if err := json.Unmarshal(raw, &gc); err != nil {
 				send(ctx, out, StreamEvent{Err: fmt.Errorf("decode sse event: %w", err)})
+				return
+			}
+			if gc.Error != nil {
+				send(ctx, out, StreamEvent{Err: streamAPIError(gc.Error, raw)})
+				return
+			}
+			if gc.PromptFeedback != nil && gc.PromptFeedback.BlockReason != "" {
+				msg := strings.TrimSpace(gc.PromptFeedback.BlockReasonMessage)
+				if msg != "" {
+					send(ctx, out, StreamEvent{Err: fmt.Errorf("prompt blocked (%s): %s", gc.PromptFeedback.BlockReason, msg)})
+				} else {
+					send(ctx, out, StreamEvent{Err: fmt.Errorf("prompt blocked (%s)", gc.PromptFeedback.BlockReason)})
+				}
 				return
 			}
 			ev := StreamEvent{}

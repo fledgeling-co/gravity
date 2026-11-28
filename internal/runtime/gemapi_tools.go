@@ -55,12 +55,12 @@ func (e *Executor) runGemAPITool(ctx context.Context, name string, args map[stri
 		if path == "" {
 			return errResult("gemini_analyze needs a workspace-relative path")
 		}
-		if workspace.IsSecretFile(filepath.Base(path)) {
-			return errResult("gemini_analyze refuses secret-bearing file %q (WS-6)", path)
-		}
 		abs, err := e.WS.Resolve(path)
 		if err != nil {
 			return errResult("gemini_analyze: %v", err)
+		}
+		if workspace.IsSecretFile(filepath.Base(path)) || workspace.IsSecretFile(filepath.Base(abs)) {
+			return errResult("gemini_analyze refuses secret-bearing file %q (WS-6)", path)
 		}
 		fi, err := os.Stat(abs)
 		if err != nil {

@@ -286,8 +286,8 @@ func (e *Executor) viewFile(args map[string]any) ToolResult {
 					if e.Edit != nil {
 						e.Edit.NoteRead(path, raw)
 					}
-					if workspace.IsSecretFile(filepath.Base(path)) {
-						text = workspace.RedactSecretFile(path, text)
+					if secret, _, label := e.secretMeta(path); secret {
+						text = workspace.RedactSecretFile(label, text)
 					}
 					return ToolResult{Output: text}
 				}
@@ -295,11 +295,11 @@ func (e *Executor) viewFile(args map[string]any) ToolResult {
 		}
 		return ToolResult{Output: fmt.Sprintf("%s is a binary file (%d bytes)", v.Path, v.Size)}
 	}
-	secret := workspace.IsSecretFile(filepath.Base(path))
+	secret, _, secretLabel := e.secretMeta(path)
 	if v.Truncated {
 		head, tail := v.Head, v.Tail
 		if secret {
-			head, tail = workspace.RedactSecretFile(path, head), workspace.RedactSecretFile(path, tail)
+			head, tail = workspace.RedactSecretFile(secretLabel, head), workspace.RedactSecretFile(secretLabel, tail)
 		}
 		return ToolResult{Output: fmt.Sprintf("%s (%d lines, %s)\n--- head ---\n%s\n--- tail ---\n%s",
 			v.Path, v.Lines, v.Note, head, tail)}
@@ -318,7 +318,7 @@ func (e *Executor) viewFile(args map[string]any) ToolResult {
 	// file's own encoding and line ending.
 	text, _, _ := workspace.Normalize([]byte(v.Content))
 	if secret { // WS-6: keys and structure, never the values
-		text = workspace.RedactSecretFile(path, text)
+		text = workspace.RedactSecretFile(secretLabel, text)
 	}
 	return ToolResult{Output: text}
 }
@@ -541,6 +541,32 @@ func (e *Executor) listDir(args map[string]any) ToolResult {
 	return ToolResult{Output: strings.Join(out, "\n")}
 }
 
+// secretMeta inspects both the requested path and its symlink-resolved target
+// so a benign-looking symlink pointing at .env or id_rsa receives the same
+// WS-6 redaction and raw-key refusal as the target itself.
+func (e *Executor) secretMeta(path string) (isSecret, isRawKey bool, label string) {
+	reqBase := filepath.Base(path)
+	label = reqBase
+	isRawKey = workspace.RawKeyFile(reqBase)
+	isSecret = workspace.IsSecretFile(reqBase)
+	if e.WS != nil {
+		if abs, err := e.WS.Resolve(path); err == nil {
+			realBase := filepath.Base(abs)
+			if workspace.RawKeyFile(realBase) {
+				isRawKey = true
+				isSecret = true
+				label = realBase
+			} else if workspace.IsSecretFile(realBase) {
+				isSecret = true
+				if !workspace.IsSecretFile(reqBase) {
+					label = realBase
+				}
+			}
+		}
+	}
+	return isSecret, isRawKey, label
+}
+
 // writeGuard refuses a write the sandbox would refuse (SBX-2): git config and
 // hooks, and Gravity's own policy, settings and MCP files stay read-only to the
 // agent even inside the workspace. The edit tools write in-process, outside the
@@ -560,7 +586,8 @@ func (e *Executor) writeGuard(path string) (ToolResult, bool) {
 // apply to the redacted text the agent saw, and placeholders are rehydrated from
 // the file on disk, so a placeholder is never written over a real value.
 func (e *Executor) secretPatch(path string, change func(redacted string) (string, error)) ToolResult {
-	if workspace.RawKeyFile(filepath.Base(path)) {
+	_, isRawKey, label := e.secretMeta(path)
+	if isRawKey {
 		return errResult("%s is raw key material and cannot be edited (WS-6)", path)
 	}
 	abs, err := e.WS.Resolve(path)
@@ -572,7 +599,7 @@ func (e *Executor) secretPatch(path string, change func(redacted string) (string
 		return errResult("%v", err)
 	}
 	real, _, _ := workspace.Normalize(raw)
-	next, err := change(workspace.RedactSecretFile(path, real))
+	next, err := change(workspace.RedactSecretFile(label, real))
 	if err != nil {
 		return errResult("%v", err)
 	}
@@ -600,7 +627,7 @@ func (e *Executor) applyEdit(args map[string]any) ToolResult {
 			AllowMultiple: argBool(m, "allow_multiple"),
 		})
 	}
-	if workspace.IsSecretFile(filepath.Base(path)) {
+	if secret, _, _ := e.secretMeta(path); secret {
 		return e.secretPatch(path, func(redacted string) (string, error) {
 			next, _, err := edit.ApplyEditsRepair(redacted, edits)
 			return next, err
@@ -635,7 +662,7 @@ func (e *Executor) writeFile(args map[string]any) ToolResult {
 		return res
 	}
 	content := argString(args, "content")
-	if workspace.IsSecretFile(filepath.Base(path)) {
+	if secret, _, _ := e.secretMeta(path); secret {
 		return e.secretPatch(path, func(string) (string, error) { return content, nil })
 	}
 	if err := e.Edit.Write(path, []byte(content)); err != nil {

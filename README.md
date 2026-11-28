@@ -84,7 +84,7 @@ All footprint numbers below were measured on macOS Apple Silicon (November 2026)
 
 | CLI Harness | Language | Binary Size | `--version` (median) | Startup Peak RSS | Idle Core RSS | Idle Procs |
 |---|---|---:|---:|---:|---:|---:|
-| **Gravity (`gty 0.1.0-rc1`)** | **Go 1.26** | **10 MB** | **6.35 ms** | **14.0 MB** | **17.3 MB** | **1** |
+| **Gravity (`gty 0.1.0-rc2`)** | **Go 1.26** | **10 MB** | **6.35 ms** | **14.0 MB** | **17.3 MB** | **1** |
 | Claude Code `2.1.330` | TS (native) | 347 MB | 13 ms | 26.1 MB | 247 MB | 1 |
 | Grok Build `1.0.89` | Rust | 182 MB | 11 ms | 20.4 MB | 268 MB | 2 |
 | `agy 1.5.14` | Go 1.26 | 219 MB | 59 ms | 123.5 MB | 341 MB *(2,652 MB w/ 18 MCPs)* | 1 *(23 w/ MCPs)* |
@@ -165,7 +165,7 @@ go install github.com/fledgeling-co/gravity/cmd/gty@latest
 # Or clone and build a stripped 10 MiB binary locally
 git clone https://github.com/fledgeling-co/gravity.git
 cd gravity
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=0.1.0-rc1" -o ~/.local/bin/gty ./cmd/gty
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=0.1.0-rc2" -o ~/.local/bin/gty ./cmd/gty
 gty --version
 ```
 

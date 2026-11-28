@@ -3,11 +3,14 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -74,14 +77,31 @@ func observeRetry(ctx context.Context, ev RetryEvent) {
 	}
 }
 
-// doWithRetry sends the request newReq builds, retrying a retryable status with
-// backoff (MODEL-8). It returns the response when the status is 200, with the
-// body unread; otherwise the final status and its (bounded) body, already
-// closed. A wait the server asks for (Retry-After, or RetryInfo.retryDelay)
-// is honoured when it fits under the policy's cap; when it does not — a quota
-// that resets in an hour — the call is not retried, since an earlier retry
-// cannot succeed. A transport error is returned as is: only the statuses above
-// are retried.
+// retryableTransportError reports whether a client.Do transport error is a
+// transient network failure (EOF, reset, pipe, or timeout) while ctx is still
+// live. Context cancellation/deadline and non-transient errors fail immediately.
+func retryableTransportError(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// doWithRetry sends the request newReq builds, retrying a retryable status or
+// transient network error with backoff (MODEL-8). It returns the response when
+// the status is 200, with the body unread; otherwise the final status and its
+// (bounded) body, already closed. A wait the server asks for (Retry-After, or
+// RetryInfo.retryDelay) is honoured when it fits under the policy's cap; when it
+// does not — a quota that resets in an hour — the call is not retried, since an
+// earlier retry cannot succeed.
 func doWithRetry(ctx context.Context, client *http.Client, pol RetryPolicy, newReq func() (*http.Request, error)) (*http.Response, int, []byte, error) {
 	for attempt := 0; ; attempt++ {
 		req, err := newReq()
@@ -90,7 +110,20 @@ func doWithRetry(ctx context.Context, client *http.Client, pol RetryPolicy, newR
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, 0, nil, err
+			if !retryableTransportError(ctx, err) || attempt >= pol.MaxRetries {
+				return nil, 0, nil, err
+			}
+			delay := Backoff(attempt, pol.Base, pol.Max, rand.Float64)
+			observeRetry(ctx, RetryEvent{Attempt: attempt + 1, Max: pol.MaxRetries, Status: 0,
+				Delay: delay, Message: sanitizeForTerminal(err.Error())})
+			t := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return nil, 0, nil, ctx.Err()
+			case <-t.C:
+			}
+			continue
 		}
 		if resp.StatusCode == http.StatusOK {
 			return resp, http.StatusOK, nil, nil

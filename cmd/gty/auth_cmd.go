@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/term"
 	"github.com/fledgeling-co/gravity/internal/account"
 	"github.com/fledgeling-co/gravity/internal/agyauth"
 	"github.com/fledgeling-co/gravity/internal/cli"
@@ -79,10 +82,21 @@ func cmdAuth(inv cli.Invocation, w io.Writer) int {
 	}
 }
 
-// cmdAuthLogin handles sign-in (AUTH-1/8). --import-agy reuses an existing agy
-// login from the keychain; the fresh browser OAuth flow needs a real Google
-// sign-in and is reported as the manual step rather than faked.
+// cmdAuthLogin handles sign-in (AUTH-1/7/8). --backend=api-key stores a Gemini
+// API key in the OS keychain and activates an api-key account; --import-agy
+// reuses an existing agy login from the keychain; otherwise runs browser OAuth.
 func cmdAuthLogin(inv cli.Invocation, store *account.Store, w io.Writer) int {
+	backend := selectedBackend
+	if v := inv.Flags["backend"]; v != "" {
+		backend = v
+	}
+	if backend == "api-key" {
+		return cmdAuthAPIKeyLogin(store, os.Stdin, w, keyring.OS)
+	}
+	if backend != "" && backend != "subscription" {
+		fmt.Fprintf(os.Stderr, "gty auth login: unsupported --backend=%q (use api-key or subscription)\n", backend)
+		return outcome.ExitUsage
+	}
 	if inv.Bools["import-agy"] {
 		kr, err := keyring.OS()
 		if err != nil {
@@ -114,6 +128,54 @@ func cmdAuthLogin(inv cli.Invocation, store *account.Store, w io.Writer) int {
 		return outcome.ExitDone
 	}
 	return cmdAuthBrowserLogin(store, w)
+}
+
+// cmdAuthAPIKeyLogin reads a Gemini API key without echo when r is a terminal
+// (or a single line from stdin/pipe), stores it in the OS keychain under
+// Gravity's service (AUTH-7, SEC-1), and activates an api-key account.
+func cmdAuthAPIKeyLogin(store *account.Store, r io.Reader, w io.Writer, openKR func() (keyring.Keyring, error)) int {
+	var raw string
+	if f, ok := r.(*os.File); ok && term.IsTerminal(f.Fd()) {
+		fmt.Fprint(w, "Gemini API key: ")
+		pw, err := term.ReadPassword(f.Fd())
+		fmt.Fprintln(w)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gty: reading API key:", err)
+			return outcome.ExitError
+		}
+		raw = string(pw)
+	} else {
+		line, err := bufio.NewReader(r).ReadString('\n')
+		if err != nil && err != io.EOF {
+			fmt.Fprintln(os.Stderr, "gty: reading API key:", err)
+			return outcome.ExitError
+		}
+		raw = line
+	}
+	key := strings.TrimSpace(raw)
+	if key == "" {
+		fmt.Fprintln(os.Stderr, "gty: API key is empty")
+		return outcome.ExitUsage
+	}
+	kr, err := openKR()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gty: no keychain available:", err)
+		return outcome.ExitError
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := kr.Set(ctx, keyring.Service, apiKeyAccount, key); err != nil {
+		fmt.Fprintln(os.Stderr, "gty: could not store API key:", err)
+		return outcome.ExitError
+	}
+	_ = store.Add(account.Account{ID: "api-key", Mode: account.APIKey, KeyringRef: keyring.Service})
+	_ = store.Switch("api-key")
+	if err := store.Save(accountsPath()); err != nil {
+		fmt.Fprintln(os.Stderr, "gty:", err)
+		return outcome.ExitError
+	}
+	fmt.Fprintln(w, "stored Gemini API key in keychain (backend: api-key)")
+	return outcome.ExitDone
 }
 
 // cmdUsage handles `gty usage [--explain]` (AUTH-15/16/17). It reports what it can

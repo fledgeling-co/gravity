@@ -160,7 +160,8 @@ var sandboxCrossingTokens = []string{
 var sandboxCrossingSubstrings = []string{
 	"git push", "git fetch", "git pull", "git clone", "git remote",
 	"npm publish", "pnpm publish", "yarn publish", "cargo publish", "twine upload",
-	"http://", "https://", "~/", "$HOME", "${HOME}", "/etc/", "/usr/", "/System/", "/Library/", "../",
+	"http://", "https://", "~/", "$HOME", "${HOME}", "/Users/", "/home/", "/root/",
+	"/etc/", "/usr/", "/System/", "/Library/", "../",
 }
 
 // CrossesSandbox reports whether cmd references external/network/host/parent

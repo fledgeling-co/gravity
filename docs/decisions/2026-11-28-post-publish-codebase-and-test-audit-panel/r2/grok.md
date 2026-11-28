@@ -1,0 +1,10 @@
+I'll read the cited Gravity files and check the line-level claims before choosing.
+
+VERDICT: A
+CONFIDENCE: high
+
+### Changed from round one
+Did not vote in round one.
+
+### Why
+Live Gemini calls send tool output off the machine, and the read boundary that output crosses is open: Seatbelt's `(allow file-read*)` denies only SSH, AWS, gcloud, shell history and keychains (`internal/sandbox/exec.go:28`, `internal/sandbox/sandbox.go:103-113`), while `CrossesSandbox` matches `~/` and `$HOME` and misses an absolute `/Users/...` path (`internal/runtime/reviewer.go:160-164`), so with the default `policy.auto_reviewer=crossing` (`internal/config/config.go:94`) `ShouldReviewAutoCommand` returns false under `StateBwrap` (`reviewer.go:148-151`) and `cat /Users/<home>/.git-credentials` runs. `Execute` scrubs that output (`internal/runtime/executor.go:124-125`) only for the five shapes in `DefaultPatterns` (`internal/redact/redact.go:19-25`), then `responsePart` forwards it (`internal/runtime/loop.go:759-772`). The same boundary lets a repo `.gravity/settings.yaml` outrank the user on `failover`, `tools.surface`, `tools.choice`, `model.retries` and `subscription.drive_agy` because those keys are not `Sensitive` (`config.go:86-92`, `214-218`, `internal/config/load.go:76-79`), and a repo `budget.turns` of `0.5` passes `validValue` (`config.go:167-171`), counts as stricter than the default `50` (`config.go:244`), and becomes `0` via `int(num("budget.turns"))` (`cmd/gty/runconfig.go:95-96`), which `Budget.Exceeded` treats as no turn cap (`internal/loop/loop.go:54`). `.github/workflows/ci.yml:20` and `release.yml:20` still select `macos-14`, so the macOS job that runs the Seatbelt performance gate (`ci.yml:52-54`) stays dark on the boundary a live call would rely on; the empty-stream finish path (`internal/model/transport.go:43-54`, `internal/runtime/loop.go:364`, `400-403`) and the `gty auth login --backend=api-key` browser-OAuth path (`README.md:179`, `cmd/gty/auth_cmd.go:116`, `cmd/gty/auth_login.go:86`) are the following fixes.

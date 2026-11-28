@@ -152,8 +152,11 @@ func (linuxKeyring) Set(ctx context.Context, service, account, secret string) er
 }
 
 func (linuxKeyring) Delete(ctx context.Context, service, account string) error {
-	_, err := output(ctx, "secret-tool", "clear", "service", service, "account", account)
-	return err
+	out, stderr, err := outputSplit(ctx, "secret-tool", "clear", "service", service, "account", account)
+	if err != nil {
+		return classifyLinuxGetError(out, stderr, err)
+	}
+	return nil
 }
 
 func output(ctx context.Context, name string, args ...string) (string, error) {

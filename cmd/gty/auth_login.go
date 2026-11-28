@@ -64,7 +64,7 @@ func cmdAuthBrowserLogin(store *account.Store, w io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	fmt.Fprintln(w, "Opening your browser to sign in with Google (presenting as agy)…")
+	fmt.Fprintln(w, "Opening your browser to sign in with Google…")
 	res, err := agyauth.BrowserLogin(ctx, creds, openSystemBrowser)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty: sign-in did not complete:", err)

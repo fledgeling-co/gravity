@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -77,7 +78,8 @@ func planOffering() *plan.Offering {
 }
 
 // runBudget is the run's bounds (LOOP-4): turns, tokens, dollars and
-// wall-clock minutes, each 0 for unlimited.
+// wall-clock minutes, each 0 for unlimited. Positive values never truncate to 0
+// so a fractional cap cannot silently disable enforcement.
 func runBudget() gloop.Budget {
 	r := configResolver()
 	num := func(key string) float64 {
@@ -86,16 +88,34 @@ func runBudget() gloop.Budget {
 			return 0
 		}
 		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		if err != nil || f < 0 {
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
 			return 0
 		}
 		return f
 	}
+	intCap := func(key string) int {
+		f := num(key)
+		if f <= 0 {
+			return 0
+		}
+		n := int(math.Ceil(f))
+		if n < 1 {
+			return 1
+		}
+		return n
+	}
+	wall := time.Duration(0)
+	if wm := num("budget.wall_minutes"); wm > 0 {
+		wall = time.Duration(wm * float64(time.Minute))
+		if wall <= 0 {
+			wall = time.Millisecond
+		}
+	}
 	return gloop.Budget{
-		MaxTurns:   int(num("budget.turns")),
-		MaxTokens:  int(num("budget.tokens")),
+		MaxTurns:   intCap("budget.turns"),
+		MaxTokens:  intCap("budget.tokens"),
 		MaxDollars: num("budget.dollars"),
-		MaxWall:    time.Duration(num("budget.wall_minutes") * float64(time.Minute)),
+		MaxWall:    wall,
 	}
 }
 

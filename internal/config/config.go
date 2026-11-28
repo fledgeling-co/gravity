@@ -83,13 +83,13 @@ var registry = map[string]Spec{
 	"redact.env":               {Default: "", Doc: "comma-separated environment variables whose values are redacted from tool output, the session log and traces (SEC-2)", Sensitive: true},
 	"budget.turns":             {Default: "50", Doc: "per-run turn budget (LOOP-4)", Sensitive: true},
 	"budget.wall_minutes":      {Default: "0", Doc: "per-run wall-clock budget in minutes; 0 is unlimited (LOOP-4)", Sensitive: true},
-	"failover":                 {Default: "", Doc: "ordered account ids to fail over to when the active one hits a limit (AUTH-13)"},
+	"failover":                 {Default: "", Doc: "ordered account ids to fail over to when the active one hits a limit (AUTH-13)", Sensitive: true},
 	"loop.time_signals":        {Default: "false", Doc: "append elapsed time to tool results when a wall-clock budget is set (LOOP-9)", Enum: []string{"true", "false"}},
-	"tools.surface":            {Default: "full", Doc: "the tools declared to the model: full, or bash-only (run_command and view_file) (TOOL-7)", Enum: []string{"full", "bash-only"}},
-	"tools.choice":             {Default: "auto", Doc: "function-calling mode: auto, or validated so arguments match the schema (TOOL-6)", Enum: []string{"auto", "validated"}},
-	"model.retries":            {Default: "4", Doc: "retries of a model call after a 429, 500, 503 or 504, with exponential backoff; 0 disables them (MODEL-8)"},
+	"tools.surface":            {Default: "full", Doc: "the tools declared to the model: full, or bash-only (run_command and view_file) (TOOL-7)", Enum: []string{"full", "bash-only"}, Sensitive: true},
+	"tools.choice":             {Default: "auto", Doc: "function-calling mode: auto, or validated so arguments match the schema (TOOL-6)", Enum: []string{"auto", "validated"}, Sensitive: true},
+	"model.retries":            {Default: "4", Doc: "retries of a model call after a 429, 500, 503 or 504, with exponential backoff; 0 disables them (MODEL-8)", Sensitive: true},
 	"plan.offer":               {Default: "true", Doc: "offer the update_plan tool by default (PLAN-2)", Enum: []string{"true", "false"}},
-	"subscription.drive_agy":   {Default: "true", Doc: "on the subscription path, drive the real agy binary over ACP so the request to Google is genuinely agy's rather than reconstructed (MODEL-9); false uses the direct subscription transport with Gravity's own prompt and tools", Enum: []string{"true", "false"}},
+	"subscription.drive_agy":   {Default: "true", Doc: "on the subscription path, drive the real agy binary over ACP so the request to Google is genuinely agy's rather than reconstructed (MODEL-9); false uses the direct subscription transport with Gravity's own prompt and tools", Enum: []string{"false", "true"}, Sensitive: true},
 	"tools.gemini_api":         {Default: "false", Doc: "declare the Gemini API tools (gemini_research, gemini_analyze, gemini_generate, gemini_image, gemini_files, and CLI media tools) to the model; off by default because they spend credit (GAPI-1/2)", Enum: []string{"true", "false"}, Sensitive: true},
 	"policy.auto_reviewer":     {Default: "crossing", Doc: "POL-3 auto-mode reviewer scope: crossing (PRD §12.2: sandboxed local commands run; anything crossing or outside the sandbox is reviewed), all (every command), or false (off)", Enum: []string{"false", "crossing", "all"}, Sensitive: true},
 	"plan.offer_models":        {Default: "", Doc: "per-model update_plan offering, e.g. gemini-4-neon=false,gemini-4-argon=true (PLAN-2)"},
@@ -161,11 +161,27 @@ func EnvKey(key string) string {
 	return "GRAVITY_" + strings.ToUpper(strings.NewReplacer(".", "_", "-", "_").Replace(key))
 }
 
-// validValue reports whether v is allowed for the key's spec (enum and budget checks).
+// isIntBudget reports whether key is an integer-valued budget (0 = unlimited,
+// positive integers >= 1 only). Rejecting fractions prevents a repo file from
+// passing e.g. 0.5 as "stricter" and truncating to 0 (unlimited) at runtime.
+func isIntBudget(key string) bool {
+	return key == "budget.turns" || key == "budget.tokens"
+}
+
+// validValue reports whether v is allowed for the key's spec (enum, retry, and budget checks).
 func validValue(key string, spec Spec, v string) bool {
+	s := strings.TrimSpace(v)
+	if isIntBudget(key) || key == "model.retries" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		return err == nil && n >= 0
+	}
 	if strings.HasPrefix(key, "budget.") {
-		n, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		n, err := strconv.ParseFloat(s, 64)
 		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
+			return false
+		}
+		// Reject tiny positive wall-minute fractions that would truncate below 1ms.
+		if key == "budget.wall_minutes" && n > 0 && n*60_000 < 1 {
 			return false
 		}
 		return true
@@ -206,7 +222,7 @@ func (r *Resolver) Resolve(key string) (Resolved, error) {
 	}
 	if spec.Sensitive {
 		// The repo layer may only make a security-sensitive key stricter.
-		if repoStricter(spec, rv, trusted.Value) {
+		if repoStricter(key, spec, rv, trusted.Value) {
 			return Resolved{key, rv, LayerRepo}, nil
 		}
 		return trusted, nil
@@ -220,16 +236,34 @@ func (r *Resolver) Resolve(key string) (Resolved, error) {
 
 // repoStricter reports whether repo value rv is strictly stricter than the
 // trusted value tv for a sensitive key. Enum keys compare by position
-// (loosest→strictest); numeric budgets compare positively with 0 = unlimited =
-// loosest (non-positive or non-finite values are never stricter). Non-enum,
-// non-numeric sensitive keys (such as redact.env) cannot be narrowed by repo.
-func repoStricter(spec Spec, rv, tv string) bool {
+// (loosest→strictest); model.retries treats smaller non-negative integers
+// (down to 0) as stricter; numeric budgets compare positively with 0 = unlimited
+// = loosest (integer budgets reject fractions; non-positive or non-finite values
+// are never stricter). Non-enum, non-numeric sensitive keys (such as redact.env
+// or failover) cannot be overridden by repo.
+func repoStricter(key string, spec Spec, rv, tv string) bool {
 	if len(spec.Enum) > 0 {
 		ri, ti := enumRank(spec.Enum, rv), enumRank(spec.Enum, tv)
 		return ri > ti
 	}
-	// numeric budget: smaller positive number is stricter, 0 (unlimited) is loosest;
-	// negative/NaN/Inf are refused so a repo value like -1 cannot bypass limits.
+	if key == "model.retries" {
+		rn, err1 := strconv.ParseInt(strings.TrimSpace(rv), 10, 64)
+		tn, err2 := strconv.ParseInt(strings.TrimSpace(tv), 10, 64)
+		return err1 == nil && err2 == nil && rn >= 0 && tn >= 0 && rn < tn
+	}
+	if isIntBudget(key) {
+		rn, err1 := strconv.ParseInt(strings.TrimSpace(rv), 10, 64)
+		tn, err2 := strconv.ParseInt(strings.TrimSpace(tv), 10, 64)
+		if err1 != nil || err2 != nil || rn <= 0 || tn < 0 {
+			return false
+		}
+		return tn == 0 || rn < tn
+	}
+	if !strings.HasPrefix(key, "budget.") {
+		return false
+	}
+	// float budget (dollars, wall_minutes): smaller positive number is stricter,
+	// 0 (unlimited) is loosest; negative/NaN/Inf are refused.
 	rn, err1 := strconv.ParseFloat(strings.TrimSpace(rv), 64)
 	tn, err2 := strconv.ParseFloat(strings.TrimSpace(tv), 64)
 	if err1 != nil || err2 != nil {

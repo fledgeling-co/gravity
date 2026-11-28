@@ -12,7 +12,12 @@ func TestDefaultPatternsRedact(t *testing.T) {
 		"AIzaSyA1234567890abcdefghijklmnopqrstuv",
 		"ya29.aBcDeFgHiJkLmNoPqRsTuVwXyZ",
 		"sk-abcdefghijklmnopqrstuvwxyz",
+		"sk-ant-api03-abcdefghijklmnopqrstuvwx",
+		"ghp_abcdefghijklmnopqrstuvwxyz012345",
+		"github_pat_11ABCDEFG_0123456789abcdefghijkl",
+		"AKIAIOSFODNN7EXAMPLE",
 		"Authorization: Bearer abcdefghijklmnopqrstuvwxyz",
+		"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----",
 	}
 	for _, s := range secrets {
 		if !Matches(s) {

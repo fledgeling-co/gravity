@@ -39,7 +39,7 @@ import (
 )
 
 // version is a var (not const) so release builds can stamp it with -ldflags "-X main.version=...".
-var version = "0.0.0-dev"
+var version = "0.1.0-rc2"
 
 // defaultModel is the model id used when none is configured (MODEL-11). The
 // backend's own default applies server-side; this names a priced Gemini 4 model

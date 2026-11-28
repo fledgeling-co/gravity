@@ -17,11 +17,16 @@ const Mask = "[redacted]"
 
 // DefaultPatterns are the secret shapes Gravity always redacts.
 var DefaultPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`GOCSPX-[A-Za-z0-9_-]{20,}`),         // Google OAuth client secret
-	regexp.MustCompile(`AIza[0-9A-Za-z_\-]{35}`),            // Google API key
-	regexp.MustCompile(`ya29\.[0-9A-Za-z_\-]{20,}`),         // Google OAuth access token
-	regexp.MustCompile(`\bsk-[A-Za-z0-9]{20,}`),             // OpenAI-style key
-	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]{20,}`), // a bearer token
+	regexp.MustCompile(`GOCSPX-[A-Za-z0-9_-]{20,}`),                                                        // Google OAuth client secret
+	regexp.MustCompile(`AIza[0-9A-Za-z_\-]{35}`),                                                           // Google API key
+	regexp.MustCompile(`ya29\.[0-9A-Za-z_\-]{20,}`),                                                        // Google OAuth access token
+	regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}\b`),                                                    // Anthropic API key
+	regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`),                                                          // OpenAI-style key
+	regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b`),                                     // GitHub classic token
+	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}\b`),                                                 // GitHub fine-grained token
+	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),                                                             // AWS access key ID
+	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]{20,}`),                                                // a bearer token
+	regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`), // PEM private key block
 }
 
 // Matches reports whether s contains a default secret shape (CFG-5).

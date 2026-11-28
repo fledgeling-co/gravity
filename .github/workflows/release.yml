@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-14 # macOS runner so codesign/notarytool/stapler are available
+    runs-on: macos-15 # macOS runner so codesign/notarytool/stapler are available
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,7 +60,11 @@ jobs:
           # The universal gty binary GoReleaser built, wrapped and stapled into a
           # dmg (a bare binary cannot be stapled). asc reads its notarization key
           # from the keychain the earlier step configured.
-          BIN="$(find dist -type f -perm -111 -name gty | head -1)"
+          BIN="$(find dist -path '*darwin*' -type f -perm -111 -name gty | head -1)"
+          if [ -z "$BIN" ] || ! file "$BIN" | grep -q 'Mach-O'; then
+            echo "error: expected Mach-O darwin gty binary in dist/, got: ${BIN:-none}" >&2
+            exit 1
+          fi
           scripts/make-macos-dmg.sh "$BIN" "dist/gty_${GITHUB_REF_NAME#v}_macos.dmg"
 
       - name: Release check (SEC-5)

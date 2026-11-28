@@ -354,21 +354,39 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 		}
 		// Only data-bearing parts may be echoed back: Gemini rejects a part with no
 		// text, call or response (an empty or thought-only part the stream may
-		// include). The signature rides on the call part, which is kept.
-		contents = append(contents, model.Content{Role: model.RoleModel, Parts: dataBearingParts(modelParts)})
+		// include). Never append an empty model turn (parts: []), which Gemini rejects
+		// with HTTP 400 on the next request.
+		if kept := dataBearingParts(modelParts); len(kept) > 0 {
+			contents = append(contents, model.Content{Role: model.RoleModel, Parts: kept})
+		}
 
 		calls := functionCalls(modelParts)
 		if len(calls) == 0 {
 			// A reply cut off at the output limit is continued, and the pieces are
 			// joined, before anything decides the turn is over (MODEL-6).
-			if finish == "MAX_TOKENS" && hops < maxContinuationHops {
-				hops++
-				carry = finalText
-				contents = append(contents, noteTurn("Your previous reply reached the output limit. Continue exactly where it stopped, without repeating anything."))
-				l.record(session.EventUserTurn, map[string]any{"continuation_hop": hops})
-				continue
+			if isMaxTokensFinish(finish) {
+				if hops < maxContinuationHops {
+					hops++
+					carry = finalText
+					contents = append(contents, noteTurn("Your previous reply reached the output limit. Continue exactly where it stopped, without repeating anything."))
+					l.record(session.EventUserTurn, map[string]any{"continuation_hop": hops})
+					continue
+				}
+				return l.end(outcome.Error, fmt.Sprintf("model output truncated (%s) after %d continuation hops", finish, maxContinuationHops), finalText), nil
 			}
 			carry, hops = "", 0
+
+			// Never treat an incomplete stream (no finish reason) or abnormal stop
+			// (SAFETY, MALFORMED_FUNCTION_CALL, etc.) as a completed turn.
+			if finish == "" {
+				return l.end(outcome.Error, "model stream ended without a finish reason", finalText), nil
+			}
+			if isBlockedFinish(finish) {
+				return l.end(outcome.Blocked, fmt.Sprintf("model stopped due to %s", finish), finalText), nil
+			}
+			if !isNormalFinish(finish) {
+				return l.end(outcome.Error, fmt.Sprintf("model stopped with finish reason %s", finish), finalText), nil
+			}
 
 			// Who speaks next (LOOP-3). A question to the user returns control.
 			// Otherwise an open plan item with no blocker named, or an edit not yet
@@ -917,6 +935,30 @@ func dataBearingParts(parts []model.Part) []model.Part {
 		}
 	}
 	return out
+}
+
+func isMaxTokensFinish(reason string) bool {
+	switch strings.ToUpper(strings.TrimSpace(reason)) {
+	case "MAX_TOKENS", "LENGTH":
+		return true
+	}
+	return false
+}
+
+func isNormalFinish(reason string) bool {
+	switch strings.ToUpper(strings.TrimSpace(reason)) {
+	case "STOP", "TOOL_CALLS":
+		return true
+	}
+	return false
+}
+
+func isBlockedFinish(reason string) bool {
+	switch strings.ToUpper(strings.TrimSpace(reason)) {
+	case "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "IMAGE_SAFETY", "CONTENT_FILTER":
+		return true
+	}
+	return false
 }
 
 // DetectSandbox picks the OS sandbox commands run under by detection alone
