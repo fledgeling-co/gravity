@@ -631,12 +631,21 @@ func DialServerWithOptions(ctx context.Context, s ServerConfig, baseEnv []string
 		cmd, args := s.Command, s.Args
 		if opts.Sandbox.Enforce {
 			if !opts.Sandbox.Outcome.MCPAllowed() {
-				return nil, fmt.Errorf("stdio MCP server %q refused: no sandbox available (SBX-6)", s.Name)
+				return nil, errs.New(errs.ReasonSandboxUnavailable,
+					fmt.Sprintf("stdio MCP server %q refused: no sandbox available (SBX-6)", s.Name),
+					map[string]string{"server": s.Name})
 			}
 			argv := append([]string{s.Command}, s.Args...)
-			wrapped, _, err := sandbox.WrapCommand(opts.Sandbox.Outcome.State, opts.Sandbox.Workspace, opts.Sandbox.Home, opts.Sandbox.Network, argv)
+			wrapped, inProcessLandlock, err := sandbox.WrapCommand(opts.Sandbox.Outcome.State, opts.Sandbox.Workspace, opts.Sandbox.Home, opts.Sandbox.Network, argv)
 			if err != nil {
-				return nil, fmt.Errorf("sandbox stdio MCP server %q: %w", s.Name, err)
+				return nil, errs.New(errs.ReasonSandboxUnavailable,
+					fmt.Sprintf("sandbox stdio MCP server %q failed (SBX-6)", s.Name),
+					map[string]string{"server": s.Name}).Wrap(err)
+			}
+			if inProcessLandlock {
+				return nil, errs.New(errs.ReasonSandboxUnavailable,
+					fmt.Sprintf("stdio MCP server %q refused: in-process Landlock sandbox (StatePartial) is not implemented on this build; refusing to run unwrapped (SBX-6)", s.Name),
+					map[string]string{"server": s.Name})
 			}
 			cmd, args = wrapped[0], wrapped[1:]
 		}

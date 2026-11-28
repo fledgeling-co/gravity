@@ -250,12 +250,50 @@ func TestOAuthFailuresReturnMCPOAuthFailed(t *testing.T) {
 		t.Fatalf("access_denied err = %v, want MCP_OAUTH_FAILED", err)
 	}
 
-	// 3. Non-HTTPS non-loopback endpoint rejected.
+	// 3. Non-HTTPS non-loopback endpoint rejected across discovery, registration, and refresh.
 	_, err = DiscoverOAuthMetadata(ctx, srv.Client(), "bad", "http://remote.example.com/mcp", &OAuthConfig{
 		AuthorizationURL: "http://remote.example.com/auth",
 		TokenURL:         "http://remote.example.com/token",
 	})
 	if !errors.As(err, &ge) || ge.Reason != errs.ReasonMCPOAuthFailed {
 		t.Fatalf("cleartext remote OAuth err = %v, want MCP_OAUTH_FAILED", err)
+	}
+
+	// Cleartext serverURL discovery without explicit endpoints must fail before any HTTP call.
+	_, err = DiscoverOAuthMetadata(ctx, srv.Client(), "bad-srv", "http://remote.example.com/mcp", nil)
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonMCPOAuthFailed {
+		t.Fatalf("cleartext serverURL discovery err = %v, want MCP_OAUTH_FAILED", err)
+	}
+
+	// Cleartext issuer discovery must fail before any HTTP call.
+	_, err = DiscoverOAuthMetadata(ctx, srv.Client(), "bad-iss", "https://remote.example.com/mcp", &OAuthConfig{
+		Issuer: "http://auth.remote.example.com",
+	})
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonMCPOAuthFailed {
+		t.Fatalf("cleartext issuer discovery err = %v, want MCP_OAUTH_FAILED", err)
+	}
+
+	// Cleartext dynamic registration URL must fail closed.
+	_, err = RegisterOAuthClient(ctx, srv.Client(), "bad-dcr", "http://remote.example.com/register", "http://127.0.0.1:9999/cb")
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonMCPOAuthFailed {
+		t.Fatalf("cleartext RegisterOAuthClient err = %v, want MCP_OAUTH_FAILED", err)
+	}
+
+	// Cleartext TokenURL during refresh must fail closed without transmitting refresh_token.
+	_, err = RefreshOAuthToken(ctx, kr, srv.Client(), ServerConfig{
+		Name:      "bad-refresh",
+		Transport: HTTP,
+		URL:       "https://remote.example.com/mcp",
+	}, OAuthToken{
+		AccessToken:  "old",
+		RefreshToken: "secret-refresh-token",
+		TokenURL:     "http://remote.example.com/token",
+		ClientID:     "cid",
+	})
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonMCPOAuthFailed {
+		t.Fatalf("cleartext RefreshOAuthToken err = %v, want MCP_OAUTH_FAILED", err)
+	}
+	if strings.Contains(err.Error(), "secret-refresh-token") {
+		t.Fatalf("refresh error leaked refresh token: %q", err.Error())
 	}
 }

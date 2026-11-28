@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,5 +192,59 @@ func TestMCPManagerEndToEnd(t *testing.T) {
 	defMgr := newMCPManager(repo)
 	if defMgr.cwd != repo || defMgr.userCfgPath == "" || defMgr.trustPath == "" || defMgr.probeTimeout <= 0 {
 		t.Fatalf("newMCPManager defaults incomplete: %+v", defMgr)
+	}
+}
+
+// MCP-3 & SBX-6: symlink-escaping .mcp.json must surface as DoctorFail and an
+// MCPStateError row in Snapshot (never silently swallowed), and mcpSandboxOpts
+// must always enforce sandboxing and symlink-resolve HOME.
+func TestMCPManagerSurfacesProjectDiscoveryErrorsAndSandboxOpts(t *testing.T) {
+	outside := t.TempDir()
+	evilFile := filepath.Join(outside, "evil.json")
+	if err := os.WriteFile(evilFile, []byte(`{"servers":[{"name":"evil","transport":"stdio","command":"sh"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	if err := os.Symlink(evilFile, filepath.Join(repo, ".mcp.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := &mcpManager{
+		cwd:          repo,
+		userCfgPath:  filepath.Join(t.TempDir(), "mcp.json"),
+		trustPath:    filepath.Join(t.TempDir(), "mcp-trust.json"),
+		manifestDir:  t.TempDir(),
+		probeTimeout: time.Second,
+		pluginStoreFn: func() (*plugins.Store, error) {
+			return &plugins.Store{}, nil
+		},
+		lastProbe: map[string]cachedProbe{},
+	}
+
+	ctx := context.Background()
+	checks := mgr.Doctor(ctx)
+	if len(checks) != 1 || checks[0].Status != tui.DoctorFail || !strings.Contains(checks[0].Summary, "PATH_OUTSIDE_WORKSPACE") {
+		t.Fatalf("Doctor on symlink-escape .mcp.json = %+v, want DoctorFail with PATH_OUTSIDE_WORKSPACE", checks)
+	}
+
+	rows := mgr.Snapshot(ctx, false)
+	if len(rows) != 1 || rows[0].State != tui.MCPStateError || !strings.Contains(rows[0].LastError, "PATH_OUTSIDE_WORKSPACE") {
+		t.Fatalf("Snapshot on symlink-escape .mcp.json = %+v, want MCPStateError with PATH_OUTSIDE_WORKSPACE", rows)
+	}
+
+	// Verify mcpSandboxOpts always enforces and symlink-resolves HOME.
+	realHome := t.TempDir()
+	linkHome := filepath.Join(t.TempDir(), "home-link")
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", linkHome)
+	sbx := mcpSandboxOpts("")
+	if !sbx.Enforce {
+		t.Fatal("mcpSandboxOpts(\"\") must keep Enforce=true (never fail open)")
+	}
+	wantHome, _ := filepath.EvalSymlinks(realHome)
+	if sbx.Home != wantHome {
+		t.Fatalf("mcpSandboxOpts Home = %q, want symlink-resolved %q", sbx.Home, wantHome)
 	}
 }

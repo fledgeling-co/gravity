@@ -50,9 +50,16 @@ func projectMCPConfigPath(cwd string) string {
 }
 
 // mcpSandboxOpts constructs the active SBX-6 sandbox options for stdio MCP
-// children in cwd.
+// children in cwd. Always enforces sandboxing (never fails open on empty cwd)
+// and symlink-resolves both workspace and home so Seatbelt/bwrap rules match
+// real paths on macOS (/var/folders/...).
 func mcpSandboxOpts(cwd string) mcp.SandboxOptions {
 	home, _ := os.UserHomeDir()
+	if home != "" {
+		if real, err := filepath.EvalSymlinks(home); err == nil {
+			home = real
+		}
+	}
 	ws := cwd
 	if ws != "" {
 		if real, err := filepath.EvalSymlinks(ws); err == nil {
@@ -62,7 +69,7 @@ func mcpSandboxOpts(cwd string) mcp.SandboxOptions {
 	st, refusal := runtime.DecideSandbox(setting("sandbox.mode"))
 	pol := loadPolicy(cwd)
 	return mcp.SandboxOptions{
-		Enforce:   ws != "",
+		Enforce:   true,
 		Outcome:   sandbox.Outcome{State: st, CommandsAllowed: refusal == nil},
 		Workspace: ws,
 		Home:      home,
@@ -431,11 +438,19 @@ func cmdMCPGet(inv cli.Invocation, cwd string, w io.Writer) int {
 		fmt.Fprintf(w, "oauth:         %s\n", authState)
 	}
 	if s.Scope == mcp.ScopeProject {
+		sha := item.ConfigSHA256
+		if sha == "" {
+			sha = mcp.ProjectConfigHash(s)
+		}
 		dec := mcp.TrustPending
 		if trust != nil {
-			dec = trust.Decision(cwd, s.Name, item.ConfigSHA256)
+			dec = trust.Decision(cwd, s.Name, sha)
 		}
-		fmt.Fprintf(w, "trust:         %s (sha256:%s)\n", dec, item.ConfigSHA256[:12])
+		shortSHA := sha
+		if len(shortSHA) > 12 {
+			shortSHA = shortSHA[:12]
+		}
+		fmt.Fprintf(w, "trust:         %s (sha256:%s)\n", dec, shortSHA)
 	}
 	if res.State == mcp.StateConnected {
 		fmt.Fprintf(w, "latency:       %s\n", res.Latency.Round(time.Millisecond))

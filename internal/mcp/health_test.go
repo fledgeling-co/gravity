@@ -14,6 +14,7 @@ import (
 
 	"github.com/fledgeling-co/gravity/internal/errs"
 	"github.com/fledgeling-co/gravity/internal/keyring"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
 )
 
 func TestProbeServerLiveTimeoutDisabledPendingAndAuth(t *testing.T) {
@@ -154,5 +155,44 @@ func TestProbeServerStdioCachesManifest(t *testing.T) {
 	insp := InspectServer(sc, opts)
 	if insp.State != StateIdle || insp.ToolCount != 1 || insp.SchemaTokens != r.SchemaTokens {
 		t.Fatalf("InspectServer after probe = %+v", insp)
+	}
+}
+
+// SBX-6: StatePartial (in-process Landlock) and unavailable sandbox must fail
+// closed with SANDBOX_UNAVAILABLE in both DialServerSandboxed and ProbeServer
+// (never spawning unwrapped and never misclassifying as MCP_UNREACHABLE).
+func TestProbeServerSandboxPartialAndUnavailableFailClosed(t *testing.T) {
+	sc := ServerConfig{Name: "stdio-sbx", Transport: Stdio, Command: "/bin/echo", Scope: ScopeUser}
+	ws := t.TempDir()
+	home := t.TempDir()
+
+	for _, tc := range []struct {
+		name    string
+		outcome sandbox.Outcome
+	}{
+		{"unavailable", sandbox.Outcome{State: sandbox.StateNone, CommandsAllowed: false}},
+		{"state_partial_landlock", sandbox.Outcome{State: sandbox.StatePartial, CommandsAllowed: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sbx := SandboxOptions{
+				Enforce:   true,
+				Outcome:   tc.outcome,
+				Workspace: ws,
+				Home:      home,
+			}
+			_, err := DialServerSandboxed(context.Background(), sc, nil, sbx)
+			var ge *errs.Error
+			if !errors.As(err, &ge) || ge.Reason != errs.ReasonSandboxUnavailable {
+				t.Fatalf("DialServerSandboxed(%s) err = %v, want SANDBOX_UNAVAILABLE", tc.name, err)
+			}
+
+			res := ProbeServer(context.Background(), sc, ProbeOptions{
+				Timeout: 2 * time.Second,
+				Dial:    DialOptions{Sandbox: sbx},
+			})
+			if res.State != StateError || !errors.As(res.Err, &ge) || ge.Reason != errs.ReasonSandboxUnavailable {
+				t.Fatalf("ProbeServer(%s) = %+v, want StateError + SANDBOX_UNAVAILABLE", tc.name, res)
+			}
+		})
 	}
 }

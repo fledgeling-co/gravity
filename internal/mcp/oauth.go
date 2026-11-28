@@ -221,14 +221,17 @@ func DiscoverOAuthMetadata(ctx context.Context, httpClient *http.Client, serverN
 		return meta, nil
 	}
 
-	u, err := url.Parse(serverURL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return OAuthMetadata{}, oauthFailed(serverName, "discovery", "invalid MCP server URL for OAuth discovery", err)
-	}
-	origin := u.Scheme + "://" + u.Host
-
 	issuerBase := strings.TrimRight(meta.Issuer, "/")
-	if issuerBase == "" {
+	if issuerBase != "" {
+		if _, err := validateOAuthEndpointURL(serverName, "discovery", "issuer", issuerBase); err != nil {
+			return OAuthMetadata{}, err
+		}
+	} else {
+		u, err := validateOAuthEndpointURL(serverName, "discovery", "server_url", serverURL)
+		if err != nil {
+			return OAuthMetadata{}, err
+		}
+		origin := u.Scheme + "://" + u.Host
 		// Try RFC 9728 Protected Resource Metadata first.
 		prmURL := origin + "/.well-known/oauth-protected-resource"
 		var prm struct {
@@ -237,9 +240,8 @@ func DiscoverOAuthMetadata(ctx context.Context, httpClient *http.Client, serverN
 		}
 		if fetchJSON(ctx, httpClient, prmURL, &prm) == nil && len(prm.AuthorizationServers) > 0 {
 			cand := strings.TrimRight(prm.AuthorizationServers[0], "/")
-			if cu, cerr := url.Parse(cand); cerr != nil || cu.Host == "" || (cu.Scheme != "https" && !isLoopbackHTTP(cu)) {
-				return OAuthMetadata{}, oauthFailed(serverName, "discovery",
-					fmt.Sprintf("OAuth authorization_server for %q must use https (or loopback http)", serverName), cerr)
+			if _, cerr := validateOAuthEndpointURL(serverName, "discovery", "authorization_server", cand); cerr != nil {
+				return OAuthMetadata{}, cerr
 			}
 			issuerBase = cand
 			if len(meta.ScopesSupported) == 0 {
@@ -296,6 +298,15 @@ func DiscoverOAuthMetadata(ctx context.Context, httpClient *http.Client, serverN
 	return meta, nil
 }
 
+func validateOAuthEndpointURL(serverName, stage, field, raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && !isLoopbackHTTP(u)) {
+		return nil, oauthFailed(serverName, stage,
+			fmt.Sprintf("OAuth %s for %q must use https (or loopback http)", field, serverName), err)
+	}
+	return u, nil
+}
+
 func validateMetadataEndpoints(serverName string, meta OAuthMetadata) error {
 	for _, ep := range []struct {
 		name string
@@ -308,10 +319,8 @@ func validateMetadataEndpoints(serverName string, meta OAuthMetadata) error {
 		if ep.raw == "" {
 			continue
 		}
-		u, err := url.Parse(ep.raw)
-		if err != nil || u.Host == "" || (u.Scheme != "https" && !isLoopbackHTTP(u)) {
-			return oauthFailed(serverName, "discovery",
-				fmt.Sprintf("OAuth %s for %q must use https (or loopback http)", ep.name, serverName), err)
+		if _, err := validateOAuthEndpointURL(serverName, "discovery", ep.name, ep.raw); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -320,6 +329,9 @@ func validateMetadataEndpoints(serverName string, meta OAuthMetadata) error {
 // RegisterOAuthClient performs RFC 7591 Dynamic Client Registration for a
 // public PKCE loopback client (MCP-2).
 func RegisterOAuthClient(ctx context.Context, httpClient *http.Client, serverName, registrationURL, redirectURI string) (DynamicClientRegistration, error) {
+	if _, err := validateOAuthEndpointURL(serverName, "registration", "registration_endpoint", registrationURL); err != nil {
+		return DynamicClientRegistration{}, err
+	}
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 15 * time.Second}
 	}
@@ -562,6 +574,9 @@ func RefreshOAuthToken(ctx context.Context, kr keyring.Keyring, httpClient *http
 }
 
 func exchangeOAuthToken(ctx context.Context, httpClient *http.Client, serverName, tokenURL string, form url.Values, clientID string, now time.Time) (OAuthToken, error) {
+	if _, err := validateOAuthEndpointURL(serverName, "token", "token_endpoint", tokenURL); err != nil {
+		return OAuthToken{}, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return OAuthToken{}, oauthFailed(serverName, "token", "invalid OAuth token endpoint", err)

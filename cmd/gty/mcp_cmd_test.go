@@ -364,3 +364,35 @@ func TestCmdMCPLoginAndLogout(t *testing.T) {
 		t.Fatal("expected token removed after logout")
 	}
 }
+
+// Regression: `gty mcp get` must not panic slicing ConfigSHA256 when a server
+// with Scope="project" lives in user config (ConfigSHA256 initially empty).
+func TestCmdMCPGetProjectScopeInUserConfigNoPanic(t *testing.T) {
+	_, _, stderr := setupMCPCmdTestEnv(t)
+
+	cfg := &mcp.Config{}
+	if err := cfg.AddServer(mcp.ServerConfig{
+		Name:      "proj-in-user",
+		Transport: mcp.HTTP,
+		URL:       "http://127.0.0.1:1/mcp",
+		Scope:     mcp.ScopeProject,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Save(globalMCPConfigPath()); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	code := cmdMCPManage(cli.Invocation{
+		Group:       "mcp",
+		Command:     "get",
+		Positionals: []string{"proj-in-user"},
+	}, &out)
+	if code != outcome.ExitDone {
+		t.Fatalf("get proj-in-user code=%d err=%q", code, stderr.String())
+	}
+	if !strings.Contains(out.String(), "trust:") || !strings.Contains(out.String(), "sha256:") {
+		t.Fatalf("get proj-in-user missing trust/sha256 line:\n%s", out.String())
+	}
+}

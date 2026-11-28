@@ -13,6 +13,7 @@ import (
 	"github.com/fledgeling-co/gravity/internal/keyring"
 	"github.com/fledgeling-co/gravity/internal/mcp"
 	"github.com/fledgeling-co/gravity/internal/plugins"
+	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/tui"
 )
 
@@ -138,14 +139,16 @@ func (m *mcpManager) discoverAll() ([]collectedMCPServer, error) {
 		}
 	}
 	if m.cwd != "" {
-		if proj, perr := mcp.DiscoverProjectServers(m.cwd); perr == nil {
-			for _, ps := range proj {
-				add(collectedMCPServer{
-					Config:       ps.Config,
-					SourcePath:   ps.SourcePath,
-					ConfigSHA256: ps.ConfigSHA256,
-				})
-			}
+		proj, perr := mcp.DiscoverProjectServers(m.cwd)
+		if perr != nil {
+			return nil, perr
+		}
+		for _, ps := range proj {
+			add(collectedMCPServer{
+				Config:       ps.Config,
+				SourcePath:   ps.SourcePath,
+				ConfigSHA256: ps.ConfigSHA256,
+			})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -173,7 +176,12 @@ func (m *mcpManager) loadTrust() *mcp.TrustStore {
 func (m *mcpManager) Snapshot(ctx context.Context, probe bool) []tui.MCPServerStatus {
 	items, err := m.discoverAll()
 	if err != nil {
-		return nil
+		return []tui.MCPServerStatus{{
+			Name:      ".mcp.json",
+			Scope:     mcp.ScopeProject,
+			State:     tui.MCPStateError,
+			LastError: redact.Redact(err.Error()),
+		}}
 	}
 	trust := m.loadTrust()
 	opts := m.probeOptions(trust)
