@@ -109,7 +109,7 @@ func TestConvoResumeRoundTrip(t *testing.T) {
 	c2 := newTuiConvo(cwd)
 	c2.resumeRoot, c2.resumeID = root, cand.ID
 	msg := c2.resume()
-	if !strings.Contains(msg, "2 turns") {
+	if !strings.Contains(msg, "1 turn") {
 		t.Fatalf("resume note = %q", msg)
 	}
 	if len(c2.history) != 2 || c2.history[1].Parts[0].ThoughtSignature != "sig-1" {

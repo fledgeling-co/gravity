@@ -277,7 +277,7 @@ func TestBuildTUIOptionsResumedAndDefaultModelConsistency(t *testing.T) {
 	m = updated.(tui.Model)
 
 	view := m.View()
-	if !strings.Contains(view, `resumed "resume-target" (sess-resume-8a) — 1 turns restored`) {
+	if !strings.Contains(view, `resumed "resume-target" (sess-resume-8a) — 1 turn restored`) {
 		t.Fatalf("resumed TUI missing startup notice:\n%s", view)
 	}
 	if !strings.Contains(view, "resume-target") {
@@ -308,5 +308,181 @@ func TestBuildTUIOptionsResumedAndDefaultModelConsistency(t *testing.T) {
 	walk(initCmd)
 	if !foundOSC {
 		t.Fatal("resumed TUI Init() did not emit OSC window title 'gty — resume-target · resume-repo'")
+	}
+}
+
+// Polish #2: pre-subcommand --format=json and --format json (as well as
+// post-subcommand --format json / --format=json) must all work cleanly.
+func TestPreSubcommandFormatFlag(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	origFlags := flagLayer
+	t.Cleanup(func() { flagLayer = origFlags })
+	flagLayer = map[string]string{}
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"pre-equals", []string{"--format=json", "tools", "list"}},
+		{"pre-space", []string{"--format", "json", "tools", "list"}},
+		{"post-equals", []string{"tools", "list", "--format=json"}},
+		{"post-space", []string{"tools", "list", "--format", "json"}},
+		{"pre-with-backend", []string{"--format=json", "--backend=api-key", "tools", "list"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tf, err := ParseTopFlags(tc.args)
+			if err != nil {
+				t.Fatalf("ParseTopFlags(%v): %v", tc.args, err)
+			}
+			if !tf.IsSubcommand {
+				t.Fatalf("ParseTopFlags(%v): expected IsSubcommand=true", tc.args)
+			}
+			var buf bytes.Buffer
+			handled, code := dispatchSubcommand(tf.Rest, &buf)
+			if !handled || code != outcome.ExitDone {
+				t.Fatalf("dispatchSubcommand(%v): handled=%v code=%d out=%q", tf.Rest, handled, code, buf.String())
+			}
+			var rows []map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &rows); err != nil || len(rows) == 0 {
+				t.Fatalf("invalid JSON for %v: err=%v out=%q", tc.args, err, buf.String())
+			}
+			found := map[string]bool{}
+			for _, r := range rows {
+				if n, ok := r["name"].(string); ok {
+					found[n] = true
+				}
+			}
+			if !found["view_file"] || !found["lsp_query"] {
+				t.Fatalf("missing expected tools in %v JSON output: %v", tc.args, found)
+			}
+		})
+	}
+
+	// Pre-subcommand --format with projection & help preservation.
+	tfHelp, err := ParseTopFlags([]string{"--format=json", "tools", "--help"})
+	if err != nil || !tfHelp.Help || tfHelp.HelpGroup != "tools" {
+		t.Fatalf("--format=json tools --help: tf=%+v err=%v", tfHelp, err)
+	}
+	tfCSV, err := ParseTopFlags([]string{"--format=csv(name,gating)", "tools", "list"})
+	if err != nil {
+		t.Fatalf("ParseTopFlags csv projection: %v", err)
+	}
+	var csvBuf bytes.Buffer
+	if handled, code := dispatchSubcommand(tfCSV.Rest, &csvBuf); !handled || code != outcome.ExitDone ||
+		!strings.Contains(csvBuf.String(), "name,gating") || !strings.Contains(csvBuf.String(), "lsp_query,") {
+		t.Fatalf("pre-subcommand csv projection failed: handled=%v code=%d out=%q", handled, code, csvBuf.String())
+	}
+
+	// Invalid format before subcommand is rejected cleanly with ExitUsage.
+	tfBad, err := ParseTopFlags([]string{"--format=xml", "tools", "list"})
+	if err != nil {
+		t.Fatalf("ParseTopFlags(--format=xml tools list) unexpected parse error: %v", err)
+	}
+	var badBuf bytes.Buffer
+	if handled, code := dispatchSubcommand(tfBad.Rest, &badBuf); !handled || code != outcome.ExitUsage {
+		t.Fatalf("invalid --format=xml expected ExitUsage, got handled=%v code=%d", handled, code)
+	}
+	// Empty --format or missing value rejected at parse time.
+	if _, err := ParseTopFlags([]string{"--format=", "tools", "list"}); err == nil {
+		t.Error("expected error for empty --format=")
+	}
+	if _, err := ParseTopFlags([]string{"--format"}); err == nil {
+		t.Error("expected error for bare --format without value")
+	}
+}
+
+// Polish #3: startup launch offer ("Found a previous session here (N turn[s])"),
+// startup -r/-c notice ("resumed ... — N turn[s] restored"), and interactive
+// /resume notice must all count user turns consistently with singular/plural.
+func TestResumeOfferAndNoticeTurnCountConsistency(t *testing.T) {
+	cases := []struct {
+		name      string
+		hist      []model.Content
+		wantOffer string
+		wantNote  string
+	}{
+		{
+			name: "1 user turn (2 messages)",
+			hist: []model.Content{
+				{Role: model.RoleUser, Parts: []model.Part{{Text: "first prompt"}}},
+				{Role: model.RoleModel, Parts: []model.Part{{Text: "first reply"}}},
+			},
+			wantOffer: "Found a previous session here (1 turn).",
+			wantNote:  "1 turn restored",
+		},
+		{
+			name: "2 user turns (4 messages)",
+			hist: []model.Content{
+				{Role: model.RoleUser, Parts: []model.Part{{Text: "first prompt"}}},
+				{Role: model.RoleModel, Parts: []model.Part{{Text: "first reply"}}},
+				{Role: model.RoleUser, Parts: []model.Part{{Text: "second prompt"}}},
+				{Role: model.RoleModel, Parts: []model.Part{{Text: "second reply"}}},
+			},
+			wantOffer: "Found a previous session here (2 turns).",
+			wantNote:  "2 turns restored",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Setenv("XDG_STATE_HOME", stateDir)
+
+			root := session.DefaultRoot()
+			ws := filepath.Join(t.TempDir(), "turn-count-repo")
+			if err := os.MkdirAll(ws, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			s, err := session.Create(root, "sess-turns")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = s.RecordWorkDir(ws)
+			_ = s.SetTitle("base-origin")
+			histBytes, _ := json.Marshal(tc.hist)
+			_ = s.SaveHistory(histBytes)
+			_ = s.Close()
+
+			// 1. Fresh launch offer uses user-turn count + singular/plural.
+			freshOpts, freshCleanup := buildTUIOptions(ws, nil, nil)
+			defer freshCleanup()
+			freshModel := tui.New(true, freshOpts...)
+			uFresh, _ := freshModel.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+			freshView := uFresh.(tui.Model).View()
+			if !strings.Contains(freshView, tc.wantOffer) {
+				t.Fatalf("launch offer missing %q:\n%s", tc.wantOffer, freshView)
+			}
+
+			// 2. Interactive /resume notice matches user-turn count + singular/plural.
+			convo := newTuiConvo(ws)
+			defer convo.closeSession()
+			mgr := newSessionManagerAdapter(root, ws, convo)
+			note, err := mgr.Resume("base-origin")
+			if err != nil {
+				t.Fatalf("Resume: %v", err)
+			}
+			if !strings.Contains(note, tc.wantNote) {
+				t.Fatalf("/resume note = %q, want substring %q", note, tc.wantNote)
+			}
+			convo.closeSession()
+
+			// 3. Startup -r/-c resumed notice matches identically.
+			opened, err := session.Open(root, "sess-turns")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resOpts, resCleanup := buildTUIOptionsResumed(ws, opened, "", tc.hist)
+			defer resCleanup()
+			resModel := tui.New(true, resOpts...)
+			uRes, _ := resModel.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+			resView := uRes.(tui.Model).View()
+			if !strings.Contains(resView, tc.wantNote) {
+				t.Fatalf("startup resumed notice missing %q:\n%s", tc.wantNote, resView)
+			}
+		})
 	}
 }

@@ -46,7 +46,7 @@
  "expect": {
   "offer": [
    "previous session",
-   "3 turns",
+   "2 turns",
    "/resume"
   ],
   "picker": [
@@ -55,7 +55,8 @@
   ],
   "resumed": [
    "resumed",
-   "prev-session"
+   "prev-session",
+   "2 turns restored"
   ]
  },
  "reject": {},

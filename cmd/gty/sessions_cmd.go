@@ -596,7 +596,14 @@ func (a *sessionManagerAdapter) Resume(idOrTitle string) (string, error) {
 	if turns == 0 {
 		turns = target.Turns
 	}
-	return fmt.Sprintf("resumed %s — %d turns restored", displaySessionLabel(target), turns), nil
+	return fmt.Sprintf("resumed %s — %s restored", displaySessionLabel(target), formatTurnCount(turns)), nil
+}
+
+func formatTurnCount(n int) string {
+	if n == 1 {
+		return "1 turn"
+	}
+	return fmt.Sprintf("%d turns", n)
 }
 
 // Fork branches the active session at atTurn (<= 0 means current/all turns)

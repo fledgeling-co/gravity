@@ -400,6 +400,69 @@ func TestLoopAutoContinuation(t *testing.T) {
 	}
 }
 
+// LOOP-3 polish: consecutive assistant text replies across auto-continuation
+// without an intervening tool call must be separated cleanly so sentences never
+// concatenate ("files.No further steps"), while tool-only follow-ups emit no
+// stray newlines and MAX_TOKENS continuations still join seamlessly.
+func TestLoopAutoContinuationSeparatesTextTurns(t *testing.T) {
+	t.Run("paragraph break between consecutive auto-continued replies", func(t *testing.T) {
+		l, _ := newLoop(t, []modeltest.Turn{
+			modeltest.Call("write_to_file", map[string]any{"path": "a.txt", "content": "x"}),
+			modeltest.Text("Done without adding new test files."),
+			modeltest.Text("No further steps can be taken."),
+			modeltest.Text("\nFinal confirmation."),
+		})
+		var streamed strings.Builder
+		l.OnText = func(s string) { streamed.WriteString(s) }
+		res, err := l.Run(context.Background(), "edit a.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Outcome != outcome.DoneUnverified {
+			t.Fatalf("outcome = %s, want done_unverified", res.Outcome)
+		}
+		got := streamed.String()
+		want := "Done without adding new test files.\n\nNo further steps can be taken.\n\nFinal confirmation."
+		if got != want {
+			t.Fatalf("streamed auto-continued text = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("no stray separator when auto-continued step calls tool without text", func(t *testing.T) {
+		l, _ := newLoop(t, []modeltest.Turn{
+			modeltest.Call("write_to_file", map[string]any{"path": "a.txt", "content": "x"}),
+			modeltest.Text("First note."),
+			modeltest.Call("view_file", map[string]any{"path": "a.txt"}),
+			modeltest.Text("After tool — should I proceed?"),
+		})
+		var chunks []string
+		l.OnText = func(s string) { chunks = append(chunks, s) }
+		if _, err := l.Run(context.Background(), "edit and inspect"); err != nil {
+			t.Fatal(err)
+		}
+		// Tool call intervened between "First note." and "After tool — should I proceed?" — no injected "\n\n".
+		if strings.Join(chunks, "") != "First note.After tool — should I proceed?" {
+			t.Fatalf("chunks = %q, expected no injected separator across tool call", chunks)
+		}
+	})
+
+	t.Run("max tokens continuation still joins seamlessly", func(t *testing.T) {
+		l, _ := newLoop(t, []modeltest.Turn{
+			{Parts: []model.Part{{Text: "hello "}}, FinishReason: "MAX_TOKENS"},
+			modeltest.Text("world!"),
+		})
+		var streamed strings.Builder
+		l.OnText = func(s string) { streamed.WriteString(s) }
+		res, err := l.Run(context.Background(), "say hi")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Text != "hello world!" || streamed.String() != "hello world!" {
+			t.Fatalf("MAX_TOKENS join: res.Text=%q streamed=%q, want 'hello world!'", res.Text, streamed.String())
+		}
+	})
+}
+
 // LOOP-3: a reply that asks the user a question yields immediately (no nudge).
 func TestLoopYieldsOnQuestion(t *testing.T) {
 	l, _ := newLoop(t, []modeltest.Turn{

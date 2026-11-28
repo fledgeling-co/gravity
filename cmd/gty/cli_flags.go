@@ -41,6 +41,7 @@ func TopFlagSpecs() []TopFlagSpec {
 		{Long: "bg", Help: "Launch a detached background session supervisor for -p/<prompt>"},
 		{Long: "background", Help: "Alias for --bg (launch a detached background session supervisor)"},
 		{Long: "output-format", TakesArg: true, Values: []string{"text", "json", "stream-json"}, Help: "Headless output format"},
+		{Long: "format", TakesArg: true, Values: []string{"json", "yaml", "table", "value", "csv", "none"}, Help: "Subcommand output format (NAME[ATTRIBUTES](PROJECTION))"},
 		{Long: "input-format", TakesArg: true, Values: []string{"text", "stream-json"}, Help: "Headless stdin format"},
 		{Long: "json-schema", TakesArg: true, Help: "Inline JSON Schema or path constraining headless output"},
 		{Long: "append-system-prompt", TakesArg: true, Help: "Append instructions to the system prompt"},
@@ -84,6 +85,7 @@ type TopFlags struct {
 	HasInteractivePrompt bool
 	Background           bool   // --bg / --background (opt-in detached supervisor, TUI-31)
 	OutputFormat         string // --output-format (default "text")
+	Format               string // --format (subcommand output format, CLI-3)
 	InputFormat          string // --input-format (default "text")
 
 	// System prompt & structured output overrides
@@ -177,6 +179,18 @@ func ParseTopFlags(args []string) (TopFlags, error) {
 				f.Help = true
 				continue
 			}
+			if !subEndOfFlags && a == "--format" {
+				v, err := nextVal("--format", &i)
+				if err != nil {
+					return f, err
+				}
+				if strings.TrimSpace(v) == "" {
+					return f, fmt.Errorf("--format cannot be empty")
+				}
+				f.Format = v
+				f.Rest = append(f.Rest, "--format="+v)
+				continue
+			}
 			f.Rest = append(f.Rest, a)
 			continue
 		}
@@ -230,6 +244,16 @@ func ParseTopFlags(args []string) (TopFlags, error) {
 				return f, err
 			}
 			f.OutputFormat = v
+		case a == "--format" || strings.HasPrefix(a, "--format="):
+			v, err := flagValue(a, &i, nextVal)
+			if err != nil {
+				return f, err
+			}
+			if strings.TrimSpace(v) == "" {
+				return f, fmt.Errorf("--format cannot be empty")
+			}
+			f.Format = v
+			f.Rest = append(f.Rest, "--format="+v)
 		case a == "--input-format" || strings.HasPrefix(a, "--input-format="):
 			v, err := flagValue(a, &i, nextVal)
 			if err != nil {
@@ -517,6 +541,11 @@ func (f TopFlags) Validate() error {
 	}
 	if !runtime.ValidFormat(runtime.OutputFormat(f.OutputFormat)) {
 		return fmt.Errorf("unknown --output-format %q (use text, json or stream-json)", f.OutputFormat)
+	}
+	if f.Format != "" && !f.IsSubcommand {
+		if _, err := cli.ParseFormat(f.Format); err != nil {
+			return err
+		}
 	}
 	if f.InputFormat != "" && f.InputFormat != "text" && f.InputFormat != "stream-json" {
 		return fmt.Errorf("unknown --input-format %q (use text or stream-json)", f.InputFormat)

@@ -321,7 +321,7 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 			"prompt_bytes": fmt.Sprintf("%d", len(userPrompt)), "prompt_hash": l.PromptHash})
 	}
 
-	var finalText, carry string
+	var finalText, carry, pendingTextSep string
 	autoContinues := 0 // LOOP-3 auto-continuations used, bounded by MaxAutoContinuations
 	hops := 0          // MODEL-6 continuation hops for a reply cut off at the output limit
 	for {
@@ -355,7 +355,7 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 
 		req := model.Request{Model: l.Model, System: l.System, Contents: contents,
 			Config: model.GenerationConfig{Thinking: l.thinkingFor(len(contents))}}
-		modelParts, text, finish, usage, err := l.callModel(ctx, req)
+		modelParts, text, finish, usage, err := l.callModel(ctx, req, pendingTextSep)
 		if err != nil {
 			if l.wallExpired(err) {
 				return l.end(outcome.BudgetExhausted, "wall-clock", finalText), nil
@@ -391,6 +391,7 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 			res.Err = err
 			return res, nil
 		}
+		pendingTextSep = ""
 		l.spent.Tokens += usage.Total()
 		if l.Price != nil {
 			l.spent.Dollars += usage.Cost(*l.Price)
@@ -454,6 +455,16 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 				if note != "" {
 					if autoContinues < loop.MaxAutoContinuations {
 						autoContinues++
+						if text != "" {
+							switch {
+							case strings.HasSuffix(text, "\n\n"):
+								pendingTextSep = ""
+							case strings.HasSuffix(text, "\n"):
+								pendingTextSep = "\n"
+							default:
+								pendingTextSep = "\n\n"
+							}
+						}
 						contents = append(contents, noteTurn(note))
 						l.record(session.EventUserTurn, map[string]any{"auto_continue": autoContinues})
 						continue
@@ -580,8 +591,31 @@ func namesBlocker(text string) bool {
 	return false
 }
 
+// textSeparationNeeded returns the minimal newline prefix needed to create a
+// clean paragraph break between consecutive LOOP-3 auto-continuation replies
+// without producing redundant blank lines.
+func textSeparationNeeded(pendingSep, nextChunk string) string {
+	switch pendingSep {
+	case "\n\n":
+		if strings.HasPrefix(nextChunk, "\n\n") {
+			return ""
+		}
+		if strings.HasPrefix(nextChunk, "\n") {
+			return "\n"
+		}
+		return "\n\n"
+	case "\n":
+		if strings.HasPrefix(nextChunk, "\n") {
+			return ""
+		}
+		return "\n"
+	default:
+		return ""
+	}
+}
+
 // callModel streams one model response, accumulating parts, text and usage.
-func (l *Loop) callModel(ctx context.Context, req model.Request) (parts []model.Part, text, finish string, usage model.Usage, err error) {
+func (l *Loop) callModel(ctx context.Context, req model.Request, pendingSep string) (parts []model.Part, text, finish string, usage model.Usage, err error) {
 	if l.Logger != nil {
 		// The request's shape only — never its content (LOG-1).
 		l.Logger.Debug("model request", map[string]string{"model": req.Model, "contents": fmt.Sprintf("%d", len(req.Contents))})
@@ -620,6 +654,12 @@ func (l *Loop) callModel(ctx context.Context, req model.Request) (parts []model.
 			if p.Text != "" && !p.Thought {
 				sb.WriteString(p.Text)
 				if l.OnText != nil {
+					if pendingSep != "" {
+						if sep := textSeparationNeeded(pendingSep, p.Text); sep != "" {
+							l.OnText(sep)
+						}
+						pendingSep = ""
+					}
 					l.OnText(p.Text)
 				}
 			}

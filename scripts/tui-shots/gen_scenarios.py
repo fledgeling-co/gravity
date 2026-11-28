@@ -193,9 +193,9 @@ scenario("34-resume-offer", [
 ], args=["--no-splash"],
     seed_session={"id": "prev-session", "history": '[{"role":"user","parts":[{"text":"add a rate limiter"}]},{"role":"model","parts":[{"text":"Added the limiter and the tests pass."}]},{"role":"user","parts":[{"text":"now log blocked attempts"}]}]',
                   "events": '{"seq":1,"type":"session_start"}\n'},
-    expect={"offer": ["previous session", "3 turns", "/resume"],
+    expect={"offer": ["previous session", "2 turns", "/resume"],
             "picker": ["resume session", "add a rate limiter"],
-            "resumed": ["resumed", "prev-session"]})
+            "resumed": ["resumed", "prev-session", "2 turns restored"]})
 
 scenario("17-done-summary", [
     ["key", "shift+tab"], ["key", "shift+tab"], ["type", PROMPT], ["key", "enter"], ["wait", 2.5],
@@ -832,7 +832,7 @@ scenario("55-startup-resume-and-cost", [
         "events": '{"seq":1,"type":"session_start"}\n{"seq":2,"type":"outcome","data":{"outcome":"done"}}\n',
     },
     expect={
-        "resumed-startup": ["resumed", "resume-target", "1 turns restored"],
+        "resumed-startup": ["resumed", "resume-target", "1 turn restored"],
         "cost-zero": ["0 tokens · $0.00"],
     },
     reject={

@@ -483,10 +483,14 @@ func buildTUIOptionsResumed(workDir string, resumed *session.Session, resumedTit
 			if data, has := session.HistoryBytes(session.DefaultRoot(), cand.ID); has {
 				var hist []model.Content
 				if json.Unmarshal(data, &hist) == nil && len(hist) > 0 {
+					turns := countUserTurns(hist)
+					if turns == 0 {
+						turns = len(hist)
+					}
 					convo.resumeRoot = session.DefaultRoot()
 					convo.resumeID = cand.ID
-					convo.resumeTurns = len(hist)
-					resumeNote = fmt.Sprintf("Found a previous session here (%d turns). Type /resume to continue it, or just start a new one.", len(hist))
+					convo.resumeTurns = turns
+					resumeNote = fmt.Sprintf("Found a previous session here (%s). Type /resume to continue it, or just start a new one.", formatTurnCount(turns))
 				}
 			}
 		}
@@ -495,7 +499,7 @@ func buildTUIOptionsResumed(workDir string, resumed *session.Session, resumedTit
 		turns := countUserTurns(restored)
 		label := displaySessionLabel(session.Summary{ID: resumed.ID, Title: activeResumedTitle})
 		if turns > 0 {
-			resumeNote = fmt.Sprintf("resumed %s — %d turns restored", label, turns)
+			resumeNote = fmt.Sprintf("resumed %s — %s restored", label, formatTurnCount(turns))
 		} else {
 			resumeNote = fmt.Sprintf("resumed %s", label)
 		}
@@ -1448,7 +1452,11 @@ func (c *tuiConvo) resume() string {
 	c.history = hist
 	c.resumeID = "" // resume once
 	c.mu.Unlock()
-	return fmt.Sprintf("resumed the previous session — %d turns of context restored; your next message continues it", len(hist))
+	turns := countUserTurns(hist)
+	if turns == 0 {
+		turns = len(hist)
+	}
+	return fmt.Sprintf("resumed the previous session — %s of context restored; your next message continues it", formatTurnCount(turns))
 }
 
 // fork creates a forked copy of the active session (SESS-2, TUI-14 /fork).
