@@ -268,7 +268,13 @@ func (t *NestedInstructionTracker) resolveContainedDir(cand string) (string, err
 	// aliases like /var -> /private/var cleanly).
 	anc := filepath.Dir(cand)
 	for {
-		if realAnc, err := filepath.EvalSymlinks(anc); err == nil {
+		// Check Lstat before EvalSymlinks so a broken symlink ancestor pointing
+		// outside the workspace is refused immediately rather than climbed past.
+		if _, lerr := os.Lstat(anc); lerr == nil {
+			realAnc, err := filepath.EvalSymlinks(anc)
+			if err != nil {
+				return "", fmt.Errorf("target ancestor %q cannot be resolved: %w", anc, err)
+			}
 			if !nestedWithinDir(t.root, realAnc) {
 				return "", fmt.Errorf("target path %q escapes workspace root", cand)
 			}

@@ -129,6 +129,11 @@ func TestNestedInstructionTrackerRejectsEscapesAndNeutralizesTags(t *testing.T) 
 		t.Fatal(err)
 	}
 
+	// 4. Broken symlink ancestor directory pointing outside workspace.
+	if err := os.Symlink(filepath.Join(outside, "nonexistent-dir"), filepath.Join(root, "broken_escape_link")); err != nil {
+		t.Fatal(err)
+	}
+
 	tr, err := NewNestedInstructionTracker(root)
 	if err != nil {
 		t.Fatal(err)
@@ -145,6 +150,12 @@ func TestNestedInstructionTrackerRejectsEscapesAndNeutralizesTags(t *testing.T) 
 	}
 	if _, err := tr.Discover("pkg/broken.go"); err == nil {
 		t.Error("expected error for broken symlink pointing outside workspace")
+	}
+	if _, err := tr.Discover("broken_escape_link/newfile.go"); err == nil {
+		t.Error("expected error for new file beneath broken symlink ancestor pointing outside workspace")
+	}
+	if _, err := tr.Discover("broken_escape_link/deep/newfile.go"); err == nil {
+		t.Error("expected error for deeply nested path beneath broken symlink ancestor")
 	}
 	if _, err := tr.Discover(filepath.Join(outside, "new.go")); err == nil {
 		t.Error("expected error for uncreated file outside workspace")

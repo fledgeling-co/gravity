@@ -376,7 +376,11 @@ func (an *CompoundAnalysis) walkCallExpr(node *syntax.CallExpr, ds *dirState, ne
 		return
 	}
 
-	stripped := normalizeCompoundArgv(rawArgv)
+	stripped, opaqueWrap := normalizeCompoundArgv(rawArgv)
+	if opaqueWrap {
+		an.HasOpaqueWrap = true
+		an.SimpleOrCDChain = false
+	}
 	sub := SubCommand{
 		Argv:     stripped,
 		RawArgv:  rawArgv,
@@ -394,14 +398,9 @@ func (an *CompoundAnalysis) walkCallExpr(node *syntax.CallExpr, ds *dirState, ne
 	}
 
 	// Recursively unwrap `sh -c`, `bash -lc`, `eval`, etc.
-	if isShellWrapperCall(stripped) {
+	if inner, isWrap, wrapOpaque := parseShellWrapper(stripped); isWrap {
 		an.SimpleOrCDChain = false
-		if !full {
-			an.HasOpaqueWrap = true
-			return
-		}
-		inner := compoundWrapperInner(stripped)
-		if inner == "" {
+		if !full || wrapOpaque || inner == "" {
 			an.HasOpaqueWrap = true
 			return
 		}
@@ -505,97 +504,228 @@ func evalSafeCD(curDir string, args []string) (string, bool) {
 	return filepath.ToSlash(next), true
 }
 
-// normalizeCompoundArgv strips leading wrappers one layer at a time (including
-// `sudo env KEY=VAL ...` combinations) and path prefixes so nested wrappers
-// cannot evade deny rules or destructive checks.
-func normalizeCompoundArgv(argv []string) []string {
+// wrapperValueFlags lists the exact option flags that consume a separate
+// following argument token for each supported wrapper command, so boolean
+// flags (e.g. `sudo -n`, `sudo -E`, `command -p`) never eat the wrapped
+// command name.
+var wrapperValueFlags = map[string]map[string]bool{
+	"sudo": {
+		"-u": true, "--user": true,
+		"-g": true, "--group": true,
+		"-C": true, "--close-from": true,
+		"-D": true, "--chdir": true,
+		"-h": true, "--host": true,
+		"-p": true, "--prompt": true,
+		"-r": true, "--role": true,
+		"-t": true, "--type": true,
+		"-T": true, "--command-timeout": true,
+		"-U": true, "--other-user": true,
+		"-R": true, "--chroot": true,
+	},
+	"env": {
+		"-u": true, "--unset": true,
+		"-C": true, "--chdir": true,
+		"-P": true, "-a": true,
+		"--block-signal": true, "--default-signal": true, "--ignore-signal": true,
+	},
+	"nice": {
+		"-n": true, "--adjustment": true,
+	},
+	"timeout": {
+		"-k": true, "--kill-after": true,
+		"-s": true, "--signal": true,
+	},
+	"time": {
+		"-f": true, "--format": true,
+		"-o": true, "--output": true,
+	},
+	"stdbuf": {
+		"-i": true, "--input": true,
+		"-o": true, "--output": true,
+		"-e": true, "--error": true,
+	},
+	"watch": {
+		"-n": true, "--interval": true,
+	},
+	"xargs": {
+		"-a": true, "--arg-file": true,
+		"-d": true, "--delimiter": true,
+		"-E": true, "-I": true, "-L": true, "-l": true,
+		"-n": true, "--max-args": true,
+		"-P": true, "--max-procs": true,
+		"-s": true, "--max-chars": true,
+		"-J": true, "-R": true, "-S": true,
+	},
+	"ionice": {
+		"-c": true, "--class": true,
+		"-n": true, "--classdata": true,
+		"-p": true, "-P": true, "-u": true,
+	},
+	"command": {},
+	"nohup":   {},
+	"setsid":  {},
+	"chrt":    {},
+}
+
+// normalizeCompoundArgv strips leading wrappers one layer at a time using
+// explicit per-wrapper flag tables (handling `--`, `sudo -n`, `sudo -E`,
+// `sudo --`, `command -p`, `env KEY=VAL`, `timeout 5`, and failing closed via
+// opaque=true on `env -S` / `--split-string`).
+func normalizeCompoundArgv(argv []string) (stripped []string, opaque bool) {
 	out := append([]string(nil), argv...)
 	for len(out) > 1 {
 		head := basename(out[0])
-		if head == "env" {
-			out = out[1:]
-			for len(out) > 1 {
-				if strings.HasPrefix(out[0], "-") {
-					if (out[0] == "-u" || out[0] == "-C" || out[0] == "--chdir" || out[0] == "--unset") && len(out) > 2 {
-						out = out[2:]
-					} else {
-						out = out[1:]
-					}
-					continue
-				}
-				if strings.Contains(out[0], "=") {
-					out = out[1:]
-					continue
-				}
-				break
-			}
-			continue
-		}
 		if !leadingWrappers[head] {
 			break
 		}
-		// Strip one wrapper layer and its leading option flags.
+		if head == "env" {
+			// Check for -S / --split-string even when the payload is embedded in
+			// a single final flag token (e.g. `env --split-string="cmd"`).
+			for _, tok := range out[1:] {
+				if tok == "--" || !strings.HasPrefix(tok, "-") || tok == "-" {
+					break
+				}
+				if isEnvSplitStringFlag(tok) {
+					opaque = true
+					break
+				}
+			}
+		}
+		valFlags := wrapperValueFlags[head]
 		out = out[1:]
-		for len(out) > 1 && strings.HasPrefix(out[0], "-") {
-			takesValue := !strings.Contains(out[0], "=")
+		for len(out) > 1 {
+			tok := out[0]
+			if tok == "--" {
+				out = out[1:]
+				break
+			}
+			if !strings.HasPrefix(tok, "-") || tok == "-" {
+				break
+			}
 			out = out[1:]
-			if takesValue && len(out) > 1 && !strings.HasPrefix(out[0], "-") {
+			if flagTakesNextToken(tok, valFlags) && len(out) > 1 {
 				out = out[1:]
 			}
+		}
+		// `env` and `sudo` allow leading KEY=VAL environment assignments before the command.
+		if head == "env" || head == "sudo" {
+			for len(out) > 1 && isEnvAssignToken(out[0]) {
+				out = out[1:]
+			}
+		}
+		// `timeout` and `chrt` take one positional parameter (duration / priority) before the command.
+		if (head == "timeout" || head == "chrt") && len(out) > 1 {
+			out = out[1:]
 		}
 	}
 	if len(out) > 0 {
 		out[0] = basename(out[0])
 	}
-	return out
+	return out, opaque
 }
 
-// compoundWrapperInner extracts the inner command from `sh -c [--] <cmd>`,
-// `bash -lc <cmd>`, or `eval <cmd...>`.
-func compoundWrapperInner(argv []string) string {
-	if len(argv) < 2 {
-		return ""
+func flagTakesNextToken(tok string, valFlags map[string]bool) bool {
+	if strings.Contains(tok, "=") {
+		return false
+	}
+	if strings.HasPrefix(tok, "--") {
+		return valFlags[tok]
+	}
+	if len(tok) < 2 || tok[0] != '-' {
+		return false
+	}
+	// Walk short-flag cluster left-to-right: if an interior char takes a value
+	// (e.g. `-uroot`), the remainder of tok is its attached argument (0 extra
+	// tokens consumed). Only if the final char takes a value (e.g. `-u`, `-nu`)
+	// does it consume the next argv token.
+	for i := 1; i < len(tok); i++ {
+		if valFlags["-"+tok[i:i+1]] {
+			return i == len(tok)-1
+		}
+	}
+	return false
+}
+
+func isEnvSplitStringFlag(tok string) bool {
+	if tok == "-S" || tok == "--split-string" || strings.HasPrefix(tok, "--split-string=") {
+		return true
+	}
+	return len(tok) >= 2 && tok[0] == '-' && tok[1] != '-' && strings.ContainsRune(tok[1:], 'S')
+}
+
+func isEnvAssignToken(tok string) bool {
+	i := strings.IndexByte(tok, '=')
+	return i > 0 && !strings.HasPrefix(tok, "-")
+}
+
+// parseShellWrapper parses `eval [--] <cmd...>` and POSIX/bash/zsh/dash/ksh
+// `-c` invocations (e.g. `bash --rcfile /dev/null -c '...'`, `sh -c -e '...'`,
+// `sh -c -- '...'`), distinguishing short-flag clusters containing `'c'` from
+// long options like `--rcfile` or `--norc` and failing closed when ambiguous.
+func parseShellWrapper(argv []string) (inner string, isWrap bool, opaque bool) {
+	if len(argv) == 0 {
+		return "", false, false
 	}
 	switch basename(argv[0]) {
-	case "sh", "bash", "zsh", "dash", "ksh":
-		for i := 1; i < len(argv); i++ {
-			if strings.HasPrefix(argv[i], "-") && strings.Contains(argv[i], "c") {
-				next := i + 1
-				if next < len(argv) && argv[next] == "--" {
-					next++
-				}
-				if next < len(argv) {
-					return argv[next]
-				}
-			}
-		}
 	case "eval":
-		return strings.Join(argv[1:], " ")
+		rest := argv[1:]
+		if len(rest) > 0 && rest[0] == "--" {
+			rest = rest[1:]
+		}
+		joined := strings.Join(rest, " ")
+		return joined, true, strings.TrimSpace(joined) == ""
+
+	case "sh", "bash", "zsh", "dash", "ksh":
+		sawC := false
+		i := 1
+		for i < len(argv) {
+			tok := argv[i]
+			if tok == "--" || tok == "-" {
+				i++
+				break
+			}
+			// Value-taking long and short shell options before the `-c` payload.
+			if tok == "--rcfile" || tok == "--init-file" || tok == "-o" || tok == "+o" || tok == "-O" || tok == "+O" {
+				if i+1 >= len(argv) {
+					return "", sawC, true
+				}
+				i += 2
+				continue
+			}
+			if strings.HasPrefix(tok, "--") {
+				// Long option (e.g. --login, --norc, --rcfile=/dev/null): never treat as -c.
+				i++
+				continue
+			}
+			if len(tok) >= 2 && (tok[0] == '-' || tok[0] == '+') {
+				if tok[0] == '-' && strings.ContainsRune(tok[1:], 'c') {
+					sawC = true
+				}
+				last := tok[len(tok)-1]
+				if (last == 'o' || last == 'O') && i+1 < len(argv) {
+					i += 2
+					continue
+				}
+				i++
+				continue
+			}
+			break
+		}
+		if !sawC {
+			return "", false, false
+		}
+		if i >= len(argv) {
+			return "", true, true
+		}
+		return argv[i], true, false
 	}
-	return ""
+	return "", false, false
 }
 
 func isShellInterpreter(name string) bool {
 	switch basename(name) {
 	case "sh", "bash", "zsh", "dash", "ksh", "eval":
 		return true
-	}
-	return false
-}
-
-func isShellWrapperCall(stripped []string) bool {
-	if len(stripped) == 0 {
-		return false
-	}
-	switch basename(stripped[0]) {
-	case "eval":
-		return true
-	case "sh", "bash", "zsh", "dash", "ksh":
-		for _, a := range stripped[1:] {
-			if strings.HasPrefix(a, "-") && strings.Contains(a, "c") {
-				return true
-			}
-		}
 	}
 	return false
 }
@@ -619,7 +749,7 @@ func isGuardrailTarget(curDir, target string) bool {
 		joined = filepath.Join(curDir, target)
 	}
 	clean := filepath.ToSlash(filepath.Clean(joined))
-	for _, protected := range []string{".git/hooks", ".git/config", ".gravity", "policy.json", "policy.yaml"} {
+	for _, protected := range []string{".git/hooks", ".git/config", ".gravity", ".mcp.json", "policy.json", "policy.yaml"} {
 		if clean == protected ||
 			strings.HasPrefix(clean, protected+"/") ||
 			strings.Contains(clean, "/"+protected+"/") ||
