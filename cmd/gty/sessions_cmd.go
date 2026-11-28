@@ -687,6 +687,9 @@ func (a *sessionManagerAdapter) Export(format, destPath string) (string, error) 
 // view via gctx.EstimateBreakdown (TUI-28, TUI-29, CTX-11).
 func (a *sessionManagerAdapter) ContextBreakdown() tui.ContextStats {
 	sysPrompt := prompt.Assemble(false)
+	if overridden, err := applySystemPromptOverrides(sysPrompt, runSystemPromptFile, runAppendSystemPrompt); err == nil {
+		sysPrompt = overridden
+	}
 
 	var coreToolJSON []string
 	for _, decl := range tools.FunctionDeclarations() {

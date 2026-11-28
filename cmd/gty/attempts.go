@@ -33,7 +33,7 @@ type attemptOutcome struct {
 func runMultiAttempts(ctx context.Context, cwd, promptText string, format runtime.OutputFormat, mode runtime.PermissionMode, backend string, review bool, cfg verify.Attempts, w io.Writer) int {
 	execOne := func(attemptDir, modelID string) (int, string) {
 		var buf bytes.Buffer
-		if backend != "gateway" && driveAgyEnabled() {
+		if canDriveAgy(backend) {
 			store, _ := account.Load(accountsPath())
 			active, hasActive := account.Account{}, false
 			if store != nil {

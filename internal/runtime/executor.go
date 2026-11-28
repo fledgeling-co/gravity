@@ -691,7 +691,7 @@ func (e *Executor) secretPatch(path string, change func(redacted string) (string
 	if isRawKey {
 		return errResult("%s is raw key material and cannot be edited (WS-6)", path)
 	}
-	abs, err := e.WS.Resolve(path)
+	abs, err := e.resolvePath(path)
 	if err != nil {
 		return errResult("%v", err)
 	}

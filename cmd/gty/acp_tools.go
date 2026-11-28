@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/fledgeling-co/gravity/internal/agydrive"
 	"github.com/fledgeling-co/gravity/internal/ext"
@@ -14,6 +15,64 @@ import (
 	"github.com/fledgeling-co/gravity/internal/runtime"
 	"github.com/fledgeling-co/gravity/internal/toolserver"
 )
+
+// buildACPToolsArgs constructs the argv for `gty __acp-tools`, forwarding
+// repeatable `--add-dir` companion directories so the child tool server sees
+// the exact same MultiWorkspace roots as the parent session (WS-7).
+func buildACPToolsArgs(cwd, mode, approvalSock string, addDirs []string) []string {
+	args := []string{"__acp-tools", "--cwd", cwd, "--mode", mode}
+	if approvalSock != "" {
+		args = append(args, "--approval-sock", approvalSock)
+	}
+	for _, d := range addDirs {
+		if d = strings.TrimSpace(d); d != "" {
+			args = append(args, "--add-dir", d)
+		}
+	}
+	return args
+}
+
+// parseACPToolsArgs parses argv passed to `gty __acp-tools`.
+func parseACPToolsArgs(args []string) (cwd, mode, approvalSock string, addDirs []string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--cwd":
+			if i+1 < len(args) {
+				cwd = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(a, "--cwd="):
+			cwd = strings.TrimPrefix(a, "--cwd=")
+		case a == "--mode":
+			if i+1 < len(args) {
+				mode = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(a, "--mode="):
+			mode = strings.TrimPrefix(a, "--mode=")
+		case a == "--approval-sock":
+			if i+1 < len(args) {
+				approvalSock = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(a, "--approval-sock="):
+			approvalSock = strings.TrimPrefix(a, "--approval-sock=")
+		case a == "--add-dir":
+			if i+1 < len(args) {
+				if d := strings.TrimSpace(args[i+1]); d != "" {
+					addDirs = append(addDirs, d)
+				}
+				i++
+			}
+		case strings.HasPrefix(a, "--add-dir="):
+			if d := strings.TrimSpace(strings.TrimPrefix(a, "--add-dir=")); d != "" {
+				addDirs = append(addDirs, d)
+			}
+		}
+	}
+	return cwd, mode, approvalSock, addDirs
+}
 
 // cmdACPTools serves gravity's tools over MCP on stdio (MODEL-9): the driven agy
 // spawns `gty __acp-tools --cwd <dir> --mode <mode>` as the session's only MCP
@@ -27,25 +86,9 @@ import (
 // and nothing more. Policy, sandbox, redaction and hooks are wired exactly as a
 // normal run, so the gate here is the same gate the loop applies.
 func cmdACPTools(args []string) int {
-	cwd, mode, approvalSock := "", "", ""
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--cwd":
-			if i+1 < len(args) {
-				cwd = args[i+1]
-				i++
-			}
-		case "--mode":
-			if i+1 < len(args) {
-				mode = args[i+1]
-				i++
-			}
-		case "--approval-sock":
-			if i+1 < len(args) {
-				approvalSock = args[i+1]
-				i++
-			}
-		}
+	cwd, mode, approvalSock, addDirs := parseACPToolsArgs(args)
+	if len(addDirs) == 0 && len(runAddDirs) > 0 {
+		addDirs = append([]string(nil), runAddDirs...)
 	}
 	if cwd == "" {
 		cwd, _ = os.Getwd()
@@ -66,7 +109,7 @@ func cmdACPTools(args []string) int {
 	l.Exec.Network = networkFor(l.Policy) // SBX-4
 	l.Exec.LSP = lspServers()             // EDIT-8/11
 	l.Exec.CollapsePassingTests = collapsePassingTestsEnabled()
-	wave2Close, werr := wireWave2Loop(l, cwd, runAddDirs, nil)
+	wave2Close, werr := wireWave2Loop(l, cwd, addDirs, nil)
 	if werr != nil {
 		fmt.Fprintln(os.Stderr, "gty:", werr)
 		return outcome.ExitError

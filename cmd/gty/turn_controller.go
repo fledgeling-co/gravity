@@ -7,6 +7,7 @@ import (
 	"time"
 
 	gctx "github.com/fledgeling-co/gravity/internal/ctx"
+	"github.com/fledgeling-co/gravity/internal/errs"
 	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/prompt"
 	"github.com/fledgeling-co/gravity/internal/runtime"
@@ -153,7 +154,7 @@ func (tc *tuiTurnController) Start(rctx context.Context, promptText string) <-ch
 		l.Failover = tc.failover
 	}
 
-	tr := &turnTracker{ws: l.Exec.WS, before: map[string]string{}, pending: map[string]string{}}
+	tr := &turnTracker{ws: l.Exec.WS, multiWS: l.Exec.MultiWS, before: map[string]string{}, pending: map[string]string{}}
 	price, priced := model.Price{}, false
 	if md, ok := tc.reg.Get(modelID); ok {
 		price, priced = md.Price, true
@@ -261,6 +262,32 @@ func (tc *tuiTurnController) RunSideQuery(rctx context.Context, question string)
 	ch := make(chan tui.SessionEvent, 32)
 	modelID := tc.set.model()
 
+	// MODEL-14: enforce ZDR fail-closed on /btw side queries too.
+	if tc.set.zdr != nil && tc.set.zdr() {
+		var zerr error
+		if tc.set.checkZDR != nil {
+			zerr = tc.set.checkZDR()
+		} else {
+			zerr = errs.New(errs.ReasonZDRUnavailable, "ZDR routing is not available for the active backend", nil)
+		}
+		if zerr != nil {
+			go func() {
+				defer close(ch)
+				ch <- tui.EvErr{Err: zerr}
+			}()
+			return ch
+		}
+	}
+
+	sysPrompt, serr := applySystemPromptOverrides(prompt.Assemble(false), runSystemPromptFile, runAppendSystemPrompt)
+	if serr != nil {
+		go func() {
+			defer close(ch)
+			ch <- tui.EvErr{Err: serr}
+		}()
+		return ch
+	}
+
 	// Disable server-side external tools for read-only /btw side queries.
 	transport, terr := tc.newTransport(modelID, false)
 	if terr != nil {
@@ -289,7 +316,7 @@ func (tc *tuiTurnController) RunSideQuery(rctx context.Context, question string)
 	cfg := runtime.BtwConfig{
 		WorkDir:   tc.cwd,
 		Transport: transport,
-		System:    prompt.Assemble(false),
+		System:    sysPrompt,
 		Model:     modelID,
 		Thinking:  model.ThinkingLevel(tc.set.think()),
 		History:   historySnap,

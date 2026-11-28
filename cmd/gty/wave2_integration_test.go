@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +20,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/fledgeling-co/gravity/internal/account"
+	"github.com/fledgeling-co/gravity/internal/agydrive"
 	"github.com/fledgeling-co/gravity/internal/config"
 	"github.com/fledgeling-co/gravity/internal/errs"
 	"github.com/fledgeling-co/gravity/internal/git"
@@ -25,6 +29,7 @@ import (
 	"github.com/fledgeling-co/gravity/internal/model/modeltest"
 	"github.com/fledgeling-co/gravity/internal/outcome"
 	"github.com/fledgeling-co/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/prompt"
 	"github.com/fledgeling-co/gravity/internal/runtime"
 	"github.com/fledgeling-co/gravity/internal/sandbox"
 	"github.com/fledgeling-co/gravity/internal/tui"
@@ -696,5 +701,483 @@ func TestWave2EScriptingFlagsStructuredStreamCompletionsAndUpdate(t *testing.T) 
 	var parsed map[string]any
 	if err := json.Unmarshal(badBuf.Bytes(), &parsed); err != nil || !strings.Contains(parsed["reason"].(string), string(errs.ReasonJSONSchemaMismatch)) {
 		t.Errorf("expected JSON_SCHEMA_MISMATCH in JSON output: %s", badBuf.String())
+	}
+}
+
+// --- Regression tests for Wave 2 integration review findings ---
+
+func isErrReason(err error, want errs.Reason) bool {
+	var ge *errs.Error
+	return errors.As(err, &ge) && ge.Reason == want
+}
+
+func TestWave2Regression_CompletionPopupIncludesWave2Commands(t *testing.T) {
+	cp := newCompletionProvider(context.Background(), t.TempDir(), nil, nil)
+	for _, want := range []string{"/add-dir", "/diff", "/fast", "/init", "/memory", "/zdr"} {
+		items := cp.CompleteSlash(want, true)
+		found := false
+		for _, it := range items {
+			if it.Label == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("CompleteSlash(%q, true) missing %q; got %+v", want, want, items)
+		}
+	}
+}
+
+func TestWave2Regression_ZDRFailClosedAcrossAllPaths(t *testing.T) {
+	origFlags := flagLayer
+	t.Cleanup(func() { flagLayer = origFlags })
+
+	cwd := t.TempDir()
+	convo := newTuiConvo(cwd)
+
+	// 1. tuiDriveRunnerWithSpawner must fail closed before invoking spawner.
+	spawned := 0
+	settings := tuiSettings{
+		model: func() string { return defaultModel },
+		mode:  func() string { return "ask" },
+		think: func() string { return "" },
+		zdr:   func() bool { return true },
+		checkZDR: func() error {
+			return checkZDRForBackend(true, "", account.Subscription, "", false)
+		},
+	}
+	runner, cleanup := tuiDriveRunnerWithSpawner(cwd, settings, convo, func(context.Context, string, string) (*agydrive.Client, string, func(), error) {
+		spawned++
+		return nil, "", func() {}, errors.New("spawner must not be invoked under ZDR")
+	})
+	defer cleanup()
+
+	var gotDriveErr error
+	for ev := range runner(context.Background(), "hello") {
+		if e, ok := ev.(tui.EvErr); ok {
+			gotDriveErr = e.Err
+		}
+	}
+	if spawned != 0 {
+		t.Fatalf("tuiDriveRunnerWithSpawner spawned agy %d times despite ZDR active", spawned)
+	}
+	if !isErrReason(gotDriveErr, errs.ReasonZDRUnavailable) {
+		t.Fatalf("tuiDriveRunnerWithSpawner err = %v, want ZDR_UNAVAILABLE", gotDriveErr)
+	}
+
+	// Also fails closed when checkZDR is nil.
+	settingsNoCheck := settings
+	settingsNoCheck.checkZDR = nil
+	runner2, cleanup2 := tuiDriveRunnerWithSpawner(cwd, settingsNoCheck, newTuiConvo(cwd), func(context.Context, string, string) (*agydrive.Client, string, func(), error) {
+		t.Fatal("spawner must not run under ZDR with nil checkZDR")
+		return nil, "", func() {}, nil
+	})
+	defer cleanup2()
+	var gotNoCheckErr error
+	for ev := range runner2(context.Background(), "hello") {
+		if e, ok := ev.(tui.EvErr); ok {
+			gotNoCheckErr = e.Err
+		}
+	}
+	if !isErrReason(gotNoCheckErr, errs.ReasonZDRUnavailable) {
+		t.Fatalf("tuiDriveRunnerWithSpawner (nil checkZDR) err = %v, want ZDR_UNAVAILABLE", gotNoCheckErr)
+	}
+
+	// 2. RunSideQuery (/btw) must fail closed before invoking newTransport.
+	transportCalled := false
+	tc := newTUITurnController(cwd, func(string, bool) (model.Transport, error) {
+		transportCalled = true
+		return nil, errors.New("transport must not be called under ZDR")
+	}, nil, nil, settings, convo)
+	var gotBtwErr error
+	for ev := range tc.RunSideQuery(context.Background(), "quick question") {
+		if e, ok := ev.(tui.EvErr); ok {
+			gotBtwErr = e.Err
+		}
+	}
+	if transportCalled {
+		t.Fatal("RunSideQuery called newTransport despite ZDR fail-closed")
+	}
+	if !isErrReason(gotBtwErr, errs.ReasonZDRUnavailable) {
+		t.Fatalf("RunSideQuery err = %v, want ZDR_UNAVAILABLE", gotBtwErr)
+	}
+
+	// 3. canDriveAgy returns false when routing.zdr_only=true (covers runHeadless, runMultiAttempts, runScreenReader).
+	flagLayer = map[string]string{"routing.zdr_only": "true"}
+	if canDriveAgy("") {
+		t.Error("canDriveAgy(\"\") = true with routing.zdr_only=true, want false")
+	}
+}
+
+func TestWave2Regression_SystemPromptOverridesHashContextAndBtw(t *testing.T) {
+	origAppend := runAppendSystemPrompt
+	origFile := runSystemPromptFile
+	t.Cleanup(func() {
+		runAppendSystemPrompt = origAppend
+		runSystemPromptFile = origFile
+	})
+
+	dir := t.TempDir()
+	// Unmodified prompt hash matches prompt.Hash(false).
+	runAppendSystemPrompt = ""
+	runSystemPromptFile = ""
+	baseLoop, err := runtime.AssembleLoop(dir, nil, prompt.Assemble(false), defaultModel, gloop.Budget{MaxTurns: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureRun(baseLoop, runtime.ToolSurface{}, defaultModel, false)
+	cBase, err := wireWave2Loop(baseLoop, dir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cBase()
+	if baseLoop.PromptHash != prompt.Hash(false) {
+		t.Errorf("unmodified PromptHash = %q, want %q", baseLoop.PromptHash, prompt.Hash(false))
+	}
+
+	// Baseline /context system token count.
+	adapter := newSessionManagerAdapter(t.TempDir(), dir, newTuiConvo(dir))
+	baseStats := adapter.ContextBreakdown()
+
+	// Overridden via --system-prompt-file + --append-system-prompt.
+	spFile := filepath.Join(dir, "custom-sys.txt")
+	longCustom := strings.Repeat("CUSTOM_SYSTEM_PROMPT_OVERRIDE_TOKEN ", 200)
+	if err := os.WriteFile(spFile, []byte(longCustom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runSystemPromptFile = spFile
+	runAppendSystemPrompt = "APPEND_MARKER_XYZ"
+
+	overLoop, err := runtime.AssembleLoop(dir, nil, prompt.Assemble(false), defaultModel, gloop.Budget{MaxTurns: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureRun(overLoop, runtime.ToolSurface{}, defaultModel, false)
+	cOver, err := wireWave2Loop(overLoop, dir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cOver()
+	wantHash := prompt.HashText(overLoop.System)
+	if overLoop.PromptHash != wantHash {
+		t.Errorf("overridden PromptHash = %q, want HashText(l.System)=%q", overLoop.PromptHash, wantHash)
+	}
+	if overLoop.PromptHash == prompt.Hash(false) {
+		t.Error("overridden PromptHash must differ from default prompt.Hash(false)")
+	}
+
+	// ContextBreakdown reflects overridden system prompt tokens.
+	overStats := adapter.ContextBreakdown()
+	if overStats.SystemTokens <= baseStats.SystemTokens {
+		t.Errorf("ContextBreakdown SystemTokens with large override = %d, want > baseline %d", overStats.SystemTokens, baseStats.SystemTokens)
+	}
+
+	// /btw RunSideQuery receives overridden system prompt.
+	script := &modeltest.Scripted{Turns: []modeltest.Turn{modeltest.Text("side answer")}}
+	tc := newTUITurnController(dir, func(string, bool) (model.Transport, error) {
+		return script, nil
+	}, nil, nil, tuiSettings{
+		model: func() string { return defaultModel },
+		mode:  func() string { return "ask" },
+		think: func() string { return "" },
+	}, newTuiConvo(dir))
+	for range tc.RunSideQuery(context.Background(), "check system") {
+	}
+	if len(script.Seen) == 0 {
+		t.Fatal("RunSideQuery made 0 model calls")
+	}
+	if !strings.Contains(script.Seen[0].System, "CUSTOM_SYSTEM_PROMPT_OVERRIDE_TOKEN") ||
+		!strings.Contains(script.Seen[0].System, "APPEND_MARKER_XYZ") {
+		t.Errorf("RunSideQuery System = %q, missing CLI overrides", script.Seen[0].System)
+	}
+}
+
+func TestWave2Regression_AutoResumePreservesCancelAndCapErrors(t *testing.T) {
+	dir := t.TempDir()
+	rlErr := &account.RetryAfterError{
+		Err:        errs.New(errs.ReasonModelRateLimited, "rate limited", nil),
+		RetryAfter: "30",
+	}
+
+	// 1. Context cancellation during wait must surface context.Canceled (not stale rate-limit err).
+	tr1 := &modeltest.Scripted{Turns: []modeltest.Turn{{Err: rlErr}}}
+	l1, err := runtime.AssembleLoop(dir, tr1, "SYS", defaultModel, gloop.Budget{MaxTurns: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l1.AutoResume = &account.AutoResumeOptions{
+		Enabled:      true,
+		MaxWait:      time.Minute,
+		TickInterval: 10 * time.Millisecond,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	res1, runErr1 := l1.Run(ctx, "hi")
+	if runErr1 != nil {
+		t.Fatalf("unexpected runErr: %v", runErr1)
+	}
+	if !errors.Is(res1.Err, context.DeadlineExceeded) && !errors.Is(res1.Err, context.Canceled) {
+		t.Fatalf("res1.Err = %v, want context cancellation/deadline error", res1.Err)
+	}
+
+	// 2. Delay exceeding MaxWait must surface the cap-exceeded error.
+	tr2 := &modeltest.Scripted{Turns: []modeltest.Turn{{Err: &account.RetryAfterError{
+		Err:        errs.New(errs.ReasonModelRateLimited, "rate limited", nil),
+		RetryAfter: "3600",
+	}}}}
+	l2, err := runtime.AssembleLoop(dir, tr2, "SYS", defaultModel, gloop.Budget{MaxTurns: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2.AutoResume = &account.AutoResumeOptions{
+		Enabled: true,
+		MaxWait: 50 * time.Millisecond,
+	}
+	res2, runErr2 := l2.Run(context.Background(), "hi")
+	if runErr2 != nil {
+		t.Fatalf("unexpected runErr: %v", runErr2)
+	}
+	if res2.Err == nil || !strings.Contains(res2.Err.Error(), "exceeds auto-resume cap") {
+		t.Fatalf("res2.Err = %v, want cap-exceeded error", res2.Err)
+	}
+}
+
+func TestWave2Regression_MultiWorkspaceSecretPatchTurnTrackerAndRewind(t *testing.T) {
+	primary := t.TempDir()
+	extra := t.TempDir()
+	envPath := filepath.Join(extra, ".env")
+	notePath := filepath.Join(extra, "note.txt")
+	if err := os.WriteFile(envPath, []byte("API_KEY=real-secret-value\nPORT=8080\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(notePath, []byte("line one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. secretPatch on an --add-dir .env file succeeds and preserves real secret value.
+	l, err := runtime.AssembleLoop(primary, nil, "SYS", defaultModel, gloop.Budget{MaxTurns: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanup, err := wireWave2Loop(l, primary, []string{extra}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	viewRes := l.Exec.Execute(context.Background(), model.FunctionCall{
+		Name: "view_file", Args: map[string]any{"path": envPath},
+	})
+	if viewRes.IsError || strings.Contains(viewRes.Output, "real-secret-value") {
+		t.Fatalf("view_file(%s) = %+v (must succeed and redact secret)", envPath, viewRes)
+	}
+	patchRes := l.Exec.Execute(context.Background(), model.FunctionCall{
+		Name: "edit",
+		Args: map[string]any{
+			"path": envPath,
+			"edits": []any{
+				map[string]any{"target": "PORT=8080", "replacement": "PORT=9090"},
+			},
+		},
+	})
+	if patchRes.IsError {
+		t.Fatalf("secretPatch edit on --add-dir .env failed: %+v", patchRes)
+	}
+	rawEnv, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawEnv), "API_KEY=real-secret-value") || !strings.Contains(string(rawEnv), "PORT=9090") {
+		t.Errorf("secretPatch .env contents = %q, want preserved API_KEY and updated PORT=9090", string(rawEnv))
+	}
+
+	// 2. turnTracker preview, diff, totals, and tuiConvo.rewind across --add-dir files.
+	convo := newTuiConvo(primary)
+	if _, err := convo.addDir(extra); err != nil {
+		t.Fatalf("convo.addDir: %v", err)
+	}
+	_, editHist, turn := convo.begin()
+	tr := &turnTracker{
+		ws:      convo.ws,
+		multiWS: convo.multiWorkspace(),
+		before:  map[string]string{},
+		pending: map[string]string{},
+		existed: map[string]bool{},
+	}
+	writeCall := model.FunctionCall{
+		Name: "write_to_file",
+		Args: map[string]any{"path": notePath, "content": "line one\nline two\n"},
+	}
+	if preview := tr.preview(writeCall); len(preview) == 0 {
+		t.Fatal("turnTracker.preview returned empty diff for --add-dir file")
+	}
+	tr.snapshot(writeCall)
+	if err := os.WriteFile(notePath, []byte("line one\nline two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if diff := tr.diff(writeCall, runtime.ToolResult{Output: "wrote"}); len(diff) == 0 {
+		t.Fatal("turnTracker.diff returned empty receipt diff for --add-dir file")
+	}
+	files, added, _ := tr.totals()
+	if files != 1 || added == 0 {
+		t.Errorf("turnTracker.totals() = (files=%d, added=%d), want files=1 added>0", files, added)
+	}
+	tr.recordEdits(editHist, turn)
+	convo.commit([]model.Content{{Role: model.RoleUser, Parts: []model.Part{{Text: "edit note"}}}})
+
+	if _, err := convo.rewind(); err != nil {
+		t.Fatalf("convo.rewind() failed on --add-dir file: %v", err)
+	}
+	restored, err := os.ReadFile(notePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(restored) != "line one\n" {
+		t.Errorf("after rewind, note.txt = %q, want %q", string(restored), "line one\n")
+	}
+}
+
+func TestWave2Regression_DriveAgyBypassOnLoopFlagsAndACPToolsAddDir(t *testing.T) {
+	origFlags := flagLayer
+	origAppend := runAppendSystemPrompt
+	origFile := runSystemPromptFile
+	origAllow := runAllowedTools
+	origDeny := runDisallowedTools
+	t.Cleanup(func() {
+		flagLayer = origFlags
+		runAppendSystemPrompt = origAppend
+		runSystemPromptFile = origFile
+		runAllowedTools = origAllow
+		runDisallowedTools = origDeny
+	})
+
+	resetAll := func() {
+		flagLayer = map[string]string{"subscription.drive_agy": "true"}
+		runAppendSystemPrompt = ""
+		runSystemPromptFile = ""
+		runAllowedTools = nil
+		runDisallowedTools = nil
+	}
+
+	// Baseline allows drive-agy.
+	resetAll()
+	if !canDriveAgy("") {
+		t.Fatal("baseline canDriveAgy(\"\") = false, want true")
+	}
+
+	// Every loop-only Wave 2 flag and ZDR must bypass drive-agy.
+	cases := []struct {
+		name  string
+		setup func()
+	}{
+		{"append-system-prompt", func() { runAppendSystemPrompt = "extra" }},
+		{"system-prompt-file", func() { runSystemPromptFile = "/tmp/sys.txt" }},
+		{"allowed-tools", func() { runAllowedTools = []string{"view_file"} }},
+		{"disallowed-tools", func() { runDisallowedTools = []string{"run_command"} }},
+		{"max-turns", func() { flagLayer["budget.turns"] = "3" }},
+		{"max-budget-usd", func() { flagLayer["budget.dollars"] = "1.5" }},
+		{"fast", func() { flagLayer["routing.fast"] = "true" }},
+		{"zdr", func() { flagLayer["routing.zdr_only"] = "true" }},
+	}
+	for _, tc := range cases {
+		resetAll()
+		tc.setup()
+		if canDriveAgy("") {
+			t.Errorf("canDriveAgy(\"\") = true when %s is set, want false", tc.name)
+		}
+	}
+
+	// buildACPToolsArgs & parseACPToolsArgs round-trip repeatable --add-dir flags.
+	built := buildACPToolsArgs("/repo", "ask", "/tmp/a.sock", []string{"/extra1", "/extra2"})
+	gotCwd, gotMode, gotSock, gotDirs := parseACPToolsArgs(built[1:])
+	if gotCwd != "/repo" || gotMode != "ask" || gotSock != "/tmp/a.sock" || len(gotDirs) != 2 || gotDirs[0] != "/extra1" || gotDirs[1] != "/extra2" {
+		t.Errorf("parseACPToolsArgs(%v) = (%q, %q, %q, %v)", built[1:], gotCwd, gotMode, gotSock, gotDirs)
+	}
+	_, _, _, eqDirs := parseACPToolsArgs([]string{"--add-dir=/eq1", "--add-dir", "/eq2"})
+	if len(eqDirs) != 2 || eqDirs[0] != "/eq1" || eqDirs[1] != "/eq2" {
+		t.Errorf("parseACPToolsArgs(=form) = %v, want [/eq1 /eq2]", eqDirs)
+	}
+
+	// tuiDriveRunnerWithSpawner restarts the driven session when /add-dir changes extraDirs.
+	primary := t.TempDir()
+	extra := t.TempDir()
+	convo := newTuiConvo(primary)
+	spawns := 0
+	closes := 0
+	runner, cleanup := tuiDriveRunnerWithSpawner(primary, tuiSettings{
+		model: func() string { return defaultModel },
+		mode:  func() string { return "ask" },
+		think: func() string { return "" },
+	}, convo, func(context.Context, string, string) (*agydrive.Client, string, func(), error) {
+		spawns++
+		return nil, "", func() { closes++ }, errors.New("stub-spawn-stop")
+	})
+	defer cleanup()
+
+	// Verify spawn is attempted, then with a successful dummy session verify restart on addDir.
+	for range runner(context.Background(), "turn 1") {
+	}
+	if spawns != 1 {
+		t.Fatalf("expected 1 spawn attempt, got %d", spawns)
+	}
+
+	// Simulate live client reuse + restart on convo.addDir.
+	spawns = 0
+	closes = 0
+	convo2 := newTuiConvo(primary)
+	runner2, cleanup2 := tuiDriveRunnerWithSpawner(primary, tuiSettings{
+		model: func() string { return defaultModel },
+		mode:  func() string { return "ask" },
+		think: func() string { return "" },
+	}, convo2, func(context.Context, string, string) (*agydrive.Client, string, func(), error) {
+		spawns++
+		agentIn, clientOut := io.Pipe()
+		clientIn, agentOut := io.Pipe()
+		go func() {
+			sc := bufio.NewScanner(agentIn)
+			for sc.Scan() {
+				var msg struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+				}
+				if json.Unmarshal(sc.Bytes(), &msg) != nil {
+					continue
+				}
+				if msg.Method == "session/prompt" {
+					b, _ := json.Marshal(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      msg.ID,
+						"result":  map[string]any{"stopReason": "end_turn"},
+					})
+					_, _ = agentOut.Write(append(b, '\n'))
+				}
+			}
+		}()
+		c, rd := agydrive.New(clientIn, clientOut)
+		rctx, cancel := context.WithCancel(context.Background())
+		go func() { _ = rd.Run(rctx) }()
+		return c, "sid", func() {
+			closes++
+			cancel()
+			_ = clientOut.Close()
+			_ = agentOut.Close()
+		}, nil
+	})
+	defer cleanup2()
+
+	for range runner2(context.Background(), "turn 1") {
+	}
+	for range runner2(context.Background(), "turn 2 same dirs") {
+	}
+	if spawns != 1 {
+		t.Fatalf("expected session reuse across identical extraDirs (spawns=1), got %d", spawns)
+	}
+	if _, err := convo2.addDir(extra); err != nil {
+		t.Fatalf("convo2.addDir: %v", err)
+	}
+	for range runner2(context.Background(), "turn 3 after add-dir") {
+	}
+	if spawns != 2 || closes < 1 {
+		t.Fatalf("expected driven session restart after /add-dir: spawns=%d closes=%d", spawns, closes)
 	}
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/fledgeling-co/gravity/internal/agydrive"
 	"github.com/fledgeling-co/gravity/internal/ctx"
+	"github.com/fledgeling-co/gravity/internal/errs"
 	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/outcome"
 	"github.com/fledgeling-co/gravity/internal/protocol"
@@ -24,6 +25,33 @@ import (
 // (MODEL-9) — the default — rather than the reconstruct transport.
 // subscription.drive_agy=false selects the reconstruct fallback explicitly.
 func driveAgyEnabled() bool { return setting("subscription.drive_agy") != "false" }
+
+// hasLoopOnlyWave2Flags reports whether CLI flags or routing settings that
+// cannot be enforced by the driven agy ACP child are active on the current run.
+func hasLoopOnlyWave2Flags() bool {
+	if strings.TrimSpace(runAppendSystemPrompt) != "" || strings.TrimSpace(runSystemPromptFile) != "" {
+		return true
+	}
+	if len(runAllowedTools) > 0 || len(runDisallowedTools) > 0 {
+		return true
+	}
+	if fastRoutingEnabled() {
+		return true
+	}
+	if flagLayer != nil {
+		if strings.TrimSpace(flagLayer["budget.turns"]) != "" || strings.TrimSpace(flagLayer["budget.dollars"]) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// canDriveAgy reports whether the current run may use the driven agy ACP path
+// without bypassing ZDR fail-closed enforcement (MODEL-14) or silently dropping
+// loop-only Wave 2 flags (CLI-9).
+func canDriveAgy(backend string) bool {
+	return backend != "gateway" && driveAgyEnabled() && !zdrOnlyEnabled() && !hasLoopOnlyWave2Flags()
+}
 
 // coreToolNames is the names of gravity's core action surface: what __acp-tools
 // offers to the driven agy and what the permission allowlist admits.
@@ -99,7 +127,7 @@ func runDriveAgy(cwd, userPrompt, mode string, format runtime.OutputFormat, revi
 	servers := []agydrive.MCPServer{{
 		Name:    "gravity",
 		Command: gtyPath,
-		Args:    []string{"__acp-tools", "--cwd", cwd, "--mode", mode},
+		Args:    buildACPToolsArgs(cwd, mode, "", runAddDirs),
 	}}
 	code := runDriveAgyClient(ctx, sess.Client, cwd, servers, userPrompt, format, w, recSess)
 	if review && code == outcome.ExitDone {
@@ -343,7 +371,7 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 			servers := []agydrive.MCPServer{{
 				Name:    "gravity",
 				Command: gtyPath,
-				Args:    []string{"__acp-tools", "--cwd", cwd, "--mode", mode, "--approval-sock", approvalSock},
+				Args:    buildACPToolsArgs(cwd, mode, approvalSock, convo.getExtraDirs()),
 			}}
 			id, err := s.Client.NewSession(rctx, cwd, servers, agydrive.ToolGuidance)
 			if err != nil {
@@ -355,13 +383,14 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 	}
 
 	var (
-		mu        sync.Mutex
-		client    *agydrive.Client
-		closeSess func()
-		sid       string
-		curMode   string
-		curGen    int
-		apprSrv   *agydrive.ApprovalServer
+		mu          sync.Mutex
+		client      *agydrive.Client
+		closeSess   func()
+		sid         string
+		curMode     string
+		curGen      int
+		curExtraKey string
+		apprSrv     *agydrive.ApprovalServer
 		// activeCh and activeTracker point to the currently running turn so the
 		// persistent ApprovalServer routes each prompt to the live TUI channel.
 		activeMu      sync.Mutex
@@ -412,6 +441,7 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 			apprSrv = nil
 		}
 		curMode = ""
+		curExtraKey = ""
 		mu.Unlock()
 	}
 	convo.setOnClear(resetDrive)
@@ -420,7 +450,8 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 		mu.Lock()
 		defer mu.Unlock()
 		gen := convo.generation()
-		if client != nil && curMode == mode && curGen == gen {
+		extraKey := strings.Join(convo.getExtraDirs(), "\x00")
+		if client != nil && curMode == mode && curGen == gen && curExtraKey == extraKey {
 			return client, sid, nil
 		}
 		if closeSess != nil {
@@ -441,7 +472,7 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 			_ = srv.Close()
 			return nil, "", err
 		}
-		client, closeSess, sid, curMode, curGen, apprSrv = c, closeFn, id, mode, gen, srv
+		client, closeSess, sid, curMode, curGen, curExtraKey, apprSrv = c, closeFn, id, mode, gen, extraKey, srv
 		return client, sid, nil
 	}
 
@@ -452,6 +483,22 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 
 	return func(rctx context.Context, promptText string) <-chan tui.SessionEvent {
 		ch := make(chan tui.SessionEvent, 64)
+		// MODEL-14: fail closed before launching or prompting agy when ZDR is enabled.
+		if set.zdr != nil && set.zdr() {
+			var zerr error
+			if set.checkZDR != nil {
+				zerr = set.checkZDR()
+			} else {
+				zerr = errs.New(errs.ReasonZDRUnavailable, "ZDR routing is not supported on the driven agy subscription path", nil)
+			}
+			if zerr != nil {
+				go func() {
+					defer close(ch)
+					ch <- tui.EvErr{Err: zerr}
+				}()
+				return ch
+			}
+		}
 		mode := set.mode()
 		if mode == "" {
 			mode = defaultPermission()
@@ -464,7 +511,7 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 				return
 			}
 			hist, editHist, turn := convo.begin()
-			tr := &turnTracker{ws: convo.ws, before: map[string]string{}, existed: map[string]bool{}}
+			tr := &turnTracker{ws: convo.ws, multiWS: convo.multiWorkspace(), before: map[string]string{}, existed: map[string]bool{}}
 			activeMu.Lock()
 			activeCh, activeTracker = ch, tr
 			activeMu.Unlock()

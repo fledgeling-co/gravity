@@ -48,6 +48,7 @@ type BuiltinCommandMeta struct {
 // commands with concise sentence-case descriptions.
 var defaultBuiltinCommands = []BuiltinCommandMeta{
 	{Name: "/account", Description: "the signed-in account"},
+	{Name: "/add-dir", Description: "grant workspace access to an extra companion directory"},
 	{Name: "/agents", Description: "subagents"},
 	{Name: "/analyze", Description: "analyze media (needs billing)"},
 	{Name: "/btw", Description: "ask a read-only side question without interrupting the active turn"},
@@ -56,17 +57,21 @@ var defaultBuiltinCommands = []BuiltinCommandMeta{
 	{Name: "/context", Description: "inspect working-view token breakdown"},
 	{Name: "/copy", Description: "copy the last assistant reply"},
 	{Name: "/cost", Description: "this session's tokens and cost"},
+	{Name: "/diff", Description: "inspect uncommitted git changes in a scrollable diff viewer"},
 	{Name: "/doctor", Description: "run environment and integration diagnostics"},
 	{Name: "/export", Description: "export this session to markdown or zip"},
+	{Name: "/fast", Description: "toggle low-latency fast routing for this session"},
 	{Name: "/files", Description: "manage uploaded files (needs billing)"},
 	{Name: "/fork", Description: "fork this session"},
 	{Name: "/help", Description: "every command, searchable"},
 	{Name: "/hooks", Description: "inspect configured lifecycle hooks"},
 	{Name: "/image", Description: "generate an image (needs billing)"},
+	{Name: "/init", Description: "analyze this repo and preview/write AGENTS.md or GEMINI.md"},
 	{Name: "/jobs", Description: "background jobs"},
 	{Name: "/login", Description: "add or replace your Gemini API key"},
 	{Name: "/marketplaces", Description: "manage plugin marketplaces"},
 	{Name: "/mcp", Description: "manage MCP servers and their tools"},
+	{Name: "/memory", Description: "list, view, add, recall, forget, or toggle persistent memory"},
 	{Name: "/mode", Description: "plan · ask · accept-edits · auto"},
 	{Name: "/model", Description: "choose the gemini model"},
 	{Name: "/permissions", Description: "inspect active permission rules"},
@@ -87,6 +92,7 @@ var defaultBuiltinCommands = []BuiltinCommandMeta{
 	{Name: "/tts", Description: "text to speech (needs billing)"},
 	{Name: "/usage", Description: "remaining quota and credits"},
 	{Name: "/video", Description: "generate video (needs billing)"},
+	{Name: "/zdr", Description: "toggle Zero Data Retention routing (fail closed)"},
 }
 
 // --- Pre-indexed workspace file index (TUI-21, PERF-10) ---------------------

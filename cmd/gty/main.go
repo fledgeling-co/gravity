@@ -551,7 +551,7 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 			return &model.GatewayTransport{BaseURL: gwURL, APIKey: gwKey, Retry: retryPolicy()}, nil
 		}
 	} else if choice.Mode == account.Subscription {
-		if driveAgyEnabled() {
+		if driveAgyEnabled() && !hasLoopOnlyWave2Flags() {
 			r, driveCleanup := tuiDriveRunner(workDir, settings, convo)
 			return append(opts, tui.WithRunner(r), tui.WithPromptQueue(runtime.NewPromptQueue())), func() {
 				driveCleanup()
@@ -950,6 +950,7 @@ type tuiConvo struct {
 
 	// Wave 2 per-session state shared across TUI turns (EDIT-11, CTX-10/11, WS-7).
 	extraDirs     []string
+	multiWS       *workspace.MultiWorkspace
 	lspPool       *edit.LSPPool
 	nestedTracker *gctx.NestedInstructionTracker
 	mcpToolJSON   []string
@@ -1018,6 +1019,7 @@ func (c *tuiConvo) addDir(raw string) (string, error) {
 	}
 	c.mu.Lock()
 	c.extraDirs = append([]string(nil), mw.ExtraRoots...)
+	c.multiWS = mw
 	c.mu.Unlock()
 	return added, nil
 }
@@ -1029,6 +1031,12 @@ func (c *tuiConvo) getExtraDirs() []string {
 		return nil
 	}
 	return append([]string(nil), c.extraDirs...)
+}
+
+func (c *tuiConvo) multiWorkspace() *workspace.MultiWorkspace {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.multiWS
 }
 
 // shareTracker gives the loop's edit engine the conversation's read tracker, so
@@ -1316,7 +1324,12 @@ func (c *tuiConvo) rewind() (string, error) {
 	if c.turn == 0 || len(c.marks) == 0 {
 		return "nothing to rewind", nil
 	}
-	resolve := func(p string) (string, error) { return c.ws.Resolve(p) }
+	resolve := func(p string) (string, error) {
+		if c.multiWS != nil {
+			return c.multiWS.Resolve(p)
+		}
+		return c.ws.Resolve(p)
+	}
 	read := func(p string) ([]byte, error) {
 		abs, err := resolve(p)
 		if err != nil {
@@ -1452,9 +1465,9 @@ func runHeadlessWithSchema(promptText, format, permission, backend string, revie
 	}
 
 	// Default subscription path: drive the real agy binary (MODEL-9) for all
-	// headless formats (text, json, stream-json) and --review when no --json-schema
-	// or --zdr enforcement requires Gravity's direct loop.
-	if backend != "gateway" && schema == nil && !zdrOnlyEnabled() && driveAgyEnabled() {
+	// headless formats (text, json, stream-json) and --review when no --json-schema,
+	// --zdr, or loop-only Wave 2 flag requires Gravity's direct loop.
+	if schema == nil && canDriveAgy(backend) {
 		store, _ := account.Load(accountsPath())
 		active, hasActive := account.Account{}, false
 		if store != nil {
@@ -1574,7 +1587,7 @@ func runScreenReader(permission, backend string) int {
 	}
 	// Check whether this screen-reader session should drive agy (MODEL-9).
 	useDrive := false
-	if backend != "gateway" && driveAgyEnabled() {
+	if canDriveAgy(backend) {
 		store, _ := account.Load(accountsPath())
 		active, hasActive := account.Account{}, false
 		if store != nil {

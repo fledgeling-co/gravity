@@ -284,6 +284,9 @@ func wireWave2Loop(l *runtime.Loop, cwd string, extraDirs []string, sharedPool *
 		return func() {}, err
 	} else {
 		l.System = sys
+		if sys != "" {
+			l.PromptHash = prompt.HashText(sys)
+		}
 	}
 	if len(extraDirs) > 0 {
 		mw, err := workspace.NewMultiWithHome(cwd, l.Exec.Home, extraDirs...)

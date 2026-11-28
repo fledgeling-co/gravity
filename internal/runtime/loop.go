@@ -374,6 +374,9 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 					})
 					continue
 				}
+				if werr != nil {
+					err = werr
+				}
 			}
 			res := l.end(outcome.Error, err.Error(), finalText)
 			res.Err = err

@@ -113,7 +113,7 @@ func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (mod
 			l.Failover = failover
 		}
 
-		tr := &turnTracker{ws: l.Exec.WS, before: map[string]string{}, pending: map[string]string{}}
+		tr := &turnTracker{ws: l.Exec.WS, multiWS: l.Exec.MultiWS, before: map[string]string{}, pending: map[string]string{}}
 		price, priced := model.Price{}, false
 		if md, ok := reg.Get(modelID); ok {
 			price, priced = md.Price, true
@@ -274,6 +274,7 @@ func addAllowRule(c model.FunctionCall) error {
 // and lines changed, and records the last verification command that passed.
 type turnTracker struct {
 	ws       *workspace.Workspace
+	multiWS  *workspace.MultiWorkspace
 	mu       sync.Mutex
 	before   map[string]string // path → content before this turn's first edit
 	pending  map[string]string // per-turn call key → pre-edit content
@@ -283,7 +284,17 @@ type turnTracker struct {
 }
 
 func (t *turnTracker) read(path string) (string, bool) {
-	abs, err := t.ws.Resolve(path)
+	var (
+		abs string
+		err error
+	)
+	if t.multiWS != nil {
+		abs, err = t.multiWS.Resolve(path)
+	} else if t.ws != nil {
+		abs, err = t.ws.Resolve(path)
+	} else {
+		return "", false
+	}
 	if err != nil {
 		return "", false
 	}

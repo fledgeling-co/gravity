@@ -466,11 +466,18 @@ func TestWave1_CLIRegistryAndBuiltinCommandsNoDrift(t *testing.T) {
 		}
 	}
 
-	// Ensure defaultBuiltinCommands does not advertise unshipped Wave 2 commands.
+	// Ensure defaultBuiltinCommands includes all shipped Wave 2 slash commands
+	// with no duplicates (parity with internal/tui/commands.go).
+	have := map[string]bool{}
 	for _, b := range defaultBuiltinCommands {
-		switch b.Name {
-		case "/diff", "/init", "/memory":
-			t.Errorf("unshipped Wave 2 command %q should not be in Wave 1 defaultBuiltinCommands", b.Name)
+		if have[b.Name] {
+			t.Errorf("duplicate command in defaultBuiltinCommands: %q", b.Name)
+		}
+		have[b.Name] = true
+	}
+	for _, want := range []string{"/add-dir", "/diff", "/fast", "/init", "/memory", "/zdr"} {
+		if !have[want] {
+			t.Errorf("shipped Wave 2 command %q missing from defaultBuiltinCommands", want)
 		}
 	}
 }

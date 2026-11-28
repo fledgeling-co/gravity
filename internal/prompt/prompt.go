@@ -65,11 +65,18 @@ func Assemble(autonomous bool) string {
 	return b.String()
 }
 
+// HashText returns the hex SHA-256 of s, matching Hash(autonomous) when s is
+// Assemble(autonomous) and producing a distinct version hash when overridden
+// via --system-prompt-file or --append-system-prompt (PROMPT-6, CLI-9).
+func HashText(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
 // Hash returns the hex SHA-256 of the assembled instruction, recorded per run
 // (PROMPT-6).
 func Hash(autonomous bool) string {
-	sum := sha256.Sum256([]byte(Assemble(autonomous)))
-	return hex.EncodeToString(sum[:])
+	return HashText(Assemble(autonomous))
 }
 
 // EstimateTokens is a rough token estimate (~4 chars/token) for the budget check.
