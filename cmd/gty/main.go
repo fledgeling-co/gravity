@@ -551,7 +551,7 @@ func buildTUIOptions(workDir string, resumed *session.Session, restored []model.
 			return &model.GatewayTransport{BaseURL: gwURL, APIKey: gwKey, Retry: retryPolicy()}, nil
 		}
 	} else if choice.Mode == account.Subscription {
-		if driveAgyEnabled() && !hasLoopOnlyWave2Flags() {
+		if driveAgyEnabled() {
 			r, driveCleanup := tuiDriveRunner(workDir, settings, convo)
 			return append(opts, tui.WithRunner(r), tui.WithPromptQueue(runtime.NewPromptQueue())), func() {
 				driveCleanup()

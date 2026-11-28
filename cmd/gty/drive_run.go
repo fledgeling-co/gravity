@@ -26,24 +26,41 @@ import (
 // subscription.drive_agy=false selects the reconstruct fallback explicitly.
 func driveAgyEnabled() bool { return setting("subscription.drive_agy") != "false" }
 
+// unsupportedDriveAgyFlags lists the active loop-only Wave 2 flags/settings
+// that cannot be enforced by the driven agy ACP child (MODEL-9, CLI-9).
+// fastActive reflects live TUI `/fast` toggles when provided.
+func unsupportedDriveAgyFlags(fastActive bool) []string {
+	var names []string
+	if strings.TrimSpace(runAppendSystemPrompt) != "" {
+		names = append(names, "--append-system-prompt")
+	}
+	if strings.TrimSpace(runSystemPromptFile) != "" {
+		names = append(names, "--system-prompt-file")
+	}
+	if len(runAllowedTools) > 0 {
+		names = append(names, "--allowed-tools")
+	}
+	if len(runDisallowedTools) > 0 {
+		names = append(names, "--disallowed-tools")
+	}
+	if fastActive {
+		names = append(names, "--fast / routing.fast")
+	}
+	if flagLayer != nil {
+		if strings.TrimSpace(flagLayer["budget.turns"]) != "" {
+			names = append(names, "--max-turns")
+		}
+		if strings.TrimSpace(flagLayer["budget.dollars"]) != "" {
+			names = append(names, "--max-budget-usd")
+		}
+	}
+	return names
+}
+
 // hasLoopOnlyWave2Flags reports whether CLI flags or routing settings that
 // cannot be enforced by the driven agy ACP child are active on the current run.
 func hasLoopOnlyWave2Flags() bool {
-	if strings.TrimSpace(runAppendSystemPrompt) != "" || strings.TrimSpace(runSystemPromptFile) != "" {
-		return true
-	}
-	if len(runAllowedTools) > 0 || len(runDisallowedTools) > 0 {
-		return true
-	}
-	if fastRoutingEnabled() {
-		return true
-	}
-	if flagLayer != nil {
-		if strings.TrimSpace(flagLayer["budget.turns"]) != "" || strings.TrimSpace(flagLayer["budget.dollars"]) != "" {
-			return true
-		}
-	}
-	return false
+	return len(unsupportedDriveAgyFlags(fastRoutingEnabled())) > 0
 }
 
 // canDriveAgy reports whether the current run may use the driven agy ACP path
@@ -498,6 +515,26 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 				}()
 				return ch
 			}
+		}
+		// MODEL-9 / CLI-9: fail closed before launching or prompting agy when
+		// loop-only Wave 2 flags or /fast are active, rather than silently
+		// dropping them or falling back to wire-reconstruction.
+		fastOn := false
+		if set.fast != nil {
+			fastOn = set.fast()
+		} else {
+			fastOn = fastRoutingEnabled()
+		}
+		if unsupported := unsupportedDriveAgyFlags(fastOn); len(unsupported) > 0 {
+			msg := fmt.Sprintf(
+				"%s cannot be enforced on the driven agy subscription path (subscription.drive_agy=true); use --backend=api-key, set subscription.drive_agy=false explicitly, or run /fast off",
+				strings.Join(unsupported, ", "),
+			)
+			go func() {
+				defer close(ch)
+				ch <- tui.EvErr{Err: fmt.Errorf("%s", msg)}
+			}()
+			return ch
 		}
 		mode := set.mode()
 		if mode == "" {

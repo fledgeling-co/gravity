@@ -1181,3 +1181,105 @@ func TestWave2Regression_DriveAgyBypassOnLoopFlagsAndACPToolsAddDir(t *testing.T
 		t.Fatalf("expected driven session restart after /add-dir: spawns=%d closes=%d", spawns, closes)
 	}
 }
+
+func TestWave2Regression_TUIDriveAgyFailsClosedOnLoopOnlyFlagsAndFast(t *testing.T) {
+	origFlags := flagLayer
+	origAppend := runAppendSystemPrompt
+	origFile := runSystemPromptFile
+	origAllow := runAllowedTools
+	origDeny := runDisallowedTools
+	t.Cleanup(func() {
+		flagLayer = origFlags
+		runAppendSystemPrompt = origAppend
+		runSystemPromptFile = origFile
+		runAllowedTools = origAllow
+		runDisallowedTools = origDeny
+	})
+
+	resetAll := func() {
+		flagLayer = map[string]string{"subscription.drive_agy": "true"}
+		runAppendSystemPrompt = ""
+		runSystemPromptFile = ""
+		runAllowedTools = nil
+		runDisallowedTools = nil
+	}
+
+	cwd := t.TempDir()
+	var fast atomic.Bool
+	fast.Store(true)
+	resetAll()
+	flagLayer["routing.fast"] = "true"
+
+	spawns := 0
+	runner, cleanup := tuiDriveRunnerWithSpawner(cwd, tuiSettings{
+		model: func() string { return defaultModel },
+		mode:  func() string { return "ask" },
+		think: func() string { return "" },
+		fast:  func() bool { return fast.Load() },
+	}, newTuiConvo(cwd), func(context.Context, string, string) (*agydrive.Client, string, func(), error) {
+		spawns++
+		return nil, "", func() {}, errors.New("spawner-reached")
+	})
+	defer cleanup()
+
+	// 1. With /fast active, tuiDriveRunnerWithSpawner fails closed BEFORE spawning
+	// and gives actionable guidance (--backend=api-key, subscription.drive_agy=false, /fast off).
+	var gotErr error
+	for ev := range runner(context.Background(), "hello") {
+		if e, ok := ev.(tui.EvErr); ok {
+			gotErr = e.Err
+		}
+	}
+	if spawns != 0 {
+		t.Fatalf("spawns = %d with /fast active, want 0", spawns)
+	}
+	if gotErr == nil ||
+		!strings.Contains(gotErr.Error(), "routing.fast") ||
+		!strings.Contains(gotErr.Error(), "--backend=api-key") ||
+		!strings.Contains(gotErr.Error(), "subscription.drive_agy=false") {
+		t.Fatalf("unexpected /fast fail-closed error: %v", gotErr)
+	}
+
+	// 2. Toggling `/fast off` in TUI clears the gate immediately without restarting,
+	// even when routing.fast=true was set initially.
+	fast.Store(false)
+	var afterToggleErr error
+	for ev := range runner(context.Background(), "after fast off") {
+		if e, ok := ev.(tui.EvErr); ok {
+			afterToggleErr = e.Err
+		}
+	}
+	if spawns != 1 || afterToggleErr == nil || afterToggleErr.Error() != "spawner-reached" {
+		t.Fatalf("after /fast off: spawns=%d err=%v, want spawns=1 err=spawner-reached", spawns, afterToggleErr)
+	}
+
+	// 3. Every loop-only CLI flag fails closed before spawning and names the flag.
+	cases := []struct {
+		flag  string
+		setup func()
+	}{
+		{"--append-system-prompt", func() { runAppendSystemPrompt = "extra" }},
+		{"--system-prompt-file", func() { runSystemPromptFile = "/tmp/sys.txt" }},
+		{"--allowed-tools", func() { runAllowedTools = []string{"view_file"} }},
+		{"--disallowed-tools", func() { runDisallowedTools = []string{"run_command"} }},
+		{"--max-turns", func() { flagLayer["budget.turns"] = "3" }},
+		{"--max-budget-usd", func() { flagLayer["budget.dollars"] = "2.5" }},
+	}
+	for _, tc := range cases {
+		resetAll()
+		tc.setup()
+		spawns = 0
+		var errGot error
+		for ev := range runner(context.Background(), "prompt") {
+			if e, ok := ev.(tui.EvErr); ok {
+				errGot = e.Err
+			}
+		}
+		if spawns != 0 {
+			t.Errorf("%s: spawns=%d, want 0 (must fail closed)", tc.flag, spawns)
+		}
+		if errGot == nil || !strings.Contains(errGot.Error(), tc.flag) {
+			t.Errorf("%s: err=%v, want error naming %s", tc.flag, errGot, tc.flag)
+		}
+	}
+}
