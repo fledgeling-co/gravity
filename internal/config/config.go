@@ -17,6 +17,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strconv"
@@ -76,10 +77,10 @@ var registry = map[string]Spec{
 	"budget.dollars":           {Default: "0", Doc: "per-run dollar budget; 0 is unlimited (MODEL-7)", Sensitive: true},
 	"tui.splash":               {Default: "true", Doc: "play the launch sequence on an interactive start (TUI-19)", Enum: []string{"true", "false"}},
 	"theme":                    {Default: "auto", Doc: "colour theme (TUI-3)", Enum: []string{"auto", "light", "dark"}},
-	"telemetry":                {Default: "false", Doc: "export OpenTelemetry traces to a user endpoint (SEC-4); off by default", Enum: []string{"true", "false"}},
-	"tools.web_search":         {Default: "true", Doc: "declare the Gemini built-in google_search and url_context tools so the model can search the web (TOOL-3)", Enum: []string{"true", "false"}},
-	"agents.enabled":           {Default: "false", Doc: "declare the delegate tool so the model can spawn subagents (AGENT-1/5); off by default", Enum: []string{"true", "false"}},
-	"redact.env":               {Default: "", Doc: "comma-separated environment variables whose values are redacted from tool output, the session log and traces (SEC-2)"},
+	"telemetry":                {Default: "false", Doc: "export OpenTelemetry traces to a user endpoint (SEC-4); off by default", Enum: []string{"true", "false"}, Sensitive: true},
+	"tools.web_search":         {Default: "true", Doc: "declare the Gemini built-in google_search and url_context tools so the model can search the web (TOOL-3)", Enum: []string{"true", "false"}, Sensitive: true},
+	"agents.enabled":           {Default: "false", Doc: "declare the delegate tool so the model can spawn subagents (AGENT-1/5); off by default", Enum: []string{"true", "false"}, Sensitive: true},
+	"redact.env":               {Default: "", Doc: "comma-separated environment variables whose values are redacted from tool output, the session log and traces (SEC-2)", Sensitive: true},
 	"budget.turns":             {Default: "50", Doc: "per-run turn budget (LOOP-4)", Sensitive: true},
 	"budget.wall_minutes":      {Default: "0", Doc: "per-run wall-clock budget in minutes; 0 is unlimited (LOOP-4)", Sensitive: true},
 	"failover":                 {Default: "", Doc: "ordered account ids to fail over to when the active one hits a limit (AUTH-13)"},
@@ -89,8 +90,8 @@ var registry = map[string]Spec{
 	"model.retries":            {Default: "4", Doc: "retries of a model call after a 429, 500, 503 or 504, with exponential backoff; 0 disables them (MODEL-8)"},
 	"plan.offer":               {Default: "true", Doc: "offer the update_plan tool by default (PLAN-2)", Enum: []string{"true", "false"}},
 	"subscription.drive_agy":   {Default: "true", Doc: "on the subscription path, drive the real agy binary over ACP so the request to Google is genuinely agy's rather than reconstructed (MODEL-9); false uses the direct subscription transport with Gravity's own prompt and tools", Enum: []string{"true", "false"}},
-	"tools.gemini_api":         {Default: "false", Doc: "declare the Gemini API tools (gemini_research, gemini_analyze, gemini_generate, gemini_image, gemini_files, and CLI media tools) to the model; off by default because they spend credit (GAPI-1/2)", Enum: []string{"true", "false"}},
-	"policy.auto_reviewer":     {Default: "crossing", Doc: "POL-3 auto-mode reviewer scope: crossing (PRD §12.2: sandboxed local commands run; anything crossing or outside the sandbox is reviewed), all (every command), or false (off)", Enum: []string{"crossing", "all", "false"}},
+	"tools.gemini_api":         {Default: "false", Doc: "declare the Gemini API tools (gemini_research, gemini_analyze, gemini_generate, gemini_image, gemini_files, and CLI media tools) to the model; off by default because they spend credit (GAPI-1/2)", Enum: []string{"true", "false"}, Sensitive: true},
+	"policy.auto_reviewer":     {Default: "crossing", Doc: "POL-3 auto-mode reviewer scope: crossing (PRD §12.2: sandboxed local commands run; anything crossing or outside the sandbox is reviewed), all (every command), or false (off)", Enum: []string{"false", "crossing", "all"}, Sensitive: true},
 	"plan.offer_models":        {Default: "", Doc: "per-model update_plan offering, e.g. gemini-4-neon=false,gemini-4-argon=true (PLAN-2)"},
 	"thinking.plan":            {Default: "", Doc: "thinking level while planning (the run's first call, or plan mode); empty uses the session level (LOOP-8)", Enum: []string{"", "low", "medium", "high", "xhigh"}},
 	"thinking.act":             {Default: "", Doc: "thinking level while acting; empty uses the session level (LOOP-8)", Enum: []string{"", "low", "medium", "high", "xhigh"}},
@@ -160,8 +161,15 @@ func EnvKey(key string) string {
 	return "GRAVITY_" + strings.ToUpper(strings.NewReplacer(".", "_", "-", "_").Replace(key))
 }
 
-// validValue reports whether v is allowed for the key's spec (enum check).
-func validValue(spec Spec, v string) bool {
+// validValue reports whether v is allowed for the key's spec (enum and budget checks).
+func validValue(key string, spec Spec, v string) bool {
+	if strings.HasPrefix(key, "budget.") {
+		n, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
+			return false
+		}
+		return true
+	}
 	if len(spec.Enum) == 0 {
 		return true
 	}
@@ -184,16 +192,16 @@ func (r *Resolver) Resolve(key string) (Resolved, error) {
 
 	// Trusted resolution: flag > env > user > default (the repo layer excluded).
 	trusted := Resolved{key, spec.Default, LayerDefault}
-	if v, ok := r.flags[key]; ok && validValue(spec, v) {
+	if v, ok := r.flags[key]; ok && validValue(key, spec, v) {
 		trusted = Resolved{key, v, LayerFlag}
-	} else if v := r.env(EnvKey(key)); v != "" && validValue(spec, v) {
+	} else if v := r.env(EnvKey(key)); v != "" && validValue(key, spec, v) {
 		trusted = Resolved{key, v, LayerEnv}
-	} else if v, ok := r.user[key]; ok && validValue(spec, v) {
+	} else if v, ok := r.user[key]; ok && validValue(key, spec, v) {
 		trusted = Resolved{key, v, LayerUser}
 	}
 
 	rv, hasRepo := r.repo[key]
-	if !hasRepo || !validValue(spec, rv) {
+	if !hasRepo || !validValue(key, spec, rv) {
 		return trusted, nil
 	}
 	if spec.Sensitive {
@@ -212,21 +220,26 @@ func (r *Resolver) Resolve(key string) (Resolved, error) {
 
 // repoStricter reports whether repo value rv is strictly stricter than the
 // trusted value tv for a sensitive key. Enum keys compare by position
-// (loosest→strictest); budgets compare numerically with 0 = unlimited = loosest.
+// (loosest→strictest); numeric budgets compare positively with 0 = unlimited =
+// loosest (non-positive or non-finite values are never stricter). Non-enum,
+// non-numeric sensitive keys (such as redact.env) cannot be narrowed by repo.
 func repoStricter(spec Spec, rv, tv string) bool {
 	if len(spec.Enum) > 0 {
 		ri, ti := enumRank(spec.Enum, rv), enumRank(spec.Enum, tv)
 		return ri > ti
 	}
-	// numeric budget: smaller is stricter, 0 (unlimited) is loosest; dollars are
-	// fractional, so compare as numbers rather than integers
-	rn, err1 := strconv.ParseFloat(rv, 64)
-	tn, err2 := strconv.ParseFloat(tv, 64)
+	// numeric budget: smaller positive number is stricter, 0 (unlimited) is loosest;
+	// negative/NaN/Inf are refused so a repo value like -1 cannot bypass limits.
+	rn, err1 := strconv.ParseFloat(strings.TrimSpace(rv), 64)
+	tn, err2 := strconv.ParseFloat(strings.TrimSpace(tv), 64)
 	if err1 != nil || err2 != nil {
 		return false
 	}
-	if rn == 0 {
-		return false // unlimited can never be stricter
+	if math.IsNaN(rn) || math.IsInf(rn, 0) || rn <= 0 {
+		return false
+	}
+	if math.IsNaN(tn) || math.IsInf(tn, 0) || tn < 0 {
+		return false
 	}
 	return tn == 0 || rn < tn
 }
@@ -276,7 +289,7 @@ func (r *Resolver) Set(key, value string) error {
 			fmt.Sprintf("the value for %s looks like a secret and must not be stored in config", key),
 			map[string]string{"key": key})
 	}
-	if !validValue(spec, value) {
+	if !validValue(key, spec, value) {
 		return errs.New(errs.ReasonInvalidConfigValue,
 			fmt.Sprintf("%q is not a valid value for %s", value, key),
 			map[string]string{"key": key, "allowed": strings.Join(spec.Enum, ",")})
@@ -295,7 +308,7 @@ func (r *Resolver) SetRepoChecked(key, value string) error {
 	if LooksLikeSecret(value) {
 		return errs.New(errs.ReasonSecretInConfig, "repo config value for "+key+" looks like a secret", map[string]string{"key": key})
 	}
-	if !validValue(spec, value) {
+	if !validValue(key, spec, value) {
 		return errs.New(errs.ReasonInvalidConfigValue, fmt.Sprintf("%q is not a valid value for %s", value, key),
 			map[string]string{"key": key, "allowed": strings.Join(spec.Enum, ",")})
 	}

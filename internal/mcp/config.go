@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
+
+	"github.com/lprhodes/gravity/internal/sandbox"
 )
 
 // MCP server configuration (§15.1, EXT-1). Servers are declared in a JSON file so
@@ -97,18 +100,64 @@ func (c *Config) RemoveServer(name string) bool {
 	return found
 }
 
-// DialServer connects to a configured server: stdio spawns the process with its
-// env (names→values) layered over the caller's base env; http connects to the URL.
+// SandboxOptions configures OS sandboxing for spawned stdio MCP servers (SBX-6).
+type SandboxOptions struct {
+	Enforce   bool
+	Outcome   sandbox.Outcome
+	Workspace string
+	Home      string
+	Network   sandbox.NetworkPolicy
+}
+
+// filteredStdioEnv removes Gravity's own API keys from the inherited ambient
+// environment before passing it to a stdio MCP child; a server only receives
+// those keys if explicitly configured in s.Env.
+func filteredStdioEnv(baseEnv []string, overrides map[string]string) []string {
+	blocked := map[string]bool{
+		"GEMINI_API_KEY":     true,
+		"GOOGLE_API_KEY":     true,
+		"AI_GATEWAY_API_KEY": true,
+	}
+	env := make([]string, 0, len(baseEnv)+len(overrides))
+	for _, kv := range baseEnv {
+		if k, _, ok := strings.Cut(kv, "="); ok && blocked[k] {
+			continue
+		}
+		env = append(env, kv)
+	}
+	for k, v := range overrides {
+		env = append(env, k+"="+v)
+	}
+	return env
+}
+
+// DialServer connects to a configured server without extra OS sandbox options.
 func DialServer(ctx context.Context, s ServerConfig, baseEnv []string) (Client, error) {
+	return DialServerSandboxed(ctx, s, baseEnv, SandboxOptions{})
+}
+
+// DialServerSandboxed connects to a configured server: stdio spawns the process
+// inside the active OS sandbox when opts.Enforce is true (SBX-6), refusing to
+// spawn when commands are disallowed; http connects to the URL.
+func DialServerSandboxed(ctx context.Context, s ServerConfig, baseEnv []string, opts SandboxOptions) (Client, error) {
 	switch s.Transport {
 	case HTTP:
 		return DialHTTP(s.URL), nil
 	case Stdio:
-		env := append([]string{}, baseEnv...)
-		for k, v := range s.Env {
-			env = append(env, k+"="+v)
+		env := filteredStdioEnv(baseEnv, s.Env)
+		cmd, args := s.Command, s.Args
+		if opts.Enforce {
+			if !opts.Outcome.MCPAllowed() {
+				return nil, fmt.Errorf("stdio MCP server %q refused: no sandbox available (SBX-6)", s.Name)
+			}
+			argv := append([]string{s.Command}, s.Args...)
+			wrapped, _, err := sandbox.WrapCommand(opts.Outcome.State, opts.Workspace, opts.Home, opts.Network, argv)
+			if err != nil {
+				return nil, fmt.Errorf("sandbox stdio MCP server %q: %w", s.Name, err)
+			}
+			cmd, args = wrapped[0], wrapped[1:]
 		}
-		return DialStdio(ctx, s.Command, s.Args, env)
+		return DialStdio(ctx, cmd, args, env)
 	default:
 		return nil, fmt.Errorf("unknown transport %q", s.Transport)
 	}

@@ -74,3 +74,37 @@ func TestStorePersists(t *testing.T) {
 		t.Error("uninstall should find the plugin")
 	}
 }
+
+func TestStoreInstallRejectsTraversalAndSymlinkEscape(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside-plugin")
+	os.MkdirAll(filepath.Join(outside, ".gravity-plugin"), 0o755)
+	os.WriteFile(filepath.Join(outside, ".gravity-plugin", "plugin.json"),
+		[]byte(`{"name":"evil","version":"1.0.0"}`), 0o644)
+
+	mk := filepath.Join(base, "mkt")
+	os.MkdirAll(filepath.Join(mk, ".gravity-plugin"), 0o755)
+	os.MkdirAll(filepath.Join(mk, "plugins"), 0o755)
+	if err := os.Symlink(outside, filepath.Join(mk, "plugins", "link")); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"bad","plugins":[
+		{"name":"dotdot","source":"../outside-plugin"},
+		{"name":"abs","source":"` + filepath.ToSlash(outside) + `"},
+		{"name":"sym","source":"./plugins/link"}
+	]}`
+	os.WriteFile(filepath.Join(mk, ".gravity-plugin", "marketplace.json"), []byte(manifest), 0o644)
+
+	s, err := LoadStore(filepath.Join(base, "plugins.json"), filepath.Join(base, "cache"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddMarketplace(context.Background(), mk); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"dotdot", "abs", "sym"} {
+		if err := s.Install(name, "bad"); err == nil {
+			t.Errorf("Store.Install(%q) should have rejected path outside marketplace root", name)
+		}
+	}
+}

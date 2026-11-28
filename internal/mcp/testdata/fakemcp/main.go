@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"os"
+	"time"
 )
 
 func main() {
@@ -51,6 +52,22 @@ func main() {
 			if os.Getenv("FAKEMCP_NOTIFY") == "1" {
 				w.WriteString("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"data\":\"hi\"}}\n")
 				w.Flush()
+			}
+			if ms, ok := req.Params.Arguments["delay_ms"].(float64); ok && ms > 0 {
+				time.Sleep(time.Duration(ms) * time.Millisecond)
+			}
+			if p, ok := req.Params.Arguments["read_path"].(string); ok && p != "" {
+				b, err := os.ReadFile(p)
+				if err != nil {
+					result = map[string]interface{}{"content": []map[string]string{{"type": "text", "text": "err: " + err.Error()}}, "isError": true}
+				} else {
+					result = map[string]interface{}{"content": []map[string]string{{"type": "text", "text": string(b)}}, "isError": false}
+				}
+				break
+			}
+			if k, ok := req.Params.Arguments["env_key"].(string); ok && k != "" {
+				result = map[string]interface{}{"content": []map[string]string{{"type": "text", "text": os.Getenv(k)}}, "isError": false}
+				break
 			}
 			txt, _ := req.Params.Arguments["text"].(string)
 			result = map[string]interface{}{"content": []map[string]string{{"type": "text", "text": "echo: " + txt}}, "isError": false}

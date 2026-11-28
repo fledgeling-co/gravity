@@ -2,15 +2,17 @@ package runtime
 
 import (
 	"context"
-	"github.com/lprhodes/gravity/internal/config"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/lprhodes/gravity/internal/config"
 	"github.com/lprhodes/gravity/internal/ext"
 	"github.com/lprhodes/gravity/internal/mcp"
 	"github.com/lprhodes/gravity/internal/plugins"
+	"github.com/lprhodes/gravity/internal/sandbox"
 	"github.com/lprhodes/gravity/internal/tools"
 )
 
@@ -34,10 +36,29 @@ type Environment struct {
 }
 
 // AssembleEnvironment composes the MCP servers, skills and hooks a run should see
-// from the MCP config at mcpCfgPath and every plugin installed in store (§15.2). A
-// nil store contributes no plugins; a server, skill dir or hook file that is
-// missing or will not dial is skipped, so one broken plugin does not sink a run.
+// from the MCP config at mcpCfgPath and every plugin installed in store (§15.2).
+// Stdio MCP children run under the active OS sandbox (SBX-6).
 func AssembleEnvironment(cctx context.Context, cwd, mcpCfgPath string, store *plugins.Store, baseEnv []string) *Environment {
+	home, _ := os.UserHomeDir()
+	ws := cwd
+	if ws != "" {
+		if real, err := filepath.EvalSymlinks(ws); err == nil {
+			ws = real
+		}
+	}
+	st, refusal := DecideSandbox("auto")
+	opts := mcp.SandboxOptions{
+		Enforce:   ws != "",
+		Outcome:   sandbox.Outcome{State: st, CommandsAllowed: refusal == nil},
+		Workspace: ws,
+		Home:      home,
+	}
+	return AssembleEnvironmentWithSandbox(cctx, cwd, mcpCfgPath, store, baseEnv, opts)
+}
+
+// AssembleEnvironmentWithSandbox composes the run environment using explicit
+// SBX-6 sandbox options for stdio MCP children.
+func AssembleEnvironmentWithSandbox(cctx context.Context, cwd, mcpCfgPath string, store *plugins.Store, baseEnv []string, sbxOpts mcp.SandboxOptions) *Environment {
 	env := &Environment{Hooks: ext.NewHooks()}
 	home, _ := os.UserHomeDir()
 
@@ -61,7 +82,7 @@ func AssembleEnvironment(cctx context.Context, cwd, mcpCfgPath string, store *pl
 			}
 		}
 	}
-	env.MCPDispatch, env.MCPDecls, env.mcpConns = LoadMCP(cctx, cfg, baseEnv)
+	env.MCPDispatch, env.MCPDecls, env.mcpConns = LoadMCPSandboxed(cctx, cfg, baseEnv, sbxOpts)
 	env.startIdleSweep(mcpIdleTimeout()) // EXT-2: stop idle stdio servers
 	// Above the defer threshold the full MCP set is not declared; the model gets
 	// tool_search + mcp_invoke and the tools move to a searchable index (EXT-3).
@@ -108,6 +129,9 @@ func (e *Environment) ApplyTo(l *Loop) {
 		l.Exec.MCPDeferred = e.MCPDeferred
 	}
 	if e.Hooks != nil && e.Hooks.Any() {
+		if l.Exec != nil && l.Exec.WS != nil {
+			e.Hooks.SetSandbox(l.Exec.Sandbox, l.Exec.WS.Root, l.Exec.Home)
+		}
 		l.Hooks = e.Hooks
 	}
 	if e.SkillsText != "" {

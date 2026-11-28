@@ -74,6 +74,10 @@ type Policy struct {
 // is returned only when the command is a single simple command and every part is
 // allowed — a chained or unparseable command never auto-allows (POL-1).
 func (p Policy) Evaluate(a Action) (Decision, bool) {
+	return p.evaluate(a, 0)
+}
+
+func (p Policy) evaluate(a Action, depth int) (Decision, bool) {
 	if a.Command == "" {
 		return p.evalArgv(nil, a)
 	}
@@ -94,6 +98,22 @@ func (p Policy) Evaluate(a Action) (Decision, bool) {
 		}
 		if d != Allow {
 			allAllow = false
+		}
+		// Recurse into wrapper shells (`sh -c '...'`, `bash -lc '...'`, `eval ...`)
+		// so explicit command deny rules cannot be bypassed via nesting (POL-1).
+		if depth < 8 {
+			if inner := wrapperInner(argv); inner != "" && inner != a.Command {
+				innerAction := a
+				innerAction.Command = inner
+				id, im := p.evaluate(innerAction, depth+1)
+				if im {
+					anyMatch = true
+				}
+				if id == Deny {
+					return Deny, true
+				}
+				allAllow = false // wrapped commands never auto-allow
+			}
 		}
 	}
 	if len(an.argvs) > 0 && an.simple && allAllow {

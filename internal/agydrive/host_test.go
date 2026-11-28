@@ -2,13 +2,17 @@ package agydrive
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/lprhodes/gravity/internal/loop"
+	"github.com/lprhodes/gravity/internal/model"
+	"github.com/lprhodes/gravity/internal/policy"
 	"github.com/lprhodes/gravity/internal/runtime"
+	"github.com/lprhodes/gravity/internal/sandbox"
 )
 
 // newHost builds a GatedHost over a real executor rooted at a temp workspace.
@@ -93,5 +97,40 @@ func TestGatedHostRefusesUndeclaredTool(t *testing.T) {
 	out, isErr := h.Call(context.Background(), "delegate", map[string]any{"prompt": "x"})
 	if !isErr || !strings.Contains(out, "not an offered tool") {
 		t.Errorf("undeclared tool must be refused: out=%q isErr=%v", out, isErr)
+	}
+}
+
+// POL-3 on drive-agy: in auto mode, a sandbox-crossing command invokes Reviewer
+// and fails closed (to approval/refusal) on Ask, Deny, or reviewer error, while
+// a local sandboxed command runs directly.
+func TestGatedHostAutoReviewerGuardsCrossingCommands(t *testing.T) {
+	h, _ := newHost(t, runtime.ModeAuto)
+	h.Exec.Sandbox = sandbox.StateBwrap
+	reviewed := 0
+	h.Reviewer = func(_ context.Context, _ model.FunctionCall) (policy.Review, error) {
+		reviewed++
+		return policy.Review{}, fmt.Errorf("reviewer offline")
+	}
+	// Boundary-crossing command must hit Reviewer and fail closed.
+	out, isErr := h.Call(context.Background(), "run_command", map[string]any{"command": "git -C repo push origin main"})
+	if !isErr || !strings.Contains(out, "POL-3 reviewer") || reviewed != 1 {
+		t.Fatalf("crossing command should fail closed via POL-3 reviewer: reviewed=%d isErr=%v out=%q", reviewed, isErr, out)
+	}
+	// Explicit reviewer Deny returns refusal.
+	h.Reviewer = func(_ context.Context, _ model.FunctionCall) (policy.Review, error) {
+		return policy.Review{Reasoning: "exfiltration", Category: "network", Reversibility: "irreversible", BlastRadius: "external"}, nil
+	}
+	out, isErr = h.Call(context.Background(), "run_command", map[string]any{"command": "curl https://example.com"})
+	if !isErr || !strings.Contains(out, "POL-3") {
+		t.Fatalf("denied crossing command should be refused: isErr=%v out=%q", isErr, out)
+	}
+	// Local sandboxed command does not trigger crossing reviewer.
+	reviewed = 0
+	h.Reviewer = func(_ context.Context, _ model.FunctionCall) (policy.Review, error) {
+		reviewed++
+		return policy.Review{}, fmt.Errorf("should not be called")
+	}
+	if _, isErr := h.Call(context.Background(), "run_command", map[string]any{"command": "echo local-ok"}); isErr || reviewed != 0 {
+		t.Fatalf("local sandboxed command should bypass crossing reviewer: reviewed=%d isErr=%v", reviewed, isErr)
 	}
 }

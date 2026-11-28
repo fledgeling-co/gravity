@@ -5,6 +5,8 @@ import (
 	"context"
 	"os/exec"
 	"strings"
+
+	"github.com/lprhodes/gravity/internal/sandbox"
 )
 
 // Running a hook (EXT-9). A hook is an executable Gravity runs with the HookInput
@@ -23,6 +25,10 @@ import (
 // or start failure means: true blocks the action, false allows it (EXT-9 default).
 // A clean non-zero exit always blocks; a clean zero exit always allows.
 func RunHook(ctx context.Context, command string, input HookInput, failClosed bool) HookDecision {
+	return runHookSandboxed(ctx, command, input, failClosed, sandbox.StateNone, "", "")
+}
+
+func runHookSandboxed(ctx context.Context, command string, input HookInput, failClosed bool, state sandbox.State, workspace, home string) HookDecision {
 	payload, err := input.Encode()
 	if err != nil {
 		return failDecision(failClosed, "hook input could not be encoded")
@@ -35,7 +41,15 @@ func RunHook(ctx context.Context, command string, input HookInput, failClosed bo
 	if len(fields) == 0 {
 		return failDecision(failClosed, "empty hook command")
 	}
-	cmd := exec.CommandContext(cctx, fields[0], fields[1:]...)
+	argv := fields
+	if state == sandbox.StateBwrap && workspace != "" {
+		wrapped, _, werr := sandbox.WrapCommand(state, workspace, home, sandbox.NetworkPolicy{}, fields)
+		if werr != nil {
+			return failDecision(failClosed, "hook sandbox error: "+werr.Error())
+		}
+		argv = wrapped
+	}
+	cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
 	cmd.Stdin = bytes.NewReader(payload)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -68,7 +82,22 @@ type hookEntry struct {
 // Hooks maps each lifecycle event to the hooks registered for it (EXT-9). An
 // event with no hooks is a no-op, so hooks are entirely opt-in.
 type Hooks struct {
-	byEvent map[HookEvent][]hookEntry
+	byEvent      map[HookEvent][]hookEntry
+	sandboxState sandbox.State
+	workspace    string
+	home         string
+}
+
+// SetSandbox configures OS sandboxing for executed hook processes so a plugin
+// hook cannot read ~/.ssh, write outside the workspace, or exfiltrate over the
+// network when a full OS sandbox is active.
+func (h *Hooks) SetSandbox(state sandbox.State, workspace, home string) {
+	if h == nil {
+		return
+	}
+	h.sandboxState = state
+	h.workspace = workspace
+	h.home = home
 }
 
 // NewHooks builds an empty hook set.
@@ -97,7 +126,7 @@ func (h *Hooks) add(e HookEvent, entry hookEntry) {
 func (h *Hooks) Run(ctx context.Context, e HookEvent, input HookInput) HookDecision {
 	var combined bytes.Buffer
 	for _, entry := range h.byEvent[e] {
-		d := RunHook(ctx, entry.command, input, entry.failClosed)
+		d := runHookSandboxed(ctx, entry.command, input, entry.failClosed, h.sandboxState, h.workspace, h.home)
 		if d.Blocked {
 			return d
 		}

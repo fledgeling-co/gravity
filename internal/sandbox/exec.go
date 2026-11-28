@@ -34,10 +34,18 @@ func SeatbeltProfile(workspace, home string, net NetworkPolicy) string {
 
 	b.WriteString(fmt.Sprintf("(allow file-write* (subpath %q))\n", workspace))
 	b.WriteString("(allow file-write* (subpath \"/dev\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\"))\n")
-	// SBX-2: the guardrail paths inside the workspace stay read-only.
-	b.WriteString(fmt.Sprintf("(deny file-write* (regex #%q))\n", `\.git(/|$)`))
+	// SBX-2: the guardrail paths inside the workspace stay read-only even when
+	// not yet created, matching WriteDenied in sandbox.go (case-insensitive for APFS).
+	// Use raw SBPL regex literals (never Go %q, which double-escapes backslashes).
+	b.WriteString(`(deny file-write* (regex #"(^|/)\.[gG][iI][tT](/|$)"))` + "\n")
+	b.WriteString(`(deny file-write* (regex #"(^|/)\.[gG][rR][aA][vV][iI][tT][yY](/|$)"))` + "\n")
+	b.WriteString(`(deny file-write* (regex #"(^|/)\.[mM][cC][pP]\.[jJ][sS][oO][nN]$"))` + "\n")
+	b.WriteString(`(deny file-write* (regex #"(^|/)[pP][oO][lL][iI][cC][yY]\.([yY][aA][mM][lL]|[jJ][sS][oO][nN])$"))` + "\n")
 	b.WriteString(fmt.Sprintf("(deny file-write* (subpath %q))\n", filepath.Join(workspace, ".gravity")))
 	b.WriteString(fmt.Sprintf("(deny file-write* (subpath %q))\n", filepath.Join(workspace, ".git")))
+	b.WriteString(fmt.Sprintf("(deny file-write* (literal %q))\n", filepath.Join(workspace, ".mcp.json")))
+	b.WriteString(fmt.Sprintf("(deny file-write* (literal %q))\n", filepath.Join(workspace, "policy.yaml")))
+	b.WriteString(fmt.Sprintf("(deny file-write* (literal %q))\n", filepath.Join(workspace, "policy.json")))
 
 	// SBX-4: OS network is denied outright. A host allowlist is enforced by a
 	// loopback proxy, which — when it exists — the run binds explicitly by its own
@@ -84,6 +92,9 @@ func BwrapArgs(workspace, home string, net NetworkPolicy) []string {
 		// *creating* the path, not just writing an existing one.
 		"--ro-bind-try", filepath.Join(workspace, ".git"), filepath.Join(workspace, ".git"),
 		"--ro-bind-try", filepath.Join(workspace, ".gravity"), filepath.Join(workspace, ".gravity"),
+		"--ro-bind-try", filepath.Join(workspace, ".mcp.json"), filepath.Join(workspace, ".mcp.json"),
+		"--ro-bind-try", filepath.Join(workspace, "policy.yaml"), filepath.Join(workspace, "policy.yaml"),
+		"--ro-bind-try", filepath.Join(workspace, "policy.json"), filepath.Join(workspace, "policy.json"),
 		"--chdir", workspace,
 		"--die-with-parent",
 		"--new-session", // SBX: no controlling tty → no TIOCSTI injection

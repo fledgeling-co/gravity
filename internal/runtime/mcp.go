@@ -40,6 +40,7 @@ type lazyConn struct {
 	mu          sync.Mutex
 	cfg         mcp.ServerConfig
 	baseEnv     []string
+	sandboxOpts mcp.SandboxOptions
 	manifestDir string
 	cli         mcp.Client
 	lastUsed    time.Time
@@ -54,7 +55,7 @@ type lazyConn struct {
 func (lc *lazyConn) call(ctx context.Context, remote string, args map[string]any) (string, bool, error) {
 	lc.mu.Lock()
 	if lc.cli == nil {
-		c, err := mcp.DialServer(ctx, lc.cfg, lc.baseEnv)
+		c, err := mcp.DialServerSandboxed(ctx, lc.cfg, lc.baseEnv, lc.sandboxOpts)
 		if err != nil {
 			lc.mu.Unlock()
 			return "", false, err
@@ -101,17 +102,23 @@ func (lc *lazyConn) Close() {
 // does not sink the run. stdio tools are declared from the manifest cache without
 // forking; HTTP servers are dialed now.
 func LoadMCP(ctx context.Context, cfg *mcp.Config, baseEnv []string) (dispatch map[string]mcpRoute, decls []tools.FunctionDeclaration, conns []MCPConn) {
+	return LoadMCPSandboxed(ctx, cfg, baseEnv, mcp.SandboxOptions{})
+}
+
+// LoadMCPSandboxed is LoadMCP with explicit OS sandbox options enforced on
+// spawned stdio MCP servers (SBX-6).
+func LoadMCPSandboxed(ctx context.Context, cfg *mcp.Config, baseEnv []string, opts mcp.SandboxOptions) (dispatch map[string]mcpRoute, decls []tools.FunctionDeclaration, conns []MCPConn) {
 	dispatch = map[string]mcpRoute{}
 	if cfg == nil {
 		return dispatch, nil, nil
 	}
 	manifestDir := config.ConfigDir()
 	for _, sc := range cfg.Servers {
-		lc := &lazyConn{cfg: sc, baseEnv: baseEnv, manifestDir: manifestDir}
+		lc := &lazyConn{cfg: sc, baseEnv: baseEnv, sandboxOpts: opts, manifestDir: manifestDir}
 		var defs []mcp.ToolDef
 		if sc.Transport == mcp.HTTP {
 			// HTTP never forks: dial now, list, and hold the client live.
-			client, err := mcp.DialServer(ctx, sc, baseEnv)
+			client, err := mcp.DialServerSandboxed(ctx, sc, baseEnv, opts)
 			if err != nil {
 				continue
 			}
@@ -129,7 +136,7 @@ func LoadMCP(ctx context.Context, cfg *mcp.Config, baseEnv []string) (dispatch m
 		} else {
 			// stdio cold: dial once to learn the tools, cache them, then close —
 			// the process is re-forked lazily on the first tool call, not held.
-			client, err := mcp.DialServer(ctx, sc, baseEnv)
+			client, err := mcp.DialServerSandboxed(ctx, sc, baseEnv, opts)
 			if err != nil {
 				continue
 			}

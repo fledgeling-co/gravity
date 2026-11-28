@@ -14,10 +14,11 @@ var rawDestructivePatterns = []struct {
 	re   *regexp.Regexp
 }{
 	{"recursive-delete", regexp.MustCompile(`\brm\b[^|;&\n]*?(\s-\S*[rR]\S*|\s--recursive)`)},
-	{"force-push", regexp.MustCompile(`\bgit\s+push\b[^|;&\n]*?(--force|--mirror|--delete|\s-f\b|\s:\S|\s\+\S)`)},
-	{"git-hard-reset", regexp.MustCompile(`\bgit\s+reset\b[^|;&\n]*--hard\b`)},
-	{"git-branch-delete", regexp.MustCompile(`\bgit\s+branch\b[^|;&\n]*\s-[dD]\b`)},
-	{"git-clean", regexp.MustCompile(`\bgit\s+clean\b[^|;&\n]*-\S*f`)},
+	{"force-push", regexp.MustCompile(`\bgit\b[^|;&\n]*?\bpush\b[^|;&\n]*?(--force|--mirror|--delete|\s-f\b|\s:\S|\s\+\S)`)},
+	{"git-hard-reset", regexp.MustCompile(`\bgit\b[^|;&\n]*?\breset\b[^|;&\n]*--hard\b`)},
+	{"git-branch-delete", regexp.MustCompile(`\bgit\b[^|;&\n]*?\bbranch\b[^|;&\n]*\s(-[dD]\b|--delete\b)`)},
+	{"git-clean", regexp.MustCompile(`\bgit\b[^|;&\n]*?\bclean\b[^|;&\n]*(\s-\S*f|--force\b)`)},
+	{"git-rebase", regexp.MustCompile(`\bgit\b[^|;&\n]*?\brebase\b`)},
 	{"drop-data", regexp.MustCompile(`(?i)\bdrop\s+(table|database|schema)\b`)},
 	{"truncate-data", regexp.MustCompile(`(?i)\btruncate\s+table\b`)},
 	{"process-kill", regexp.MustCompile(`\b(kill|killall|pkill)\b`)},
@@ -76,28 +77,28 @@ func destructiveArgv(argv []string) (string, bool) {
 			return "recursive-delete", true
 		}
 	case "git":
-		if len(args) >= 1 {
-			switch args[0] {
-			case "push":
-				rest := args[1:]
-				if hasLongFlagPrefix(rest, "force") || hasShortFlag(rest, 'f') ||
-					hasLongFlag(rest, "mirror") || hasLongFlagPrefix(rest, "delete") ||
-					hasPlusRefspec(rest) || hasColonRefspec(rest) {
-					return "force-push", true
-				}
-			case "reset":
-				if hasLongFlag(args[1:], "hard") {
-					return "git-hard-reset", true
-				}
-			case "branch":
-				if hasShortFlag(args[1:], 'D') || hasShortFlag(args[1:], 'd') || hasLongFlagPrefix(args[1:], "delete") {
-					return "git-branch-delete", true
-				}
-			case "clean":
-				if hasShortFlag(args[1:], 'f') {
-					return "git-clean", true
-				}
+		sub, rest := gitSubcommand(args)
+		switch sub {
+		case "push":
+			if hasLongFlagPrefix(rest, "force") || hasShortFlag(rest, 'f') ||
+				hasLongFlag(rest, "mirror") || hasLongFlagPrefix(rest, "delete") ||
+				hasPlusRefspec(rest) || hasColonRefspec(rest) {
+				return "force-push", true
 			}
+		case "reset":
+			if hasLongFlag(rest, "hard") {
+				return "git-hard-reset", true
+			}
+		case "branch":
+			if hasShortFlag(rest, 'D') || hasShortFlag(rest, 'd') || hasLongFlagPrefix(rest, "delete") {
+				return "git-branch-delete", true
+			}
+		case "clean":
+			if hasShortFlag(rest, 'f') || hasLongFlagPrefix(rest, "force") {
+				return "git-clean", true
+			}
+		case "rebase":
+			return "git-rebase", true
 		}
 	case "kill", "killall", "pkill":
 		return "process-kill", true // any process kill needs approval (POL-4)
@@ -113,6 +114,33 @@ func destructiveArgv(argv []string) (string, bool) {
 		return "shutdown", true
 	}
 	return "", false
+}
+
+// gitSubcommand skips git's global flags (e.g. -C dir, -c k=v, --git-dir=...)
+// and returns the git subcommand plus its remaining arguments so flags ahead of
+// the subcommand cannot evade destructive or sandbox-crossing checks.
+func gitSubcommand(args []string) (string, []string) {
+	takesValue := map[string]bool{
+		"-C": true, "-c": true, "--git-dir": true, "--work-tree": true,
+		"--namespace": true, "--super-prefix": true, "--config-env": true,
+		"--attr-source": true, "--exec-path": true,
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !strings.HasPrefix(a, "-") {
+			return a, args[i+1:]
+		}
+		if a == "--" {
+			if i+1 < len(args) {
+				return args[i+1], args[i+2:]
+			}
+			return "", nil
+		}
+		if takesValue[a] {
+			i++ // skip the option's value token
+		}
+	}
+	return "", nil
 }
 
 func hasShortFlag(args []string, letter byte) bool {

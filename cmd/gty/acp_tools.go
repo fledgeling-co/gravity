@@ -8,7 +8,9 @@ import (
 	"github.com/lprhodes/gravity/internal/agydrive"
 	"github.com/lprhodes/gravity/internal/ext"
 	"github.com/lprhodes/gravity/internal/loop"
+	"github.com/lprhodes/gravity/internal/model"
 	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/lprhodes/gravity/internal/policy"
 	"github.com/lprhodes/gravity/internal/runtime"
 	"github.com/lprhodes/gravity/internal/toolserver"
 )
@@ -71,9 +73,31 @@ func cmdACPTools(args []string) int {
 	// driven agy's tool calls. A hook file that fails to parse is reported on
 	// stderr rather than silently skipped, so a missing gate is visible.
 	hooks := acpToolHooks()
+	if l.Exec != nil && l.Exec.WS != nil {
+		hooks.SetSandbox(l.Exec.Sandbox, l.Exec.WS.Root, l.Exec.Home)
+	}
 	host := agydrive.NewGatedHost(l.Exec, runtime.PermissionMode(mode), l.Policy, hooks, runtime.ToolSurface{})
 	if approvalSock != "" {
 		host.Approve = agydrive.ApprovalClient(approvalSock)
+	}
+	// Wire POL-3 auto-mode reviewer onto driven agy's GatedHost too: local
+	// sandboxed commands run directly under crossing mode, while boundary-
+	// crossing commands are reviewed by the model when an API key is available
+	// or fail closed to approval otherwise.
+	if revMode := autoReviewerMode(); revMode != "false" {
+		host.ReviewAll = revMode == "all"
+		if apiKey := resolveAPIKey(); apiKey != "" {
+			mid := defaultModelID()
+			if tr, err := runtime.BuildAPIKeyTransport(nil, apiHost(), mid, apiKey, false, runtime.ToolSurface{}); err == nil {
+				tr.Retry = retryPolicy()
+				host.Reviewer = runtime.ModelReviewer(tr, mid)
+			}
+		}
+		if host.Reviewer == nil {
+			host.Reviewer = func(context.Context, model.FunctionCall) (policy.Review, error) {
+				return policy.Review{}, fmt.Errorf("no API-key reviewer configured for sandbox-crossing command in auto mode")
+			}
+		}
 	}
 	if err := toolserver.Serve(context.Background(), os.Stdin, os.Stdout, host); err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)

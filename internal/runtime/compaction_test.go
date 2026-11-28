@@ -75,3 +75,36 @@ func TestMaskOldObservations(t *testing.T) {
 		t.Error("the most recent observation must not be masked")
 	}
 }
+
+// CTX-5: compacting a call/response-interleaved transcript must never open the
+// kept window on an orphaned functionResponse whose functionCall was dropped.
+func TestCompactionPreservesCallResponsePairs(t *testing.T) {
+	big := strings.Repeat("y", 4000)
+	checkBalanced := func(t *testing.T, label string, out []model.Content) {
+		t.Helper()
+		for i, c := range out {
+			if hasFunctionResponse(c) {
+				if i == 0 || len(out[i-1].Parts) == 0 || !out[i-1].Parts[0].IsCall() {
+					t.Fatalf("%s: orphaned FunctionResponse at index %d (prev role=%v)", label, i, out[i-1].Role)
+				}
+			}
+		}
+	}
+	// Sweep several pair counts so both even and odd CompactionSplit positions are tested.
+	for pairs := 4; pairs <= 15; pairs++ {
+		contents := []model.Content{{Role: model.RoleUser, Parts: []model.Part{{Text: "GOAL: test pairing"}}}}
+		for i := 0; i < pairs; i++ {
+			contents = append(contents,
+				model.Content{Role: model.RoleModel, Parts: []model.Part{{FunctionCall: &model.FunctionCall{Name: "view_file", Args: map[string]any{"path": "a.go"}}}}},
+				model.Content{Role: model.RoleUser, Parts: []model.Part{{FunctionResponse: &model.FunctionResponse{Name: "view_file", Response: map[string]any{"output": big}}}}},
+			)
+		}
+		contents = append(contents, model.Content{Role: model.RoleModel, Parts: []model.Part{{Text: "summary"}}})
+		if out, did := compactIfNeeded(contents, 4000); did {
+			checkBalanced(t, "compactIfNeeded", out)
+		}
+		if out, dropped := ForceCompact(contents); dropped > 0 {
+			checkBalanced(t, "ForceCompact", out)
+		}
+	}
+}

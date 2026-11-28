@@ -64,19 +64,18 @@ const (
 
 func classify(tool string) toolClass {
 	switch tool {
+	case "view_file", "view_file_outline", "view_code_item",
+		"grep_search", "find_by_name", "list_dir", "list_dir_recursive",
+		"tool_search", "update_plan", "update_topic":
+		// Strict allowlist of read-only built-in tools and local plan/topic state.
+		return classRead
 	case "edit", "write_to_file":
 		return classEdit
-	case "run_command", "command_status",
-		"gemini_research", "gemini_generate", "gemini_analyze", "gemini_image", "gemini_files",
-		"gemini_tts", "gemini_music", "gemini_video", "gemini_transcribe":
-		// Shell commands and credit-spending Gemini API tools (GAPI-2) are policy-gated.
-		return classCommand
 	default:
-		// Reads (view_file, grep_search, …), the agent's own update_plan/update_topic,
-		// and dynamically-named MCP tools and delegate have no direct workspace write;
-		// agy tool names are translated to these canonical names before gating
-		// (AUTH-2), so a write never reaches here as an unrecognised name.
-		return classRead
+		// Fail closed: shell commands, credit-spending Gemini API tools (GAPI-2),
+		// mcp_invoke, dynamic MCP tools (server__tool), delegate, and any unknown
+		// tool name require command-level authorization rather than passing as read.
+		return classCommand
 	}
 }
 
@@ -119,9 +118,23 @@ func Gate(mode PermissionMode, tool string) Verdict {
 // and the agy-drive tool server both call this, so a call is gated identically
 // whichever path runs it — there is one gate, not two.
 func GateCall(mode PermissionMode, pol policy.Policy, c model.FunctionCall) Verdict {
+	if !ValidMode(mode) {
+		mode = ModeAsk
+	}
 	base := Gate(mode, c.Name)
+	// Read-only delegate subagents (explore, review) never write and stay
+	// permitted in plan/ask; worker subagents require write permission.
+	if c.Name == "delegate" {
+		switch argString(c.Args, "kind") {
+		case "explore", "review":
+			base = Allow
+		case "worker":
+			base = Gate(mode, "edit")
+		}
+	}
 	cmd, _ := c.Args["command"].(string)
-	act := policy.Action{Tool: c.Name, Command: cmd, Path: argString(c.Args, "path")}
+	path := argString(c.Args, "path")
+	act := policy.Action{Tool: c.Name, Command: cmd, Path: path}
 	if dec, ok := pol.Evaluate(act); ok {
 		switch dec {
 		case policy.Deny:
@@ -129,6 +142,22 @@ func GateCall(mode PermissionMode, pol policy.Policy, c model.FunctionCall) Verd
 		case policy.Allow:
 			if base == NeedsApproval {
 				base = Allow
+			}
+		}
+	}
+	// Deferred MCP dispatch (EXT-3): evaluate policy against the target MCP tool
+	// name too so a deny rule for "server__tool" cannot be bypassed via mcp_invoke.
+	if c.Name == "mcp_invoke" {
+		if target := argString(c.Args, "name"); target != "" {
+			if dec, ok := pol.Evaluate(policy.Action{Tool: target}); ok {
+				switch dec {
+				case policy.Deny:
+					return Deny
+				case policy.Allow:
+					if base == NeedsApproval {
+						base = Allow
+					}
+				}
 			}
 		}
 	}

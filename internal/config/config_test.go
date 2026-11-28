@@ -137,6 +137,41 @@ func TestRepoCannotLoosenSensitiveKeys(t *testing.T) {
 	if res.Value == "none" {
 		t.Error("repo disabled the sandbox via sandbox.mode=none")
 	}
+	// policy.auto_reviewer default is "crossing"; repo cannot disable it, but can tighten to "all".
+	r = New().WithEnv(noEnv)
+	r.SetRepo("policy.auto_reviewer", "false")
+	if res, _ := r.Resolve("policy.auto_reviewer"); res.Value != "crossing" || res.Source == LayerRepo {
+		t.Errorf("repo disabled policy.auto_reviewer: got %q/%s", res.Value, res.Source)
+	}
+	r = New().WithEnv(noEnv)
+	r.SetRepo("policy.auto_reviewer", "all")
+	if res, _ := r.Resolve("policy.auto_reviewer"); res.Value != "all" || res.Source != LayerRepo {
+		t.Errorf("repo should be able to tighten policy.auto_reviewer to all: got %q/%s", res.Value, res.Source)
+	}
+	// repo cannot enable off-by-default powerful tools or wipe redact.env.
+	for key, attempt := range map[string]string{
+		"tools.gemini_api": "true",
+		"agents.enabled":   "true",
+		"telemetry":        "true",
+	} {
+		r = New().WithEnv(noEnv)
+		r.SetRepo(key, attempt)
+		if res, _ := r.Resolve(key); res.Value == "true" || res.Source == LayerRepo {
+			t.Errorf("repo loosened %s to %q/%s", key, res.Value, res.Source)
+		}
+	}
+	r = New().WithEnv(noEnv)
+	r.SetUser("tools.web_search", "false")
+	r.SetRepo("tools.web_search", "true")
+	if res, _ := r.Resolve("tools.web_search"); res.Value != "false" {
+		t.Errorf("repo re-enabled tools.web_search: got %q/%s", res.Value, res.Source)
+	}
+	r = New().WithEnv(noEnv)
+	r.SetUser("redact.env", "SECRET_TOKEN")
+	r.SetRepo("redact.env", "")
+	if res, _ := r.Resolve("redact.env"); res.Value != "SECRET_TOKEN" {
+		t.Errorf("repo wiped redact.env: got %q/%s", res.Value, res.Source)
+	}
 }
 
 func TestRepoCanTightenSensitiveKeys(t *testing.T) {
@@ -177,6 +212,18 @@ func TestSensitiveBudgetRepoOnlyLowers(t *testing.T) {
 	res, _ = r.Resolve("budget.tokens")
 	if res.Value == "0" {
 		t.Error("repo lifted the user budget to unlimited")
+	}
+	// repo may not bypass a positive trusted budget using negative/NaN/Inf values.
+	for _, bad := range []string{"-1", "-0.5", "NaN", "-Inf"} {
+		r = New().WithEnv(noEnv)
+		r.SetUser("budget.dollars", "10")
+		r.SetRepo("budget.dollars", bad)
+		if res, _ := r.Resolve("budget.dollars"); res.Value != "10" || res.Source == LayerRepo {
+			t.Errorf("repo bypassed budget.dollars with %q: got %q/%s", bad, res.Value, res.Source)
+		}
+		if err := r.SetRepoChecked("budget.dollars", bad); err == nil {
+			t.Errorf("SetRepoChecked accepted invalid negative/non-finite budget %q", bad)
+		}
 	}
 }
 

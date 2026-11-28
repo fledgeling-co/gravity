@@ -205,9 +205,11 @@ func TestSeatbeltProfileDenies(t *testing.T) {
 	if !strings.Contains(p, "/home/u/.ssh") || !strings.Contains(p, "Keychains") {
 		t.Error("credential read-deny rules missing")
 	}
-	// SBX-2: workspace guardrail paths are write-denied.
-	if !strings.Contains(p, ".gravity") || !strings.Contains(p, `\.git`) {
-		t.Error("workspace write-deny rules missing")
+	// SBX-2: workspace guardrail paths are write-denied (case-insensitive + .mcp.json/policy.yaml).
+	for _, want := range []string{".gravity", "[gG][iI][tT]", "[mM][cC][pP]", "[pP][oO][lL][iI][cC][yY]"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("workspace write-deny rule missing %q", want)
+		}
 	}
 	// An allowlist does not punch an OS-level hole (localhost/unix-socket egress
 	// would reach the Docker socket and every local service); the proxy enforces

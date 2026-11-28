@@ -68,6 +68,12 @@ func (macKeyring) Get(ctx context.Context, service, account string) (string, err
 }
 
 func (macKeyring) Set(ctx context.Context, service, account, secret string) error {
+	// Reject line breaks or NUL bytes before formatting the `security -i` script:
+	// security(1)'s interactive mode splits commands on newlines, so an embedded
+	// newline could inject extra subcommands.
+	if err := validateSecFields(service, account, secret); err != nil {
+		return err
+	}
 	// Pass the command on stdin via `security -i`, never the secret in argv, so it
 	// is not visible in the process table. -U updates an existing item. Values are
 	// quoted for security(1)'s own argument tokenizer.
@@ -83,10 +89,20 @@ func (macKeyring) Set(ctx context.Context, service, account, secret string) erro
 	return nil
 }
 
+func validateSecFields(vals ...string) error {
+	for _, v := range vals {
+		if strings.ContainsAny(v, "\r\n\x00") {
+			return fmt.Errorf("keyring: value contains unsupported control character (CR/LF/NUL)")
+		}
+	}
+	return nil
+}
+
 // secQuote double-quotes a value for security(1)'s interactive tokenizer,
 // escaping backslash and double quote so a secret with either is passed intact.
+// Callers must reject CR/LF/NUL via validateSecFields before building a script.
 func secQuote(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\r", "", "\n", "")
 	return `"` + r.Replace(s) + `"`
 }
 
@@ -104,15 +120,23 @@ type linuxKeyring struct{}
 func (linuxKeyring) Get(ctx context.Context, service, account string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	out, err := output(cctx, "secret-tool", "lookup", "service", service, "account", account)
+	out, stderr, err := outputSplit(cctx, "secret-tool", "lookup", "service", service, "account", account)
 	if err != nil {
-		// secret-tool exits 1 with empty output when the item is absent.
-		if strings.TrimSpace(out) == "" {
-			return "", ErrNotFound
-		}
-		return "", err
+		return "", classifyLinuxGetError(out, stderr, err)
 	}
 	return strings.TrimRight(out, "\n"), nil
+}
+
+// classifyLinuxGetError maps a secret-tool lookup failure to ErrNotFound ONLY
+// when secret-tool actually ran, exited with code 1, and emitted no output on
+// either stdout or stderr. Missing binaries, timeouts, and D-Bus/locked-keyring
+// stderr errors propagate as real errors.
+func classifyLinuxGetError(stdout, stderr string, err error) error {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 && strings.TrimSpace(stdout) == "" && strings.TrimSpace(stderr) == "" {
+		return ErrNotFound
+	}
+	return err
 }
 
 func (linuxKeyring) Set(ctx context.Context, service, account, secret string) error {
@@ -133,15 +157,20 @@ func (linuxKeyring) Delete(ctx context.Context, service, account string) error {
 }
 
 func output(ctx context.Context, name string, args ...string) (string, error) {
+	out, _, err := outputSplit(ctx, name, args...)
+	return out, err
+}
+
+func outputSplit(ctx context.Context, name string, args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
 	err := cmd.Run()
 	if err != nil {
-		return out.String(), fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(errb.String()))
+		return out.String(), errb.String(), fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(errb.String()))
 	}
-	return out.String(), nil
+	return out.String(), errb.String(), nil
 }
 
 // Memory is an in-process keyring for tests and non-OS environments.

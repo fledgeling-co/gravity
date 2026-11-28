@@ -64,12 +64,19 @@ func TestSeatbeltEnforcesBoundariesLive(t *testing.T) {
 		}
 	}
 
-	// 3. Writing inside .git/hooks and .gravity is denied by OS (SBX-2).
+	// 3. Writing inside .git/hooks, .gravity, .mcp.json, and policy.yaml is denied by OS (SBX-2),
+	// including creating guarded files that do not yet exist.
 	if _, err := runSandboxed("echo hook > .git/hooks/pre-commit"); err == nil {
 		t.Fatal("SBX-2 ESCAPE: wrote to .git/hooks/pre-commit")
 	}
 	if _, err := runSandboxed("echo bad > .gravity/settings.yaml"); err == nil {
 		t.Fatal("SBX-2 ESCAPE: wrote to .gravity/settings.yaml")
+	}
+	if _, err := runSandboxed("echo '{}' > .mcp.json"); err == nil {
+		t.Fatal("SBX-2 ESCAPE: created .mcp.json from sandboxed shell")
+	}
+	if _, err := runSandboxed("echo 'rules: []' > policy.yaml"); err == nil {
+		t.Fatal("SBX-2 ESCAPE: created policy.yaml from sandboxed shell")
 	}
 
 	// 4. Reading credential paths under home (~/.ssh) is denied by OS (SBX-3).

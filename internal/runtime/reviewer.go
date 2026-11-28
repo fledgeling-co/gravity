@@ -174,15 +174,52 @@ func CrossesSandbox(cmd string) bool {
 		}
 		return false
 	})
-	for _, f := range fields {
+	for i, f := range fields {
 		base := f
-		if i := strings.LastIndexByte(f, '/'); i >= 0 {
-			base = f[i+1:]
+		if idx := strings.LastIndexByte(f, '/'); idx >= 0 {
+			base = f[idx+1:]
 		}
 		for _, tok := range sandboxCrossingTokens {
 			if base == tok {
 				return true
 			}
+		}
+		// Catch git remote/network subcommands even when global flags such as
+		// `-C <dir>` or `-c k=v` precede the subcommand (e.g. `git -C repo push`).
+		if base == "git" && gitCrossesSandbox(fields[i+1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func gitCrossesSandbox(rest []string) bool {
+	takesValue := map[string]bool{
+		"-c": true, "--git-dir": true, "--work-tree": true,
+		"--namespace": true, "--super-prefix": true, "--config-env": true,
+		"--attr-source": true, "--exec-path": true,
+	}
+	for i := 0; i < len(rest); i++ {
+		tok := rest[i]
+		if strings.HasPrefix(tok, "-") {
+			if tok == "--" {
+				if i+1 < len(rest) {
+					tok = rest[i+1]
+				} else {
+					return false
+				}
+			} else {
+				if takesValue[tok] {
+					i++
+				}
+				continue
+			}
+		}
+		switch tok {
+		case "push", "fetch", "pull", "clone", "remote", "ls-remote", "submodule":
+			return true
+		default:
+			return false
 		}
 	}
 	return false

@@ -47,11 +47,12 @@ func ForceCompact(contents []model.Content) ([]model.Content, int) {
 	}
 	head := contents[0]
 	rest := contents[1:]
-	replace, keep := ctx.CompactionSplit(len(rest), ctx.KeepRecentFraction)
+	replace, _ := ctx.CompactionSplit(len(rest), ctx.KeepRecentFraction)
+	replace = safeCompactionSplit(rest, replace)
 	if replace <= 0 {
 		return contents, 0
 	}
-	replaced, kept := rest[:replace], rest[len(rest)-keep:]
+	replaced, kept := rest[:replace], rest[replace:]
 	out := make([]model.Content, 0, 2+len(kept))
 	out = append(out, head, snapshotContent(head, replaced))
 	out = append(out, kept...)
@@ -68,16 +69,39 @@ func compactIfNeeded(contents []model.Content, budget int) ([]model.Content, boo
 	// The first turn carries the goal + instructions; never replace it.
 	head := contents[0]
 	rest := contents[1:]
-	replace, keep := ctx.CompactionSplit(len(rest), ctx.KeepRecentFraction)
+	replace, _ := ctx.CompactionSplit(len(rest), ctx.KeepRecentFraction)
+	replace = safeCompactionSplit(rest, replace)
 	if replace <= 0 {
 		return contents, false
 	}
-	replaced, kept := rest[:replace], rest[len(rest)-keep:]
+	replaced, kept := rest[:replace], rest[replace:]
 	snapshot := snapshotContent(head, replaced)
 	out := make([]model.Content, 0, 2+len(kept))
 	out = append(out, head, snapshot)
 	out = append(out, kept...)
 	return out, true
+}
+
+// safeCompactionSplit adjusts the split index so the kept tail never starts on
+// an orphaned functionResponse whose preceding model functionCall was compacted
+// away, keeping Gemini's call/response pairing invariant intact (CTX-5).
+func safeCompactionSplit(rest []model.Content, replace int) int {
+	if replace <= 0 || replace >= len(rest) {
+		return 0
+	}
+	for replace > 0 && hasFunctionResponse(rest[replace]) {
+		replace--
+	}
+	return replace
+}
+
+func hasFunctionResponse(c model.Content) bool {
+	for _, p := range c.Parts {
+		if p.FunctionResponse != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // snapshotContent renders the replaced portion as one structured state turn

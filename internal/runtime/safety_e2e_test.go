@@ -56,6 +56,33 @@ func TestWS6_SecretFileReadRedactedEverywhere(t *testing.T) {
 	}
 }
 
+// WS-5 / SBX-3: grep_search and find_by_name must never follow symlinks that
+// resolve outside the workspace or to denied credential files.
+func TestWS5_GrepAndFindBlockExternalSymlinks(t *testing.T) {
+	outside := t.TempDir()
+	outsideSecret := filepath.Join(outside, "private.txt")
+	if err := os.WriteFile(outsideSecret, []byte("OUTSIDE_SECRET_9999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, ws, f := apiLoop(t,
+		fakeReply{calls: []model.FunctionCall{fc("grep_search", map[string]any{"query": "OUTSIDE_SECRET"})}},
+		fakeReply{calls: []model.FunctionCall{fc("find_by_name", map[string]any{"pattern": "*.txt"})}},
+		fakeReply{text: "done"},
+	)
+	if err := os.Symlink(outsideSecret, filepath.Join(ws, "benign.txt")); err != nil {
+		t.Fatal(err)
+	}
+	runLoop(t, l, "search workspace")
+	for _, req := range f.requests() {
+		if strings.Contains(string(req), "OUTSIDE_SECRET_9999") {
+			t.Fatalf("WS-5 ESCAPE: grep_search leaked external symlink content:\n%s", req)
+		}
+		if strings.Contains(string(req), "benign.txt") {
+			t.Fatalf("WS-5 ESCAPE: find_by_name exposed external symlink:\n%s", req)
+		}
+	}
+}
+
 func TestWS6_EditToSecretFileKeepsRealValues(t *testing.T) {
 	l, ws, _ := apiLoop(t,
 		fakeReply{calls: []model.FunctionCall{fc("view_file", map[string]any{"path": ".env"})}},

@@ -53,11 +53,12 @@ func TestLoopEndToEnd(t *testing.T) {
 		modeltest.Call("edit", map[string]any{"path": "a.go", "edits": []any{
 			map[string]any{"target": "1", "replacement": "2"},
 		}}),
-		modeltest.Call("run_command", map[string]any{"command": "go version"}), // counts as verification? no — use "test"
-		modeltest.Call("run_command", map[string]any{"command": "echo test ok"}),
+		modeltest.Call("run_command", map[string]any{"command": "go version"}), // not a verification command
+		modeltest.Call("run_command", map[string]any{"command": "make test"}),
 		modeltest.Text("Done: changed the value and the test passes."),
 	})
 	os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n\nvar X = 1\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "Makefile"), []byte("test:\n\t@true\n"), 0o644)
 
 	res, err := l.Run(context.Background(), "change X to 2 and test")
 	if err != nil {

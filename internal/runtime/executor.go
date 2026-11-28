@@ -430,11 +430,21 @@ func (e *Executor) grep(args map[string]any) ToolResult {
 		if d.IsDir() {
 			return nil
 		}
-		data, err := os.ReadFile(p)
+		// Resolve symlinks on every candidate file so a benignly named symlink
+		// cannot pull external or credential files (SBX-3, WS-5) into grep output.
+		real, rerr := e.WS.Resolve(p)
+		if rerr != nil || sandbox.ReadDenied(real, e.Home) {
+			return nil
+		}
+		fi, serr := os.Stat(real)
+		if serr != nil || !fi.Mode().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(real)
 		if err != nil || workspace.IsBinary(data) {
 			return nil
 		}
-		secret := workspace.IsSecretFile(d.Name())
+		secret := workspace.IsSecretFile(d.Name()) || workspace.IsSecretFile(filepath.Base(real))
 		for ln, line := range strings.Split(string(data), "\n") {
 			if secret {
 				line = workspace.RedactSecretFileContent(line) // WS-6: grep sees no values either
@@ -481,6 +491,10 @@ func (e *Executor) findByName(args map[string]any) ToolResult {
 			return nil
 		}
 		if d.IsDir() {
+			return nil
+		}
+		real, rerr := e.WS.Resolve(p)
+		if rerr != nil || sandbox.ReadDenied(real, e.Home) {
 			return nil
 		}
 		if ok, _ := filepath.Match(pattern, filepath.Base(p)); ok {

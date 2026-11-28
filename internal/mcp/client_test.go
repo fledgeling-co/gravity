@@ -2,10 +2,15 @@ package mcp
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/lprhodes/gravity/internal/sandbox"
 )
 
 // EXT-1: the MCP client initializes, lists and calls tools over stdio.
@@ -52,5 +57,98 @@ func TestStdioClientSkipsUnsolicitedNotifications(t *testing.T) {
 	out, isErr, err := c.Call(ctx, "echo", map[string]any{"text": "still-in-sync"})
 	if err != nil || isErr || out != "echo: still-in-sync" {
 		t.Fatalf("call after notification = %q isErr=%v err=%v", out, isErr, err)
+	}
+}
+
+// Cancelling a slow RPC and immediately issuing another must never race on
+// bufio.Reader or hand the delayed reply to the second caller.
+func TestStdioClientCancelThenReuseRace(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "fakemcp")
+	if out, err := exec.Command("go", "build", "-o", bin, "./testdata/fakemcp").CombinedOutput(); err != nil {
+		t.Fatalf("build fakemcp: %v\n%s", err, out)
+	}
+	initCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := DialStdio(initCtx, bin, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	// Issue a slow call whose context expires before fakemcp finishes.
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer shortCancel()
+	if _, _, err := c.Call(shortCtx, "echo", map[string]any{"text": "stale-first", "delay_ms": 200}); err == nil {
+		t.Fatal("expected first call to cancel")
+	}
+
+	// Immediately issue a second call; the delayed reply for #1 must be discarded
+	// and #2 must receive its exact own response with zero data race.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel2()
+	out, isErr, err := c.Call(ctx2, "echo", map[string]any{"text": "fresh-second"})
+	if err != nil || isErr || out != "echo: fresh-second" {
+		t.Fatalf("second call after cancel = %q isErr=%v err=%v, want \"echo: fresh-second\"", out, isErr, err)
+	}
+}
+
+// SBX-6: stdio MCP servers refuse to spawn when commands are disallowed, strip
+// Gravity's ambient API keys, and run inside the OS sandbox (cannot read ~/.ssh).
+func TestDialServerSandboxedEnforcesSBX6(t *testing.T) {
+	sc := ServerConfig{Name: "demo", Transport: Stdio, Command: "/bin/echo"}
+	if _, err := DialServerSandboxed(context.Background(), sc, nil, SandboxOptions{
+		Enforce: true,
+		Outcome: sandbox.Outcome{State: sandbox.StateNone, CommandsAllowed: false},
+	}); err == nil {
+		t.Fatal("expected SBX-6 refusal when CommandsAllowed=false")
+	}
+
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	if _, err := exec.LookPath("sandbox-exec"); err != nil {
+		t.Skip("sandbox-exec not present")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(base, "fakemcp")
+	if out, err := exec.Command("go", "build", "-o", bin, "./testdata/fakemcp").CombinedOutput(); err != nil {
+		t.Fatalf("build fakemcp: %v\n%s", err, out)
+	}
+	ws := filepath.Join(base, "ws")
+	fakeHome := filepath.Join(base, "home")
+	os.MkdirAll(ws, 0o755)
+	os.MkdirAll(filepath.Join(fakeHome, ".ssh"), 0o700)
+	secretFile := filepath.Join(fakeHome, ".ssh", "id_ed25519")
+	os.WriteFile(secretFile, []byte("MCP-SSH-SECRET"), 0o600)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := DialServerSandboxed(ctx, ServerConfig{
+		Name: "demo", Transport: Stdio, Command: bin,
+	}, []string{"GEMINI_API_KEY=secret-api-key", "PATH=/usr/bin:/bin"}, SandboxOptions{
+		Enforce:   true,
+		Outcome:   sandbox.Outcome{State: sandbox.StateBwrap, CommandsAllowed: true},
+		Workspace: ws,
+		Home:      fakeHome,
+	})
+	if err != nil {
+		t.Fatalf("sandboxed DialServerSandboxed failed: %v", err)
+	}
+	defer c.Close()
+
+	// Normal echo works inside the sandbox.
+	if out, isErr, err := c.Call(ctx, "echo", map[string]any{"text": "sandboxed-ok"}); err != nil || isErr || out != "echo: sandboxed-ok" {
+		t.Fatalf("sandboxed echo = %q isErr=%v err=%v", out, isErr, err)
+	}
+	// Ambient GEMINI_API_KEY is stripped from the child env.
+	if out, _, err := c.Call(ctx, "echo", map[string]any{"env_key": "GEMINI_API_KEY"}); err != nil || out != "" {
+		t.Fatalf("ambient GEMINI_API_KEY leaked to stdio MCP child: %q err=%v", out, err)
+	}
+	// Reading ~/.ssh/id_ed25519 is denied by macOS Seatbelt.
+	if out, isErr, err := c.Call(ctx, "echo", map[string]any{"read_path": secretFile}); err == nil && (!isErr || strings.Contains(out, "MCP-SSH-SECRET")) {
+		t.Fatalf("SBX-6 ESCAPE: stdio MCP child read %s: isErr=%v out=%q", secretFile, isErr, out)
 	}
 }

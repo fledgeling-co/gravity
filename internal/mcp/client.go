@@ -75,12 +75,21 @@ func callResultText(r toolCallResult) string {
 
 // --- stdio client ---
 
+type rpcOutcome struct {
+	raw json.RawMessage
+	err error
+}
+
 type stdioClient struct {
-	cmd  *exec.Cmd
-	in   io.WriteCloser
-	out  *bufio.Reader
-	mu   sync.Mutex
-	next int
+	cmd       *exec.Cmd
+	in        io.WriteCloser
+	writeMu   sync.Mutex
+	pendingMu sync.Mutex
+	next      int
+	pending   map[int]chan rpcOutcome
+	closedErr error
+	closeOnce sync.Once
+	readDone  chan struct{}
 }
 
 // DialStdio spawns an MCP server process and performs the initialize handshake.
@@ -99,7 +108,13 @@ func DialStdio(ctx context.Context, command string, args []string, env []string)
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start mcp server %q: %w", command, err)
 	}
-	c := &stdioClient{cmd: cmd, in: in, out: bufio.NewReaderSize(out, 1<<20)}
+	c := &stdioClient{
+		cmd:      cmd,
+		in:       in,
+		pending:  map[int]chan rpcOutcome{},
+		readDone: make(chan struct{}),
+	}
+	go c.readLoop(bufio.NewReaderSize(out, 1<<20))
 	if _, err := c.rpc(ctx, "initialize", map[string]any{
 		"protocolVersion": "2025-06-18",
 		"capabilities":    map[string]any{},
@@ -112,52 +127,101 @@ func DialStdio(ctx context.Context, command string, args []string, env []string)
 	return c, nil
 }
 
+// readLoop is the sole reader on stdout, routing JSON-RPC replies by request ID
+// and discarding unsolicited notifications or replies to cancelled calls so
+// cancelling one call never leaves a competing ReadBytes goroutine behind.
+func (c *stdioClient) readLoop(r *bufio.Reader) {
+	defer close(c.readDone)
+	for {
+		raw, err := r.ReadBytes('\n')
+		if err != nil {
+			c.failPending(err)
+			return
+		}
+		var resp rpcResponse
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			continue
+		}
+		// Skip unsolicited JSON-RPC notifications (e.g. notifications/tools/list_changed)
+		// so they never corrupt or desync calls (EXT-4).
+		if resp.ID == nil {
+			continue
+		}
+		c.pendingMu.Lock()
+		ch, ok := c.pending[*resp.ID]
+		if ok {
+			delete(c.pending, *resp.ID)
+		}
+		c.pendingMu.Unlock()
+		if !ok {
+			continue // reply arrived after caller cancelled
+		}
+		if resp.Error != nil {
+			ch <- rpcOutcome{err: fmt.Errorf("mcp error (%d): %s", resp.Error.Code, resp.Error.Message)}
+		} else {
+			ch <- rpcOutcome{raw: resp.Result}
+		}
+	}
+}
+
+func (c *stdioClient) failPending(err error) {
+	if err == nil {
+		err = io.EOF
+	}
+	c.pendingMu.Lock()
+	if c.closedErr == nil {
+		c.closedErr = err
+	}
+	for id, ch := range c.pending {
+		ch <- rpcOutcome{err: c.closedErr}
+		delete(c.pending, id)
+	}
+	c.pendingMu.Unlock()
+}
+
 func (c *stdioClient) rpc(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.next++
-	reqID := c.next
-	req := rpcRequest{JSONRPC: "2.0", ID: reqID, Method: method, Params: params}
-	line, _ := json.Marshal(req)
-	if _, err := c.in.Write(append(line, '\n')); err != nil {
+	ch := make(chan rpcOutcome, 1)
+	c.pendingMu.Lock()
+	if c.closedErr != nil {
+		err := c.closedErr
+		c.pendingMu.Unlock()
 		return nil, err
 	}
-	type result struct {
-		raw []byte
-		err error
+	c.next++
+	reqID := c.next
+	c.pending[reqID] = ch
+	c.pendingMu.Unlock()
+
+	req := rpcRequest{JSONRPC: "2.0", ID: reqID, Method: method, Params: params}
+	line, _ := json.Marshal(req)
+	c.writeMu.Lock()
+	_, werr := c.in.Write(append(line, '\n'))
+	c.writeMu.Unlock()
+	if werr != nil {
+		c.pendingMu.Lock()
+		delete(c.pending, reqID)
+		c.pendingMu.Unlock()
+		return nil, werr
 	}
-	for {
-		done := make(chan result, 1)
-		go func() {
-			b, err := c.out.ReadBytes('\n')
-			done <- result{b, err}
-		}()
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case r := <-done:
-			if r.err != nil {
-				return nil, r.err
-			}
-			var resp rpcResponse
-			if err := json.Unmarshal(r.raw, &resp); err != nil {
-				return nil, err
-			}
-			// Skip unsolicited JSON-RPC notifications (e.g. notifications/tools/list_changed)
-			// or responses to a different request ID so they never corrupt or desync calls (EXT-4).
-			if resp.ID == nil || *resp.ID != reqID {
-				continue
-			}
-			if resp.Error != nil {
-				return nil, fmt.Errorf("mcp %s: %s", method, resp.Error.Message)
-			}
-			return resp.Result, nil
+
+	select {
+	case <-ctx.Done():
+		c.pendingMu.Lock()
+		delete(c.pending, reqID)
+		c.pendingMu.Unlock()
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.err != nil {
+			return nil, fmt.Errorf("mcp %s: %w", method, res.err)
 		}
+		return res.raw, nil
 	}
 }
 
 func (c *stdioClient) notify(method string, params any) error {
 	line, _ := json.Marshal(rpcRequest{JSONRPC: "2.0", Method: method, Params: params})
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	_, err := c.in.Write(append(line, '\n'))
 	return err
 }
@@ -187,10 +251,14 @@ func (c *stdioClient) Call(ctx context.Context, name string, args map[string]any
 }
 
 func (c *stdioClient) Close() error {
-	c.in.Close()
-	if c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
-	}
+	c.closeOnce.Do(func() {
+		_ = c.in.Close()
+		if c.cmd.Process != nil {
+			_ = c.cmd.Process.Kill()
+		}
+		_ = c.cmd.Wait()
+		<-c.readDone
+	})
 	return nil
 }
 

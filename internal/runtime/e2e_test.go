@@ -300,15 +300,65 @@ func TestE2E_WriteWithoutVerifyIsUnverified(t *testing.T) {
 func TestE2E_WriteThenVerifyIsDone(t *testing.T) {
 	l, ws, _ := apiLoop(t,
 		fakeReply{calls: []model.FunctionCall{fc("write_to_file", map[string]any{"path": "note.txt", "content": "hi"})}},
-		fakeReply{calls: []model.FunctionCall{fc("run_command", map[string]any{"command": "echo running tests"})}},
+		fakeReply{calls: []model.FunctionCall{fc("run_command", map[string]any{"command": "make test"})}},
 		fakeReply{text: "done, tests pass"},
 	)
+	if err := os.WriteFile(filepath.Join(ws, "Makefile"), []byte("test:\n\t@true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	res := runLoop(t, l, "write and verify")
 	if res.Outcome != outcome.Done {
-		t.Fatalf("outcome = %q, want done (edit then a verification command)", res.Outcome)
+		t.Fatalf("outcome = %q, want done (edit then a passing verification command)", res.Outcome)
 	}
 	if _, err := os.Stat(filepath.Join(ws, "note.txt")); err != nil {
 		t.Fatalf("note.txt missing: %v", err)
+	}
+}
+
+func TestE2E_FailedOrFakeVerificationStaysUnverified(t *testing.T) {
+	// A failing verification command must not satisfy the completion gate (LOOP-6).
+	l1, ws1, _ := apiLoop(t,
+		fakeReply{calls: []model.FunctionCall{fc("write_to_file", map[string]any{"path": "note.txt", "content": "hi"})}},
+		fakeReply{calls: []model.FunctionCall{fc("run_command", map[string]any{"command": "make test"})}},
+		fakeReply{text: "done"},
+	)
+	if err := os.WriteFile(filepath.Join(ws1, "Makefile"), []byte("test:\n\t@exit 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := runLoop(t, l1, "write and run failing test"); res.Outcome != outcome.DoneUnverified {
+		t.Fatalf("failed verification outcome = %q, want done_unverified", res.Outcome)
+	}
+
+	// A benign command containing the word "test" (`echo running tests`) must not verify.
+	l2, _, _ := apiLoop(t,
+		fakeReply{calls: []model.FunctionCall{fc("write_to_file", map[string]any{"path": "note.txt", "content": "hi"})}},
+		fakeReply{calls: []model.FunctionCall{fc("run_command", map[string]any{"command": "echo running tests"})}},
+		fakeReply{text: "done"},
+	)
+	if res := runLoop(t, l2, "write and echo"); res.Outcome != outcome.DoneUnverified {
+		t.Fatalf("echo running tests outcome = %q, want done_unverified", res.Outcome)
+	}
+}
+
+func TestE2E_DeclinedApprovalLeavesBalancedHistory(t *testing.T) {
+	l, _, _ := apiLoop(t,
+		fakeReply{calls: []model.FunctionCall{fc("write_to_file", map[string]any{"path": "x.txt", "content": "hi"})}},
+	)
+	l.Mode = ModeAsk
+	l.Approve = func(model.FunctionCall) bool { return false }
+	res := runLoop(t, l, "write x.txt")
+	if res.Outcome != outcome.NeedsApproval {
+		t.Fatalf("outcome = %q, want needs_approval", res.Outcome)
+	}
+	// History must not end with an unanswered FunctionCall that breaks the next turn or /resume.
+	for i, c := range l.History {
+		for _, p := range c.Parts {
+			if p.IsCall() {
+				if i+1 >= len(l.History) || !hasFunctionResponse(l.History[i+1]) {
+					t.Fatalf("unanswered FunctionCall left in l.History[%d] after declined approval", i)
+				}
+			}
+		}
 	}
 }
 

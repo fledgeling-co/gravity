@@ -158,17 +158,88 @@ type Result struct {
 	Err error
 }
 
-// verificationCommands names a run_command invocation that counts as verification
-// for the completion gate (LOOP-6): a build, test or type-check.
 // IsVerification reports whether a command counts as verification for the
-// completion gate (LOOP-6): a build, test or type-check.
+// completion gate (LOOP-6): an actual build, test, lint or type-check command,
+// not an arbitrary shell command whose arguments happen to contain the word
+// "test" (such as `echo running tests`).
 func IsVerification(command string) bool { return isVerification(command) }
 
 func isVerification(command string) bool {
-	c := strings.ToLower(command)
-	for _, v := range []string{"test", "build", "vet", "lint", "typecheck", "tsc", "go test", "pytest", "make"} {
-		if strings.Contains(c, v) {
+	// Split simple compound commands on &&, ||, ;, |, newlines and inspect each
+	// segment's executable + subcommand tokens.
+	segments := strings.FieldsFunc(command, func(r rune) bool {
+		return r == ';' || r == '|' || r == '&' || r == '\n'
+	})
+	for _, seg := range segments {
+		if segmentIsVerification(strings.Fields(seg)) {
 			return true
+		}
+	}
+	return false
+}
+
+func segmentIsVerification(fields []string) bool {
+	// Skip leading env assignments (FOO=bar) and common benign wrappers (env, time, timeout).
+	i := 0
+	for i < len(fields) {
+		tok := fields[i]
+		if strings.Contains(tok, "=") && !strings.HasPrefix(tok, "-") {
+			i++
+			continue
+		}
+		base := strings.ToLower(tok)
+		if idx := strings.LastIndexByte(base, '/'); idx >= 0 {
+			base = base[idx+1:]
+		}
+		if base == "env" || base == "time" || base == "nice" {
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(fields) {
+		return false
+	}
+	cmd := strings.ToLower(fields[i])
+	if idx := strings.LastIndexByte(cmd, '/'); idx >= 0 {
+		cmd = cmd[idx+1:]
+	}
+	rest := fields[i+1:]
+	sub := ""
+	if len(rest) > 0 {
+		sub = strings.ToLower(rest[0])
+	}
+	switch cmd {
+	case "pytest", "jest", "vitest", "mocha", "rspec", "ctest", "tsc",
+		"eslint", "golangci-lint", "staticcheck", "mypy", "ruff", "flake8", "pyright", "tsgo":
+		return true
+	case "make", "cmake":
+		return true
+	case "go":
+		return sub == "test" || sub == "build" || sub == "vet"
+	case "cargo":
+		return sub == "test" || sub == "build" || sub == "check" || sub == "clippy"
+	case "npm", "pnpm", "yarn", "bun":
+		if sub == "test" || sub == "build" || sub == "lint" || sub == "typecheck" || sub == "check" || sub == "verify" {
+			return true
+		}
+		if sub == "run" && len(rest) > 1 {
+			s2 := strings.ToLower(rest[1])
+			return s2 == "test" || s2 == "build" || s2 == "lint" || s2 == "typecheck" || s2 == "check" || s2 == "verify" ||
+				strings.HasPrefix(s2, "test:") || strings.HasPrefix(s2, "verify:")
+		}
+	case "python", "python3":
+		if sub == "-m" && len(rest) > 1 {
+			mod := strings.ToLower(rest[1])
+			return mod == "pytest" || mod == "unittest" || mod == "mypy" || mod == "ruff" || mod == "flake8"
+		}
+	case "mvn", "mvnw", "gradle", "gradlew":
+		return sub == "test" || sub == "verify" || sub == "check" || sub == "compile" || sub == "build"
+	case "dotnet", "swift", "zig", "bazel", "just":
+		return sub == "test" || sub == "build" || sub == "check"
+	case "npx":
+		if sub != "" {
+			return segmentIsVerification(rest)
 		}
 	}
 	return false
@@ -347,6 +418,7 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 		}
 		if loopNote != "" {
 			if l.corrections > 0 {
+				contents = dropUnansweredCalls(contents)
 				return l.end(outcome.Stalled, loopNote, finalText), nil
 			}
 			l.corrections++
@@ -356,8 +428,10 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 		// Dispatch: consecutive read-only calls run together, writes in order (LOOP-2).
 		responses, needs := l.dispatch(ctx, calls)
 		if needs != "" {
-			// A call needed approval and none was available (headless): stop with the
-			// exact action rather than executing it (§7.2, §12.2).
+			// A call needed approval and none was available (or the user declined):
+			// strip the unanswered functionCall turn from history before returning
+			// so the next prompt or /resume never resends an unpaired call to Gemini.
+			contents = dropUnansweredCalls(contents)
 			return l.end(outcome.NeedsApproval, needs, finalText), nil
 		}
 		// Per-turn notes go after the tool results, in the same turn, and stay
@@ -659,7 +733,6 @@ func (l *Loop) execute(ctx context.Context, group []*toolRun) {
 func (l *Loop) finish(ctx context.Context, tr *toolRun) model.Part {
 	c := tr.call
 	if !tr.done {
-		l.noteGate(c)
 		// post_tool hook (EXT-9): observe the result; a block is surfaced to the model.
 		if l.Hooks != nil && l.Hooks.Any() {
 			d := l.Hooks.Run(ctx, ext.PostTool, ext.HookInput{
@@ -668,6 +741,7 @@ func (l *Loop) finish(ctx context.Context, tr *toolRun) model.Part {
 				tr.res = ToolResult{Output: "flagged by a post_tool hook: " + d.Output, IsError: true}
 			}
 		}
+		l.noteGate(c, tr.res)
 		l.record(session.EventToolResult, map[string]any{"name": c.Name, "ok": !tr.res.IsError, "bytes": len(tr.res.Output)})
 		if l.OnTool != nil {
 			l.OnTool(c.Name, !tr.res.IsError)
@@ -713,9 +787,37 @@ func summarizeArgs(args map[string]any) string {
 	return ""
 }
 
-// noteGate updates the completion gate (LOOP-6): an edit makes the run need a
-// verification before it can finish done; a verification command clears it.
-func (l *Loop) noteGate(c model.FunctionCall) {
+// dropUnansweredCalls removes any FunctionCall parts from the trailing model
+// turn (dropping the turn entirely if no text remains) so an early exit before
+// tool responses never leaves an unanswered functionCall in persisted history.
+func dropUnansweredCalls(contents []model.Content) []model.Content {
+	if len(contents) == 0 {
+		return contents
+	}
+	last := contents[len(contents)-1]
+	if last.Role != model.RoleModel {
+		return contents
+	}
+	var kept []model.Part
+	for _, p := range last.Parts {
+		if !p.IsCall() {
+			kept = append(kept, p)
+		}
+	}
+	if len(kept) == 0 {
+		return contents[:len(contents)-1]
+	}
+	out := append([]model.Content{}, contents[:len(contents)-1]...)
+	return append(out, model.Content{Role: last.Role, Parts: kept})
+}
+
+// noteGate updates the completion gate (LOOP-6): a successful edit makes the
+// run need verification before it can finish done; only a successful
+// verification command clears it.
+func (l *Loop) noteGate(c model.FunctionCall, res ToolResult) {
+	if res.IsError {
+		return
+	}
 	switch c.Name {
 	case "edit", "write_to_file":
 		l.gate.RecordEdit()

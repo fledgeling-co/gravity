@@ -13,37 +13,58 @@ import (
 	"github.com/lprhodes/gravity/internal/mcp"
 	"github.com/lprhodes/gravity/internal/outcome"
 	"github.com/lprhodes/gravity/internal/runtime"
+	"github.com/lprhodes/gravity/internal/sandbox"
 )
 
-// mcpConfigPath is the MCP server config: the repo's .gravity/mcp.json when
-// present (per-project servers), else the global one under the config dir.
+// mcpConfigPath returns the trusted user MCP config under the config dir.
+// Untrusted repository `.gravity/mcp.json` files are never auto-loaded or
+// allowed to replace the user's config, because stdio MCP entries spawn local
+// executables (SBX-6, trust boundary).
 func mcpConfigPath() string {
-	if cwd, err := os.Getwd(); err == nil {
-		repo := filepath.Join(config.RepoOverrideDir(cwd), "mcp.json")
-		if _, err := os.Stat(repo); err == nil {
-			return repo
-		}
-	}
-	return filepath.Join(config.ConfigDir(), "mcp.json")
+	return globalMCPConfigPath()
 }
 
 // globalMCPConfigPath is where `gty mcp add/remove` writes (the global config).
 func globalMCPConfigPath() string { return filepath.Join(config.ConfigDir(), "mcp.json") }
 
 // buildEnvironment composes the MCP servers, skills and hooks a run should see
-// from the MCP config and every installed plugin (§15.2). When marketplace
-// auto-update is on, git-backed marketplaces are pulled first so a run uses the
-// current plugin versions. The caller closes the returned environment.
+// from the trusted user MCP config and every installed plugin (§15.2). Stdio
+// MCP servers run under the active OS sandbox (SBX-6). The caller closes the
+// returned environment.
 func buildEnvironment(cwd string) *runtime.Environment {
+	if cwd != "" {
+		repoMCP := filepath.Join(config.RepoOverrideDir(cwd), "mcp.json")
+		if _, err := os.Stat(repoMCP); err == nil {
+			fmt.Fprintf(os.Stderr, "gty: ignoring untrusted repo MCP config %s (add trusted servers explicitly with gty mcp add)\n", repoMCP)
+		}
+	}
 	store, _ := openPluginStore()
 	if store != nil && store.AutoUpdate {
 		uctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		_, _ = store.Update(uctx) // best-effort; a failed pull leaves the cached clone in place
+		if _, uerr := store.Update(uctx); uerr != nil && diagLog != nil {
+			diagLog.Info("marketplace auto-update failed", map[string]string{"error": uerr.Error()})
+		}
 		cancel()
+	}
+	home, _ := os.UserHomeDir()
+	ws := cwd
+	if ws != "" {
+		if real, err := filepath.EvalSymlinks(ws); err == nil {
+			ws = real
+		}
+	}
+	st, refusal := runtime.DecideSandbox(setting("sandbox.mode"))
+	pol := loadPolicy(cwd)
+	sbxOpts := mcp.SandboxOptions{
+		Enforce:   true,
+		Outcome:   sandbox.Outcome{State: st, CommandsAllowed: refusal == nil},
+		Workspace: ws,
+		Home:      home,
+		Network:   networkFor(pol),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return runtime.AssembleEnvironment(ctx, cwd, mcpConfigPath(), store, os.Environ())
+	return runtime.AssembleEnvironmentWithSandbox(ctx, cwd, mcpConfigPath(), store, os.Environ(), sbxOpts)
 }
 
 // allModelDecls is every extra function declaration sent to the model beyond the

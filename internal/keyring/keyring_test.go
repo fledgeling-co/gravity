@@ -3,6 +3,7 @@ package keyring
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"testing"
 )
 
@@ -36,9 +37,34 @@ func TestServiceIsGravityOwned(t *testing.T) {
 }
 
 // A secret with quotes/backslashes is quoted intact for security(1), and never
-// passed in argv (Set writes it to stdin).
+// passed in argv (Set writes it to stdin). Control characters (\r, \n, \x00)
+// are rejected so a value cannot inject a second command into `security -i`.
 func TestSecQuote(t *testing.T) {
 	if secQuote(`a"b\c`) != `"a\"b\\c"` {
 		t.Errorf("secQuote wrong: %s", secQuote(`a"b\c`))
+	}
+	for _, bad := range []string{"tok\nadd-generic-password", "tok\rline", "tok\x00nul"} {
+		if err := validateSecFields(Service, "me@x", bad); err == nil {
+			t.Errorf("validateSecFields should reject %q", bad)
+		}
+		if err := (macKeyring{}).Set(context.Background(), Service, "me@x", bad); err == nil {
+			t.Errorf("macKeyring.Set should reject control char in %q", bad)
+		}
+	}
+}
+
+func TestClassifyLinuxGetError(t *testing.T) {
+	// Missing binary must NOT be disguised as ErrNotFound.
+	if err := classifyLinuxGetError("", "", exec.ErrNotFound); errors.Is(err, ErrNotFound) {
+		t.Errorf("missing secret-tool binary mapped to ErrNotFound: %v", err)
+	}
+	// Exit 1 with empty stdout AND empty stderr is genuinely not found.
+	exit1 := exec.Command("sh", "-c", "exit 1").Run()
+	if err := classifyLinuxGetError("", "", exit1); !errors.Is(err, ErrNotFound) {
+		t.Errorf("clean exit-1 empty lookup should map to ErrNotFound, got %v", err)
+	}
+	// Exit 1 with non-empty stderr (e.g. D-Bus/locked keyring error) must propagate.
+	if err := classifyLinuxGetError("", "Cannot autolaunch D-Bus", exit1); errors.Is(err, ErrNotFound) {
+		t.Errorf("D-Bus error should not map to ErrNotFound: %v", err)
 	}
 }

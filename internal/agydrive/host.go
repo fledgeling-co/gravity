@@ -35,6 +35,10 @@ type GatedHost struct {
 	// running a tool call that needs approval (TUI-10, POL-4/6). When nil
 	// (headless driving), NeedsApproval is refused immediately.
 	Approve func(ctx context.Context, call model.FunctionCall) bool
+	// Reviewer, when non-nil, evaluates auto-mode shell commands that cross or
+	// lack a full OS sandbox (POL-3/5), matching Loop.Reviewer.
+	Reviewer  func(ctx context.Context, call model.FunctionCall) (policy.Review, error)
+	ReviewAll bool
 
 	declared map[string]bool
 }
@@ -67,11 +71,42 @@ func (h *GatedHost) Call(ctx context.Context, name string, args map[string]any) 
 		return fmt.Sprintf("refused: %q is not an offered tool", name), true
 	}
 	call := model.FunctionCall{Name: name, Args: args}
-	switch runtime.GateCall(h.Mode, h.Policy, call) {
+	verdict := runtime.GateCall(h.Mode, h.Policy, call)
+	reviewReason := ""
+	if verdict == runtime.Allow && h.Mode == runtime.ModeAuto && name == "run_command" && h.Reviewer != nil {
+		cmd, _ := args["command"].(string)
+		explicitAllow := false
+		if dec, ok := h.Policy.Evaluate(policy.Action{Tool: name, Command: cmd}); ok && dec == policy.Allow {
+			explicitAllow = true
+		}
+		if !explicitAllow && runtime.ShouldReviewAutoCommand(h.Exec, h.ReviewAll, cmd) {
+			rev, rerr := h.Reviewer(ctx, call)
+			dec := policy.FailClosed()
+			if rerr == nil {
+				dec = rev.Decide()
+				reviewReason = rev.Reasoning
+			} else {
+				reviewReason = "auto-mode reviewer unavailable: " + rerr.Error()
+			}
+			switch dec {
+			case policy.Deny:
+				verdict = runtime.Deny
+			case policy.Ask:
+				verdict = runtime.NeedsApproval
+			}
+		}
+	}
+	switch verdict {
 	case runtime.Deny:
+		if reviewReason != "" {
+			return fmt.Sprintf("refused by auto-mode reviewer (POL-3): %s", reviewReason), true
+		}
 		return fmt.Sprintf("refused: %q is not permitted in %s mode or by policy", name, h.Mode), true
 	case runtime.NeedsApproval:
 		if h.Approve == nil || !h.Approve(ctx, call) {
+			if reviewReason != "" {
+				return fmt.Sprintf("refused: %q needs approval (POL-3 reviewer: %s)", name, reviewReason), true
+			}
 			return fmt.Sprintf("refused: %q needs approval (mode, policy, or a destructive command), unavailable while driving agy autonomously; run with permission mode auto and an allowing policy to permit it", name), true
 		}
 	}

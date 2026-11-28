@@ -1,0 +1,120 @@
+{
+  "lang": "en-AU",
+  "title": "Which uncovered Gravity codebase and test gaps carry the highest risk before daily use?",
+  "kicker": "gravity · decision · 28 November 2026",
+  "status": "decided",
+  "decision": {
+    "option": "A",
+    "summary": "Fix the uncovered security, isolation and trust-boundary defects first (and include the four confirmed runtime/protocol defects the panel also cited), backing every fix with an adversarial regression test.",
+    "confidence": "high",
+    "tally": "3 of 3 valid lanes chose A (Astra high, Fable medium, Grok high); Argon (gemini-4-neon-high) failed twice in headless mode and cast no vote"
+  },
+  "why": "All three valid lanes independently chose Option A after reading the Go source and tests, and source inspection verified every cited defect. Cloning an untrusted repository currently lets .gravity/mcp.json replace the user MCP config and spawn unsandboxed stdio processes with full os.Environ() (cmd/gty/mcp_cmd.go:20-27,46; internal/runtime/mcp.go:129-144; internal/mcp/client.go:88), lets .gravity/settings.yaml weaken non-Sensitive controls or bypass positive budgets via -1 (internal/config/config.go:79-93,223-231; cmd/gty/runconfig.go:89), and lets dynamic MCP tools, mcp_invoke, and delegate bypass ask/plan gates and inner-target policy denies (internal/runtime/permission.go:65-81,124; internal/runtime/executor.go:797-810). Additional confirmed trust-boundary holes include grep_search following symlinks outside the workspace (internal/runtime/executor.go:413,433), git global flags and sh -c wrappers evading destructive and policy deny checks (internal/policy/destructive.go:17-20,78-100; internal/policy/rules.go:86; internal/runtime/reviewer.go:155-167), missing POL-3 auto-mode review on drive-agy (internal/agydrive/host.go:70-77), plugin source path traversal (internal/plugins/store.go:129), Seatbelt missing .mcp.json/policy.yaml denies (internal/sandbox/exec.go:35-40), and keyring newline/error-mapping bugs (internal/keyring/keyring.go:88-91,109-111). Alongside those Class A blockers, Fable and Astra also surfaced four concrete Class B defects (declined approval leaving unanswered functionCall in history, compaction splitting call/response pairs, MCP cancel leaving a competing ReadBytes goroutine, and completion verification ignoring tool errors) that belong in the same hardening pass.",
+  "next": [
+    {
+      "action": "Enforce repo trust and OS sandboxing on MCP loading: stop .gravity/mcp.json from silently replacing user MCP config or auto-spawning unsandboxed repo stdio servers, wrap stdio MCP children in the active OS sandbox (SBX-6), and add adversarial tests.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Close permission, policy, and config-narrowing bypasses: classify dynamic MCP tools, mcp_invoke, and delegate non-read (gating mcp_invoke against its inner tool name), mark policy.auto_reviewer/redact.env/tools.web_search/tools.gemini_api/agents.enabled/telemetry Sensitive, reject negative repo budgets, recurse policy.Evaluate into sh -c wrappers, handle git global flags (-C/-c/etc.) plus rebase in IsDestructive and CrossesSandbox, and wire POL-3 auto-mode review onto drive-agy GatedHost.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Close workspace, plugin, sandbox, and keyring boundaries: block out-of-workspace and credential symlinks in grep_search (and find_by_name), reject plugin marketplace source traversal outside the marketplace root, deny .mcp.json and policy.yaml writes in Seatbelt/bwrap, reject newlines in macOS security -i quoting, and distinguish missing items from command failures in Linux secret-tool.",
+      "needs_confirmation": false
+    },
+    {
+      "action": "Fix the four confirmed Class B runtime/protocol bugs alongside Class A: keep functionCall/functionResponse balanced on NeedsApproval decline and across compaction splits, fix stdio MCP cancellation reader races and zombie reaping, and require successful real verification commands in the completion gate.",
+      "needs_confirmation": false
+    }
+  ],
+  "options": [
+    {
+      "id": "A",
+      "label": "Security, isolation and trust-boundary fixes first",
+      "outcome": "chosen",
+      "votes": [
+        "Astra",
+        "Fable",
+        "Grok"
+      ],
+      "reason": "Confirmed defects reach the default subscription and API-key paths and permit unsandboxed code execution, symlink secret reads, and policy or approval bypasses."
+    },
+    {
+      "id": "B",
+      "label": "Runtime, protocol and data-integrity fixes first",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Four real Class B defects (history pairing on decline/compaction, MCP cancel reader race, completion verification) break sessions or accuracy, so they are fixed in the same pass after Class A boundaries."
+    },
+    {
+      "id": "C",
+      "label": "CLI/TUI wiring and low-coverage entry-point hardening first",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Low cmd/gty coverage hides real issues, but the severe entry-point defects (repo MCP loading, negative budget conversion) are trust-boundary bugs owned by Option A."
+    },
+    {
+      "id": "D",
+      "label": "Ship 0.1.0-rc1 as-is",
+      "outcome": "dismissed",
+      "votes": [],
+      "reason": "Ruled out by thirteen verified defects across sandboxing, permissions, policy, config narrowing, and session integrity."
+    }
+  ],
+  "models": [
+    {
+      "name": "Astra",
+      "model": "gpt-6-astra",
+      "verdict": "chose",
+      "option": "A",
+      "position": "High confidence A: symlink escape in grep_search, unsandboxed stdio MCP spawn, MCP/mcp_invoke permission bypass, sh -c policy deny bypass, Seatbelt/in-process write mismatch, negative repo budget bypass, plus MCP cancel race and verification-gate bugs."
+    },
+    {
+      "name": "Fable",
+      "model": "fable",
+      "verdict": "chose",
+      "option": "A",
+      "position": "Medium confidence A: repo .gravity/mcp.json unsandboxed spawn, MCP/delegate classRead bypass, missing drive-agy POL-3 reviewer, non-Sensitive config overrides, plugin .. traversal, git global-flag/rebase gaps, plus two high history-pairing bugs."
+    },
+    {
+      "name": "Grok",
+      "model": "grok-4.7",
+      "verdict": "chose",
+      "option": "A",
+      "position": "High confidence A: repo MCP replacement and unsandboxed spawn, MCP plan-mode bypass, unused MCPAllowed/SBX-6, non-Sensitive safety keys, git -C destructive/CrossesSandbox bypass, plugin traversal, and keyring newline/Linux error bugs."
+    },
+    {
+      "name": "Argon",
+      "model": "gemini-4-neon-high",
+      "verdict": "failed",
+      "position": "Failed twice in headless mode (0 bytes, exit 0) after requesting a shell command auto-denied by agy headless permissions; cast no vote."
+    }
+  ],
+  "evidence": [
+    "cmd/gty/mcp_cmd.go:20-27,46",
+    "internal/runtime/mcp.go:129-144",
+    "internal/mcp/client.go:88,116-156,189-195",
+    "internal/runtime/permission.go:65-81,121-141",
+    "internal/runtime/executor.go:413-436,797-815",
+    "internal/config/config.go:69-93,206-232",
+    "cmd/gty/runconfig.go:79-99",
+    "internal/policy/destructive.go:12-28,78-101",
+    "internal/policy/rules.go:76-103",
+    "internal/runtime/reviewer.go:155-189",
+    "internal/agydrive/host.go:63-94",
+    "cmd/gty/acp_tools.go:60-78",
+    "internal/plugins/store.go:118-144",
+    "internal/sandbox/exec.go:23-58,67-100",
+    "internal/sandbox/network.go:73-85",
+    "internal/keyring/keyring.go:70-116",
+    "internal/runtime/loop.go:167-175,287,357-362,659-675,718-727",
+    "internal/runtime/compaction.go:44-81"
+  ],
+  "made": [
+    "Four model families were briefed with swapped option order (Fable and Argon A-to-D, Astra and Grok D-to-A) and read-only access to /Users/lukerhodes/Dev/gravity.",
+    "Argon (gemini-4-neon-high) returned 0 bytes when headless agy auto-denied a shell command, was re-run once with the same brief, failed identically, and cast no vote.",
+    "Astra, Fable, and Grok agreed 3-0 on Option A with every cited file:line defect independently verified in source before settling in round one; note that the coordinating model shares the Gemini family with the failed Argon lane."
+  ],
+  "source": "docs/decisions/2026-11-28-codebase-and-test-audit-panel/"
+}

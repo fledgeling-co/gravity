@@ -157,6 +157,9 @@ func TestDenyRuleNotBypassable(t *testing.T) {
 		"sudo git push",
 		"VAR=x git push --force",
 		"ls && git push",
+		`sh -c "git push origin main"`,
+		`bash -lc 'git push origin main'`,
+		`eval "git push origin main"`,
 	} {
 		if d, _ := p.Evaluate(Action{Command: c}); d != Deny {
 			t.Errorf("deny bypassed by %q: got %s", c, d)
@@ -177,6 +180,12 @@ func TestWrapperAndFlagBypassesClosed(t *testing.T) {
 		"timeout 5 rm -rf /x",
 		"git push --force-with-lease",
 		"git push origin :release", // delete refspec
+		"git -C . push --force",
+		"git -c a=b reset --hard",
+		"git -C repo clean -fd",
+		"git -C repo branch -D feature",
+		"git rebase main",
+		"git -C repo rebase origin/main",
 		"git branch -d merged",
 		"kill 1234", // any kill
 		"killall node",

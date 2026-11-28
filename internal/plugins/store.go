@@ -126,7 +126,10 @@ func (s *Store) Install(pluginName, marketplaceName string) error {
 	}
 	for _, e := range man.Plugins {
 		if e.Name == pluginName {
-			root := filepath.Join(mk.Path, filepath.Clean(e.Source))
+			root, err := containPath(mk.Path, e.Source)
+			if err != nil {
+				return fmt.Errorf("plugin %q has unsafe source %q: %w", pluginName, e.Source, err)
+			}
 			if _, err := ReadPluginManifest(root); err != nil {
 				return fmt.Errorf("plugin %q has no valid manifest: %w", pluginName, err)
 			}
@@ -200,12 +203,55 @@ func (s *Store) marketplace(name string) (Marketplace, bool) {
 	return Marketplace{}, false
 }
 
+// containPath resolves rel inside base and rejects absolute paths, `..`
+// escapes, and symlinks pointing outside base.
+func containPath(base, rel string) (string, error) {
+	if strings.TrimSpace(rel) == "" {
+		return "", fmt.Errorf("empty source path")
+	}
+	if filepath.IsAbs(rel) {
+		return "", fmt.Errorf("source must be relative to the marketplace root")
+	}
+	baseAbs, err := filepath.Abs(base)
+	if err != nil {
+		return "", err
+	}
+	baseReal := baseAbs
+	if r, err := filepath.EvalSymlinks(baseAbs); err == nil {
+		baseReal = r
+	}
+	cand := filepath.Join(baseAbs, filepath.Clean(rel))
+	if !withinDir(baseAbs, cand) {
+		return "", fmt.Errorf("source escapes marketplace root")
+	}
+	if candReal, err := filepath.EvalSymlinks(cand); err == nil {
+		if !withinDir(baseReal, candReal) {
+			return "", fmt.Errorf("source symlink escapes marketplace root")
+		}
+		return candReal, nil
+	}
+	return cand, nil
+}
+
+func withinDir(base, target string) bool {
+	r, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return r == "." || (r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)))
+}
+
 func gitRepoName(url string) string {
-	base := url
+	base := strings.TrimRight(url, "/")
 	if i := strings.LastIndex(base, "/"); i >= 0 {
 		base = base[i+1:]
 	}
-	return strings.TrimSuffix(base, ".git")
+	base = strings.TrimSuffix(base, ".git")
+	base = filepath.Base(base)
+	if base == "" || base == "." || base == ".." {
+		return "marketplace"
+	}
+	return base
 }
 
 func gitClone(ctx context.Context, url, dest string) error {
