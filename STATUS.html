@@ -456,14 +456,14 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
 <script type="application/json" id="report-data">
 {
  "project": "gravity",
- "updated": "2026-11-28T14:21:00+11:00",
+ "updated": "2026-11-28T14:58:00+11:00",
  "verdict": {
   "token": "done",
-  "number": "20 of 20",
-  "unit": "all local v1 / 0.1.0-rc1 work, 7-panel security/runtime remediation, and live verification complete (benchmarks/evals parked by owner)",
-  "headline": "Local 0.1.0-rc1 hardened and verified — Panel #7 (3-0 Option A) uncovered 13 real security/runtime gaps, all 13 fixed with live adversarial tests (SBX-6 sandboxed MCP/hooks, fail-closed MCP/delegate/policy/config, symlink-safe grep, SBPL raw regex fix, drive-agy POL-3 reviewer, balanced history/compaction, cancel-safe MCP, real verification gate), 43/43 race tests green, 7/7 perf budgets green, and DMG re-notarized (b0b0a50a).",
-  "run_label": "local 0.1.0-rc1 hardened (7 decision panels; benchmarks parked)",
-  "head_sha": "e2df702"
+  "number": "21 of 21",
+  "unit": "all local v1 / 0.1.0-rc1 work, 8 decision panels (including Panels #7 & #8 codebase/runtime audits), and live verification complete (benchmarks/evals parked by owner)",
+  "headline": "Local 0.1.0-rc1 closed and verified — Panel #8 (4-0 unanimous Option A across all 4 lanes) closed every remaining runtime, durability, protocol, and CLI gap (atomic session writes, lock-ordered Open + torn-tail JSONL repair, symlink/history-aware resume, pooled proxy + half-closed CONNECT drain, MCP server-request ID filter + HTTP status/ID checks, concurrent-safe ACP turns + stateful multi-turn ACP/screen-reader, ANSI-safe HiddenCharCount provenance, fail-closed StatePartial/LSP, race-free Plan, space-separated CLI flags, release version ldflags). 43/43 race pkgs green, 0 staticcheck, 7/7 perf budgets green, live multi-turn ACP/screen-reader/MODEL-9 smokes green, gty 0.1.0-rc1 installed, and DMG re-notarized (536b11d5).",
+  "run_label": "local 0.1.0-rc1 hardened & closed (8 decision panels; benchmarks parked)",
+  "head_sha": "bd9e09d"
  },
  "tasks": [
   {
@@ -580,8 +580,8 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "a8e0b9c",
-   "note": "PERF-1 5.87ms/13.88MiB, PERF-2 26.0ms, PERF-3 17.5MiB/1 proc, PERF-4 11.53MiB, PERF-5 0MiB/0 procs, PERF-6 0.67ms p95, PERF-7 10MiB"
+   "version": "bd9e09d",
+   "note": "PERF-1 6.35ms/14.03MiB, PERF-2 43.8ms, PERF-3 17.3MiB/1 proc, PERF-4 10.53MiB, PERF-5 0MiB/0 procs, PERF-6 0.84ms p95, PERF-7 10MiB"
   },
   {
    "id": "Live API-key",
@@ -589,8 +589,8 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "a8e0b9c",
-   "note": "live verified: json/stream-json, stdio MCP (FAKEMCP_NOTIFY=1), EXT-9 pre_tool hook block, policy deny, delegate subagent, gemini_files, validated/bash-only, --attempts=2, --review, --screen-reader, acp, media/research"
+   "version": "bd9e09d",
+   "note": "live verified: json/stream-json, space-separated flags, stateful multi-turn ACP & --screen-reader, stdio MCP (FAKEMCP_NOTIFY=1), EXT-9 pre_tool hook block, policy deny, delegate subagent, gemini_files, validated/bash-only, --attempts=2, --review, media/research"
   },
   {
    "id": "Notarized DMG",
@@ -598,8 +598,8 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "e2df702",
-   "note": "dist/gravity-0.1.0-rc1-darwin-arm64.dmg notarized Accepted (b0b0a50a), stapled, SPDX-2.3 SBOM (22 pkgs), release-check PASS"
+   "version": "bd9e09d",
+   "note": "dist/gravity-0.1.0-rc1-darwin-arm64.dmg (sha256 d79173a2) notarized Accepted (536b11d5), stapled, SPDX-2.3 SBOM, release-check PASS"
   },
   {
    "id": "Bench & Harbor",
@@ -612,12 +612,12 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
   },
   {
    "id": "Decision panels",
-   "title": "Resolve all remaining design/product/audit questions via 7 /decision-panel runs",
+   "title": "Resolve all remaining design/product/audit questions via 8 /decision-panel runs",
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "e2df702",
-   "note": "7 validated HTML decision pages + archived transcripts (19 total in docs/decisions/): trademark, DMG/M0, PERF-1, RC cut, agyident removal (3-1 B), v1 open gaps (3-1 E), codebase & test audit (3-0 A)"
+   "version": "bd9e09d",
+   "note": "8 validated HTML decision pages + archived transcripts (20 total in docs/decisions/): trademark, DMG/M0, PERF-1, RC cut, agyident removal (3-1 B), v1 open gaps (3-1 E), codebase & test audit (3-0 A), final v1 gaps & closure (4-0 A)"
   },
   {
    "id": "Panel #7 audit",
@@ -629,13 +629,22 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "note": "refused untrusted repo .gravity/mcp.json + SBX-6 Seatbelt MCP & hook wrapping; fail-closed MCP/mcp_invoke/delegate gating; Sensitive config keys + reject negative budgets; symlink-safe grep/find; git global flags/rebase/sh -c deny recursion; drive-agy POL-3 reviewer; plugin traversal block; SBPL raw regex fix; keyring CR/LF/Linux error fix; balanced decline/compaction history; cancel-safe MCP reader; real passing verification gate"
   },
   {
+   "id": "Panel #8 closure",
+   "title": "Close all remaining durability, protocol, sandbox, TUI & CLI gaps (Panel #8)",
+   "origin": "planned",
+   "stage": "being checked",
+   "outcome": "done",
+   "version": "bd9e09d",
+   "note": "4-0 unanimous Option A: atomic session writes + lock-ordered Open + torn-tail JSONL repair + symlink/history-aware resume; pooled proxy + half-closed CONNECT drain; MCP server-request ID filter + HTTP status/ID checks; concurrent-safe ACP turns + stateful multi-turn ACP & --screen-reader; ANSI-safe HiddenCharCount provenance; fail-closed StatePartial & CommandRefusal LSP; mutex-safe Plan.Replace/Snapshot; cancel-safe TUI approvals + rewind perms/compact marks + cleanup; space-separated CLI flags + -X main.version=0.1.0-rc1"
+  },
+  {
    "id": "Ship docs",
    "title": "Update README, privacy, protocol, open questions, wiring & traceability",
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "a8e0b9c",
-   "note": "rewrote stale Day-1 README.md, added docs/privacy.md, documented JSON telemetry in protocol.md, synced requirements.tsv and 212-row traceability.md"
+   "version": "bd9e09d",
+   "note": "rewrote stale Day-1 README.md, added docs/privacy.md, documented JSON telemetry in protocol.md, cleaned stale wiring-status.md & open-questions.md, synced requirements.tsv and 212-row traceability.md"
   },
   {
    "id": "Binary install",
@@ -643,8 +652,8 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "origin": "planned",
    "stage": "being checked",
    "outcome": "done",
-   "version": "e2df702",
-   "note": "10 MiB stripped binary (sha256 66f6b3e0) installed atomically to ~/.local/bin/gty and ~/go/bin/gty"
+   "version": "bd9e09d",
+   "note": "gty 0.1.0-rc1 10 MiB stripped binary (sha256 c301706b) installed atomically to ~/.local/bin/gty and ~/go/bin/gty"
   }
  ],
  "gates": [
@@ -674,9 +683,9 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
   },
   {
    "name": "macOS Seatbelt kernel escape suite",
-   "command": "TestSeatbeltEnforcesBoundariesLive + TestDialServerSandboxedEnforcesSBX6 + TestSandboxedHookCannotReadSSH",
+   "command": "TestSeatbeltEnforcesBoundariesLive + TestDialServerSandboxedEnforcesSBX6 + TestSandboxedHookCannotReadSSH + TestSBX5_StatePartialFailsClosed",
    "exit_code": 0,
-   "counts": "9/9 boundaries",
+   "counts": "11/11 boundaries",
    "state": "done",
    "kind": "security"
   },
@@ -708,15 +717,15 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
    "name": "Signed & notarized macOS DMG",
    "command": "scripts/make-macos-dmg.sh && scripts/release-check.sh dist",
    "exit_code": 0,
-   "counts": "Accepted + stapled (b0b0a50a)",
+   "counts": "Accepted + stapled (536b11d5)",
    "state": "done",
    "kind": "release"
   },
   {
-   "name": "Live dual-backend & hardened MCP E2E",
-   "command": "CLI 26-group + 11-part API-key + hardened repo-MCP refusal/sandboxed echo + light PTY TUI + MODEL-9",
+   "name": "Live dual-backend, stateful ACP & screen-reader E2E",
+   "command": "space-separated CLI + stateful multi-turn ACP + --screen-reader + hardened MCP + light PTY TUI + MODEL-9",
    "exit_code": 0,
-   "counts": "35/35",
+   "counts": "39/39",
    "state": "done",
    "kind": "security"
   }
@@ -807,10 +816,16 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
  "roadmap": [],
  "artifacts": [
   {
+   "path": "docs/decisions/2026-11-28-final-v1-gaps-and-closure.html",
+   "kind": "html",
+   "contains": "Panel #8 (4-0 unanimous Option A): final v1 durability, protocol, sandbox, TUI, and CLI closure across 4 model families, all implemented and verified.",
+   "open_first": true
+  },
+  {
    "path": "docs/decisions/2026-11-28-codebase-and-test-audit.html",
    "kind": "html",
    "contains": "Panel #7 (3-0 Option A): codebase & test audit uncovering 13 verified security/isolation/runtime defects, all fixed with adversarial tests.",
-   "open_first": true
+   "open_first": false
   },
   {
    "path": "docs/decisions/2026-11-27-agyident-embedded-prompt-and-pii.html",
@@ -839,7 +854,7 @@ th[aria-sort="ascending"] button.sort, th[aria-sort="descending"] button.sort { 
  ],
  "git": {
   "branch": "main",
-  "commits_ahead": 185,
+  "commits_ahead": 187,
   "worktree_clean": false,
   "pushed": false
  }
