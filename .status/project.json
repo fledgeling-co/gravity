@@ -1,13 +1,13 @@
 {
   "project": "gravity",
-  "updated": "2026-11-28T15:16:00+11:00",
+  "updated": "2026-11-28T16:10:00+11:00",
   "verdict": {
     "token": "done",
-    "number": "22 of 22",
-    "unit": "all local v1 / 0.1.0-rc1 work, 8 decision panels, history scrub, and live verification complete (benchmarks/evals parked by owner)",
-    "headline": "Local 0.1.0-rc1 closed, scrubbed, and verified — Panel #8 (4-0 unanimous Option A) closed every remaining runtime, durability, protocol, and CLI gap; internal/agyident/ purged from git history via git-filter-repo (backed up to gitignored .local/agyident-backup/, documented in CLAUDE.md). 43/43 race pkgs green, 0 staticcheck, 7/7 perf budgets green, live multi-turn ACP/screen-reader/MODEL-9 smokes green, gty 0.1.0-rc1 installed, and DMG re-notarized (536b11d5).",
-    "run_label": "local 0.1.0-rc1 closed & scrubbed (8 decision panels; benchmarks parked)",
-    "head_sha": "6e03916"
+    "number": "23 of 23",
+    "unit": "all local v1 / 0.1.0-rc1 work, 8 decision panels, history scrub, public README/visualizations/docs & repo cleanup complete (Gemini API testing starts 2026-11-28)",
+    "headline": "Public-ready local 0.1.0-rc1 — rich README with generated brand banner & pillar icons, 3 gate-verified visualizations (idle RSS, startup/binary, architecture), Mermaid flows, auxiliary docs (architecture, comparisons, security-model, gravity-vs-agy-improvements), and full repo hygiene cleanup (0 personal paths/logs). 43/43 race pkgs green, 0 staticcheck, 7/7 perf budgets green, re-notarized DMG (536b11d5); direct Gemini API testing begins 2026-11-28.",
+    "run_label": "local 0.1.0-rc1 public-ready & scrubbed (direct Gemini API testing starts 2026-11-28)",
+    "head_sha": "70d5d09"
   },
   "tasks": [
     {
@@ -207,6 +207,15 @@
       "outcome": "done",
       "version": "6e03916",
       "note": "backed up all 4 files at 0600 in .local/agyident-backup/ (ignored via /.local/), purged internal/agyident across all 188 commits with git-filter-repo (HEAD tree unchanged), documented in CLAUDE.md"
+    },
+    {
+      "id": "Public docs & cleanup",
+      "title": "Author rich README, brand assets, visualizations, auxiliary docs, and clean repo",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "70d5d09",
+      "note": "generated banner + 4 sculpted pillar icons via media-gen-pro, built 3 gate-verified HTML/SVG/PNG visualizations (0 self-check/geometry findings), wrote README.md + architecture/comparisons/security-model/gravity-vs-agy-improvements docs with policy/ban warning & 28 Nov Gemini API test note, purged raw panel logs/pyc/personal paths (0 /Users/lukerhodes matches in tracked files)"
     }
   ],
   "gates": [
@@ -249,17 +258,19 @@
   "needs_you": [],
   "roadmap": [],
   "artifacts": [
-    { "path": "docs/decisions/2026-11-28-final-v1-gaps-and-closure.html", "kind": "html", "contains": "Panel #8 (4-0 unanimous Option A): final v1 durability, protocol, sandbox, TUI, and CLI closure across 4 model families, all implemented and verified.", "open_first": true },
-    { "path": "CLAUDE.md", "kind": "md", "contains": "Agent guidance, verification commands, guardrails, and location/rules for gitignored .local/agyident-backup/.", "open_first": false },
-    { "path": "docs/decisions/2026-11-28-codebase-and-test-audit.html", "kind": "html", "contains": "Panel #7 (3-0 Option A): codebase & test audit uncovering 13 verified security/isolation/runtime defects, all fixed with adversarial tests.", "open_first": false },
-    { "path": "docs/decisions/2026-11-27-agyident-embedded-prompt-and-pii.html", "kind": "html", "contains": "Panel #5 (3-1 Option B): removed embedded Google prompt, 76 personal paths, and subscription.present_as_agy (now also purged from git history).", "open_first": false },
-    { "path": "docs/decisions/2026-11-27-v1-remaining-open-questions.html", "kind": "html", "contains": "Panel #6 (3-1 Option E): privacy doc, WCAG-AA light theme, persisted ceilings, MCP notification IDs, and post-1.0 deferrals.", "open_first": false },
-    { "path": "docs/privacy.md", "kind": "md", "contains": "PRIV-1 disclosure of every network destination, local state file/mode, and full purge instructions.", "open_first": false },
-    { "path": "docs/wiring-status.md", "kind": "md", "contains": "Honest map of every wired capability, live dual-backend verifications, and parked benchmarks.", "open_first": false }
+    { "path": "README.md", "kind": "md", "contains": "Public developer README with generated hero banner, 4 sculpted pillar icons, ban-risk & Gemini API testing notice (from 2026-11-28), measured comparison charts, Mermaid flows, and docs index.", "open_first": true },
+    { "path": "docs/visualizations/gravity-architecture.html", "kind": "html", "contains": "Interactive single-file architecture diagram (also exported to assets/gravity-architecture.png & .svg) showing surfaces, single-process core, and kernel sandbox boundaries.", "open_first": false },
+    { "path": "docs/visualizations/cli-idle-memory.html", "kind": "html", "contains": "Interactive measured idle-memory chart (assets/cli-idle-memory.png & .svg) comparing Gravity (17.3 MiB) against Codex, Claude Code, Grok Build, Cursor Agent, and agy.", "open_first": false },
+    { "path": "docs/visualizations/cli-binary-startup.html", "kind": "html", "contains": "Interactive cold-startup & binary footprint chart (assets/cli-binary-startup.png & .svg) across coding agent CLIs.", "open_first": false },
+    { "path": "docs/comparisons.md", "kind": "md", "contains": "Measured footprint tables, 15-row capability matrix vs agy, Claude Code, Codex, Grok Build, and Gemini CLI, plus upcoming direct Gemini API test plan.", "open_first": false },
+    { "path": "docs/architecture.md", "kind": "md", "contains": "Single-process runtime architecture, package map, Mermaid turn/context diagrams, transactional edit engine, and crash-durable session persistence.", "open_first": false },
+    { "path": "docs/security-model.md", "kind": "md", "contains": "End-to-end defense-in-depth sequence diagram, policy tiers, POL-3 reviewer, Seatbelt/bwrap sandboxing, loopback allowlist proxy, and .env redaction.", "open_first": false },
+    { "path": "docs/gravity-vs-agy-improvements.md", "kind": "md", "contains": "28 prioritized, AI-effort-sized improvements Gravity implements over agy (published as secret GitHub Gist).", "open_first": false },
+    { "path": "docs/decisions/2026-11-28-final-v1-gaps-and-closure.html", "kind": "html", "contains": "Panel #8 (4-0 unanimous Option A): final v1 durability, protocol, sandbox, TUI, and CLI closure across 4 model families, all implemented and verified.", "open_first": false }
   ],
   "git": {
     "branch": "main",
-    "commits_ahead": 189,
+    "commits_ahead": 191,
     "worktree_clean": false,
     "pushed": false
   }
