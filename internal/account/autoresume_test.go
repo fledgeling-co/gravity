@@ -42,6 +42,28 @@ func TestParseRetryAfterHeader(t *testing.T) {
 	if !ok4 || d4 != 2*time.Minute || src4 != "reset-timestamp" {
 		t.Fatalf("rfc3339 parse = (%s, %s, %v)", d4, src4, ok4)
 	}
+
+	// Reject NaN / +Inf / -Inf; clamp huge finite floats so time.Duration never overflows negative.
+	for _, bad := range []string{"+Inf", "-Inf", "Inf", "NaN", "-5"} {
+		if d, _, _, ok := ParseRetryAfterHeader(bad, now); ok {
+			t.Fatalf("ParseRetryAfterHeader(%q) unexpectedly succeeded with delay=%s", bad, d)
+		}
+	}
+	dHuge, _, srcHuge, okHuge := ParseRetryAfterHeader("1e20", now)
+	if !okHuge || dHuge <= 0 || srcHuge != "retry-after-seconds" {
+		t.Fatalf("ParseRetryAfterHeader('1e20') = (%s, %s, %v), want positive clamped duration", dHuge, srcHuge, okHuge)
+	}
+	hugeErr := &RetryAfterError{
+		Err:        errs.New(errs.ReasonModelRateLimited, "rate limited", nil),
+		RetryAfter: "1e20",
+	}
+	resHuge, errHuge := WaitForReset(context.Background(), hugeErr, AutoResumeOptions{
+		Enabled: true,
+		MaxWait: time.Minute,
+	}, nil)
+	if resHuge.Resumed || errHuge == nil || !strings.Contains(errHuge.Error(), "exceeds auto-resume cap") {
+		t.Fatalf("WaitForReset('1e20') must fail MaxWait cap, got (%+v, %v)", resHuge, errHuge)
+	}
 }
 
 func TestParseResetTime_EligibilityAndMetadata(t *testing.T) {

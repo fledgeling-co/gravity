@@ -378,12 +378,11 @@ func WriteInitFile(root, filename, content string, force bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dest, err := ws.Resolve(targetName)
-	if err != nil {
-		return "", err
-	}
-
-	if fi, err := os.Lstat(dest); err == nil {
+	// Check Lstat on the raw target path BEFORE ws.Resolve (which follows
+	// symlinks) so an in-repo symlink such as AGENTS.md -> CLAUDE.md is refused
+	// rather than silently overwriting the symlink target.
+	rawDest := filepath.Join(ws.Root, targetName)
+	if fi, err := os.Lstat(rawDest); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
 			return "", fmt.Errorf("refusing to overwrite symlink %s", targetName)
 		}
@@ -394,6 +393,11 @@ func WriteInitFile(root, filename, content string, force bool) (string, error) {
 			return "", fmt.Errorf("%s already exists; confirm overwrite with --force", targetName)
 		}
 	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+
+	dest, err := ws.Resolve(targetName)
+	if err != nil {
 		return "", err
 	}
 

@@ -73,6 +73,35 @@ func TestBuildOpenAICompatBody_ToolsPairingAndZDR(t *testing.T) {
 	if steerMsg["role"] != "user" || steerMsg["content"] != "also check tests" {
 		t.Fatalf("expected steering user message after tool message, got %+v", steerMsg)
 	}
+
+	// 2-turn mixed-ID regression: explicit call ID in turn 1 must be consumed so
+	// an ID-less call/response for the same tool in turn 2 gets its own fresh ID.
+	mixedReq := Request{
+		Model: "anthropic/claude-sonnet-4.6",
+		Contents: []Content{
+			{Role: RoleUser, Parts: []Part{{Text: "turn 1"}}},
+			{Role: RoleModel, Parts: []Part{{FunctionCall: &FunctionCall{ID: "explicit_1", Name: "view_file", Args: map[string]any{"path": "a.go"}}}}},
+			{Role: RoleUser, Parts: []Part{{FunctionResponse: &FunctionResponse{ID: "explicit_1", Name: "view_file", Response: map[string]any{"ok": true}}}}},
+			{Role: RoleModel, Parts: []Part{{FunctionCall: &FunctionCall{Name: "view_file", Args: map[string]any{"path": "b.go"}}}}},
+			{Role: RoleUser, Parts: []Part{{FunctionResponse: &FunctionResponse{Name: "view_file", Response: map[string]any{"ok": true}}}}},
+		},
+	}
+	mixedRaw, err := BuildOpenAICompatBody(mixedReq, decls, true, false)
+	if err != nil {
+		t.Fatalf("mixed-ID BuildOpenAICompatBody err: %v", err)
+	}
+	var mixedParsed map[string]any
+	if err := json.Unmarshal(mixedRaw, &mixedParsed); err != nil {
+		t.Fatal(err)
+	}
+	mMsgs := mixedParsed["messages"].([]any)
+	// [0]=user, [1]=asst(explicit_1), [2]=tool(explicit_1), [3]=asst(call_1), [4]=tool(call_1)
+	turn2Asst := mMsgs[3].(map[string]any)
+	turn2CallID := turn2Asst["tool_calls"].([]any)[0].(map[string]any)["id"].(string)
+	turn2Tool := mMsgs[4].(map[string]any)
+	if turn2CallID == "explicit_1" || turn2Tool["tool_call_id"] != turn2CallID {
+		t.Fatalf("mixed-ID leak: turn2 call=%q tool_call_id=%v", turn2CallID, turn2Tool["tool_call_id"])
+	}
 }
 
 func TestOpenAICompatTransport_StreamToolCallsAndZDR(t *testing.T) {

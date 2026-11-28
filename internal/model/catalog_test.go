@@ -101,20 +101,40 @@ func TestCatalog_LiveGeminiOpenRouterAndFallback(t *testing.T) {
 		t.Fatalf("OpenRouter catalog missing sonnet entry: %+v", orEntries)
 	}
 
-	// 3. HTTP error falls back to static registry AND reports fetchErr explicitly.
-	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "upstream down", http.StatusBadGateway)
+	// 3. Transient HTTP error falls back to static registry, reports fetchErr, and does NOT poison cache.
+	var flakyCalls atomic.Int32
+	flakySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if flakyCalls.Add(1) == 1 {
+			http.Error(w, "upstream down", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"openai/gpt-5-recovered","name":"Recovered"}]}`))
 	}))
-	defer failSrv.Close()
+	defer flakySrv.Close()
 
-	failCat := NewCatalog(CatalogConfig{
-		Endpoint: failSrv.URL,
+	flakyCat := NewCatalog(CatalogConfig{
+		Endpoint: flakySrv.URL,
 		Backend:  BackendGateway,
-		Client:   failSrv.Client(),
+		Client:   flakySrv.Client(),
+		TTL:      5 * time.Minute,
 	})
-	fallbackEntries, fallbackLive, fetchErr := failCat.List(context.Background())
+	fallbackEntries, fallbackLive, fetchErr := flakyCat.List(context.Background())
 	if fallbackLive || fetchErr == nil || len(fallbackEntries) == 0 {
 		t.Fatalf("expected static fallback + fetchErr, got len=%d live=%v err=%v", len(fallbackEntries), fallbackLive, fetchErr)
+	}
+	// Immediate retry recovers live catalog instead of serving a poisoned 5m cache.
+	recEntries, recLive, recErr := flakyCat.List(context.Background())
+	if recErr != nil || !recLive {
+		t.Fatalf("expected live recovery on next call, got live=%v err=%v", recLive, recErr)
+	}
+	foundRecovered := false
+	for _, e := range recEntries {
+		if e.ID == "openai/gpt-5-recovered" {
+			foundRecovered = true
+		}
+	}
+	if !foundRecovered {
+		t.Fatalf("recovered catalog missing live model: %+v", recEntries)
 	}
 
 	// 4. Non-loopback cleartext HTTP endpoint is refused.
@@ -217,6 +237,7 @@ func TestCheckZDR_FailClosed(t *testing.T) {
 		{"api-key unattested", ZDRCapabilities{Backend: BackendAPIKey}},
 		{"vertex unattested", ZDRCapabilities{Backend: BackendVertex}},
 		{"gateway unattested", ZDRCapabilities{Backend: BackendGateway, Endpoint: "https://openrouter.ai/api/v1"}},
+		{"gateway empty endpoint", ZDRCapabilities{Backend: BackendGateway, Endpoint: "", GatewayEnforces: true}},
 		{"gateway cleartext http", ZDRCapabilities{Backend: BackendGateway, Endpoint: "http://openrouter.ai/api/v1", GatewayEnforces: true}},
 		{"unknown backend", ZDRCapabilities{Backend: ""}},
 	}

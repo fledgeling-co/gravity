@@ -188,6 +188,15 @@ func BuildOpenAICompatBody(r Request, decls []tools.FunctionDeclaration, stream,
 						} else {
 							callID = nextID(p.FunctionResponse.Name, "")
 						}
+					} else if q := pendingIDs[p.FunctionResponse.Name]; len(q) > 0 {
+						// Consume matching explicit ID so later ID-less responses for the
+						// same tool never pop a stale earlier call ID.
+						for i, pending := range q {
+							if pending == callID {
+								pendingIDs[p.FunctionResponse.Name] = append(q[:i], q[i+1:]...)
+								break
+							}
+						}
 					}
 					payload, err := json.Marshal(p.FunctionResponse.Response)
 					if err != nil {

@@ -97,8 +97,9 @@ func (c *Catalog) List(ctx context.Context) (entries []CatalogEntry, fromLive bo
 
 	liveEntries, err := c.fetchLive(ctx)
 	if err != nil {
+		// Never cache a failed live fetch — keep subsequent calls able to
+		// recover immediately and report the fetch error honestly.
 		static := staticCatalogEntries(c.cfg.Static)
-		c.store(static, false, now)
 		return static, false, err
 	}
 	merged := mergeCatalogEntries(c.cfg.Static, liveEntries)
@@ -647,14 +648,19 @@ func CheckZDR(zdrRequired bool, caps ZDRCapabilities) *errs.Error {
 				meta,
 			)
 		}
-		if caps.Endpoint != "" {
-			if _, err := validateCatalogURL(caps.Endpoint, false); err != nil {
-				return errs.New(
-					errs.ReasonZDRUnavailable,
-					"gateway endpoint must use HTTPS (or loopback) when Zero Data Retention is required",
-					meta,
-				).Wrap(err)
-			}
+		if strings.TrimSpace(caps.Endpoint) == "" {
+			return errs.New(
+				errs.ReasonZDRUnavailable,
+				"gateway endpoint must be explicitly configured with HTTPS (or loopback) when Zero Data Retention is required",
+				meta,
+			)
+		}
+		if _, err := validateCatalogURL(caps.Endpoint, false); err != nil {
+			return errs.New(
+				errs.ReasonZDRUnavailable,
+				"gateway endpoint must use HTTPS (or loopback) when Zero Data Retention is required",
+				meta,
+			).Wrap(err)
 		}
 		return nil
 	case BackendVertex, BackendAPIKey:

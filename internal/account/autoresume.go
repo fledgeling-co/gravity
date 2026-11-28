@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -89,9 +90,19 @@ func ParseRetryAfterHeader(val string, now time.Time) (delay time.Duration, rese
 	if v == "" {
 		return 0, time.Time{}, "", false
 	}
-	// 1. Delta seconds (integer or decimal).
-	if sec, err := strconv.ParseFloat(v, 64); err == nil && sec >= 0 {
-		d := time.Duration(sec * float64(time.Second))
+	// 1. Delta seconds (integer or decimal). Reject NaN/Inf and clamp huge
+	// values to math.MaxInt64 so float64->time.Duration never wraps negative.
+	if sec, err := strconv.ParseFloat(v, 64); err == nil {
+		if math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 {
+			return 0, time.Time{}, "", false
+		}
+		maxSec := float64(math.MaxInt64) / float64(time.Second)
+		var d time.Duration
+		if sec >= maxSec {
+			d = time.Duration(math.MaxInt64)
+		} else {
+			d = time.Duration(sec * float64(time.Second))
+		}
 		return d, now.Add(d), "retry-after-seconds", true
 	}
 	// 2. HTTP-date formats (RFC1123/GMT, RFC1123Z, RFC850, ANSIC).
@@ -245,6 +256,9 @@ func WaitForReset(ctx context.Context, err error, opts AutoResumeOptions, onTick
 	info, ok := ParseResetTime(err, start, opts.DefaultDelay)
 	if !ok {
 		return WaitResult{}, err
+	}
+	if info.Delay < 0 {
+		return WaitResult{}, fmt.Errorf("invalid negative rate-limit delay %s: %w", info.Delay, err)
 	}
 	if info.Delay > maxWait {
 		return WaitResult{}, fmt.Errorf("rate-limit reset in %s exceeds auto-resume cap of %s: %w",

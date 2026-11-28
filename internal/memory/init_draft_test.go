@@ -147,11 +147,28 @@ func TestWriteInitFile_ConfirmationForceAndSecurity(t *testing.T) {
 		t.Fatalf("unexpected content after force overwrite: %q", string(data2))
 	}
 
-	// 5. Refuses overwriting a symlinked GEMINI.md.
+	// 5. Refuses overwriting an out-of-repo symlinked GEMINI.md.
 	outside := filepath.Join(t.TempDir(), "outside.md")
 	_ = os.WriteFile(outside, []byte("OUTSIDE"), 0o600)
 	_ = os.Symlink(outside, filepath.Join(root, "GEMINI.md"))
 	if _, err := WriteInitFile(root, "GEMINI.md", "# hijack", true); err == nil {
-		t.Fatal("WriteInitFile followed symlink for GEMINI.md")
+		t.Fatal("WriteInitFile followed out-of-repo symlink for GEMINI.md")
+	}
+
+	// 6. Refuses overwriting an in-repo symlink AGENTS.md -> CLAUDE.md (ENG-9) even with force=true.
+	inRepoRoot := t.TempDir()
+	claudePath := filepath.Join(inRepoRoot, "CLAUDE.md")
+	if err := os.WriteFile(claudePath, []byte("# canonical claude instructions\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("CLAUDE.md", filepath.Join(inRepoRoot, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteInitFile(inRepoRoot, "AGENTS.md", "# clobber", true); err == nil {
+		t.Fatal("WriteInitFile followed in-repo AGENTS.md -> CLAUDE.md symlink with force=true")
+	}
+	claudeData, err := os.ReadFile(claudePath)
+	if err != nil || string(claudeData) != "# canonical claude instructions\n" {
+		t.Fatalf("in-repo symlink target CLAUDE.md was modified: err=%v data=%q", err, string(claudeData))
 	}
 }

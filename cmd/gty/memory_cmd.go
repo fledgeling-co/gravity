@@ -18,7 +18,11 @@ import (
 
 func openMemoryStore(cwd string, red *redact.Redactor) (*memory.Store, error) {
 	if red == nil {
-		red = redact.New()
+		if cwd != "" {
+			red = redactorFor(cwd)
+		} else {
+			red = redact.New()
+		}
 	}
 	return memory.NewStore(memory.StoreOptions{
 		GlobalDir: memory.DefaultGlobalDir(),
