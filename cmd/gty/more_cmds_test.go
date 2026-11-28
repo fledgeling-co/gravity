@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/cli"
-	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/cli"
+	"github.com/fledgeling-co/gravity/internal/outcome"
 )
 
 func TestModelsListAndDescribe(t *testing.T) {

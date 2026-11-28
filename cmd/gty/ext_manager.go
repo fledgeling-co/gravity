@@ -6,9 +6,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/ext"
-	"github.com/lprhodes/gravity/internal/plugins"
-	"github.com/lprhodes/gravity/internal/tui"
+	"github.com/fledgeling-co/gravity/internal/ext"
+	"github.com/fledgeling-co/gravity/internal/plugins"
+	"github.com/fledgeling-co/gravity/internal/tui"
 )
 
 // extManager drives the TUI's extension panel (§15.2) over the persisted plugin

@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/lprhodes/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/model"
 )
 
 // The Cloud Code Assist bootstrap (AUTH-10, P7), verified live on 2026-11-24.

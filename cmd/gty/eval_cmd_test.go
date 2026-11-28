@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/cli"
-	"github.com/lprhodes/gravity/internal/eval"
-	"github.com/lprhodes/gravity/internal/outcome"
-	"github.com/lprhodes/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/cli"
+	"github.com/fledgeling-co/gravity/internal/eval"
+	"github.com/fledgeling-co/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/runtime"
 )
 
 func TestEvalRunAndReportWithPairedComparisonAndLeakScan(t *testing.T) {

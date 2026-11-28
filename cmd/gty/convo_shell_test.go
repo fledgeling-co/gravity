@@ -4,12 +4,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/loop"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/plan"
-	"github.com/lprhodes/gravity/internal/runtime"
-	"github.com/lprhodes/gravity/internal/session"
-	"github.com/lprhodes/gravity/internal/shell"
+	"github.com/fledgeling-co/gravity/internal/loop"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/plan"
+	"github.com/fledgeling-co/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/session"
+	"github.com/fledgeling-co/gravity/internal/shell"
 )
 
 // A background job started on one turn is still listed by /jobs on the next, and

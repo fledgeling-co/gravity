@@ -159,7 +159,12 @@ Full component diagrams, context compaction mechanics, and durability invariants
 Requires **Go 1.26+** (macOS Apple Silicon or Linux; Windows via WSL2).
 
 ```bash
-# Build a stripped 10 MiB binary locally
+# Install directly via Go
+go install github.com/fledgeling-co/gravity/cmd/gty@latest
+
+# Or clone and build a stripped 10 MiB binary locally
+git clone https://github.com/fledgeling-co/gravity.git
+cd gravity
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=0.1.0-rc1" -o ~/.local/bin/gty ./cmd/gty
 gty --version
 ```

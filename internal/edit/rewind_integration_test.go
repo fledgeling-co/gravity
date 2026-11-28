@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/workspace"
+	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
 func TestEngineRecordsHistoryForRewind(t *testing.T) {

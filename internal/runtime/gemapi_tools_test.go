@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/gemapi"
-	"github.com/lprhodes/gravity/internal/loop"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/gemapi"
+	"github.com/fledgeling-co/gravity/internal/loop"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/policy"
 )
 
 func TestGemAPIToolsPolicyGated(t *testing.T) {

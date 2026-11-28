@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/account"
-	"github.com/lprhodes/gravity/internal/agyauth"
-	"github.com/lprhodes/gravity/internal/keyring"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/runtime"
-	"github.com/lprhodes/gravity/internal/session"
+	"github.com/fledgeling-co/gravity/internal/account"
+	"github.com/fledgeling-co/gravity/internal/agyauth"
+	"github.com/fledgeling-co/gravity/internal/keyring"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/session"
 )
 
 // Building the present-as-agy subscription transport (AUTH-1..10). This composes

@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/lprhodes/gravity/internal/gemapi"
-	"github.com/lprhodes/gravity/internal/workspace"
+	"github.com/fledgeling-co/gravity/internal/gemapi"
+	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
 // runGemAPITool executes an agent-callable Gemini API tool (PRD §8.7, GAPI-2).

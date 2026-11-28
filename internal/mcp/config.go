@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/lprhodes/gravity/internal/sandbox"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
 )
 
 // MCP server configuration (§15.1, EXT-1). Servers are declared in a JSON file so

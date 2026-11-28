@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/config"
-	"github.com/lprhodes/gravity/internal/ext"
-	"github.com/lprhodes/gravity/internal/mcp"
-	"github.com/lprhodes/gravity/internal/plugins"
-	"github.com/lprhodes/gravity/internal/sandbox"
-	"github.com/lprhodes/gravity/internal/tools"
+	"github.com/fledgeling-co/gravity/internal/config"
+	"github.com/fledgeling-co/gravity/internal/ext"
+	"github.com/fledgeling-co/gravity/internal/mcp"
+	"github.com/fledgeling-co/gravity/internal/plugins"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
+	"github.com/fledgeling-co/gravity/internal/tools"
 )
 
 // Environment is everything a run draws from the user's configuration, the

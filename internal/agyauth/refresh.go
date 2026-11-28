@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // Token refresh (AUTH-9). An access token is refreshed through Google's token

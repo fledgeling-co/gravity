@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // State is the sandbox a run executed under, recorded on every run (SBX-5).

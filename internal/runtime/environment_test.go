@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/loop"
-	"github.com/lprhodes/gravity/internal/plugins"
+	"github.com/fledgeling-co/gravity/internal/loop"
+	"github.com/fledgeling-co/gravity/internal/plugins"
 )
 
 // build a local marketplace with one plugin shipping a described skill and a

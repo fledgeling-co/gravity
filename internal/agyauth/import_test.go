@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/keyring"
+	"github.com/fledgeling-co/gravity/internal/keyring"
 )
 
 // AUTH-8: import reads agy's active account and token, then Gravity stores it

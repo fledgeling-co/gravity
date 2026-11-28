@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/outcome"
-	"github.com/lprhodes/gravity/internal/policy"
-	"github.com/lprhodes/gravity/internal/sandbox"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
 )
 
 func TestBuildReviewPromptReportsTruncationPOL5(t *testing.T) {

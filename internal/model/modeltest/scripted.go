@@ -6,7 +6,7 @@ package modeltest
 import (
 	"context"
 
-	"github.com/lprhodes/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/model"
 )
 
 // Turn is one scripted model response: the parts it streams and the usage it

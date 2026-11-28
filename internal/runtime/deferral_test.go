@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/tools"
+	"github.com/fledgeling-co/gravity/internal/tools"
 )
 
 // EXT-3: at or below the threshold every MCP tool is declared; above it the model

@@ -3,8 +3,8 @@ package main
 import (
 	"errors"
 
-	"github.com/lprhodes/gravity/internal/account"
-	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/account"
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // Backend selection (decision 2026-11-24, docs/decisions/2026-11-24-agy-subscription-wiring.html,

@@ -14,8 +14,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/lprhodes/gravity/internal/errs"
-	"github.com/lprhodes/gravity/internal/workspace"
+	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
 func hashContent(b []byte) string {

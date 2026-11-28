@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // DefaultMaxFileBytes is the WS-3 whole-read ceiling (2 MB), overridable in config.

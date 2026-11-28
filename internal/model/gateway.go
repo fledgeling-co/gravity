@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // OpenAI-compatible gateway backend (MODEL-10). Gravity can run through the

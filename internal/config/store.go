@@ -13,7 +13,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // ConfigDir is the Gravity config root, honouring XDG_CONFIG_HOME (CLI-8).

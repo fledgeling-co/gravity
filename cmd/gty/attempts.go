@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/account"
-	"github.com/lprhodes/gravity/internal/agents"
-	"github.com/lprhodes/gravity/internal/outcome"
-	"github.com/lprhodes/gravity/internal/runtime"
-	"github.com/lprhodes/gravity/internal/verify"
+	"github.com/fledgeling-co/gravity/internal/account"
+	"github.com/fledgeling-co/gravity/internal/agents"
+	"github.com/fledgeling-co/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/verify"
 )
 
 // attemptOutcome holds one independent attempt's exit code, output, and patch.

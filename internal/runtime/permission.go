@@ -1,8 +1,8 @@
 package runtime
 
 import (
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/policy"
 )
 
 // Permission gating (PRD §12.2, POL-*). Every tool call is classified against the

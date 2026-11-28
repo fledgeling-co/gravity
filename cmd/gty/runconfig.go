@@ -6,13 +6,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/gemapi"
-	gloop "github.com/lprhodes/gravity/internal/loop"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/plan"
-	"github.com/lprhodes/gravity/internal/prompt"
-	"github.com/lprhodes/gravity/internal/runtime"
-	"github.com/lprhodes/gravity/internal/tools"
+	"github.com/fledgeling-co/gravity/internal/gemapi"
+	gloop "github.com/fledgeling-co/gravity/internal/loop"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/plan"
+	"github.com/fledgeling-co/gravity/internal/prompt"
+	"github.com/fledgeling-co/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/tools"
 )
 
 // The run's settings read from config: the tool surface (TOOL-6, TOOL-7,

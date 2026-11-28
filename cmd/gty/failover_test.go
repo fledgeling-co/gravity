@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/account"
-	"github.com/lprhodes/gravity/internal/errs"
-	gloop "github.com/lprhodes/gravity/internal/loop"
-	"github.com/lprhodes/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/account"
+	"github.com/fledgeling-co/gravity/internal/errs"
+	gloop "github.com/fledgeling-co/gravity/internal/loop"
+	"github.com/fledgeling-co/gravity/internal/model"
 )
 
 // A limit refusal advances the failover chain and retries on the next account's

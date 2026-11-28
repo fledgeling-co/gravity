@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/loop"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/policy"
-	"github.com/lprhodes/gravity/internal/runtime"
-	"github.com/lprhodes/gravity/internal/sandbox"
+	"github.com/fledgeling-co/gravity/internal/loop"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
 )
 
 // newHost builds a GatedHost over a real executor rooted at a temp workspace.

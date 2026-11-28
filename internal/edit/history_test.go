@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 func memFS() (map[string][]byte, func(string) ([]byte, error), func(string, []byte) error, func(string) error) {

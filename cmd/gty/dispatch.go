@@ -9,13 +9,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lprhodes/gravity/internal/cli"
-	"github.com/lprhodes/gravity/internal/config"
-	"github.com/lprhodes/gravity/internal/outcome"
-	"github.com/lprhodes/gravity/internal/policy"
-	"github.com/lprhodes/gravity/internal/session"
-	"github.com/lprhodes/gravity/internal/theme"
-	"github.com/lprhodes/gravity/internal/tools"
+	"github.com/fledgeling-co/gravity/internal/cli"
+	"github.com/fledgeling-co/gravity/internal/config"
+	"github.com/fledgeling-co/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/session"
+	"github.com/fledgeling-co/gravity/internal/theme"
+	"github.com/fledgeling-co/gravity/internal/tools"
 )
 
 // dispatchSubcommand routes a `gty <group> <command>` invocation to its package

@@ -26,10 +26,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	gctx "github.com/lprhodes/gravity/internal/ctx"
-	"github.com/lprhodes/gravity/internal/theme"
-	"github.com/lprhodes/gravity/internal/tui/firstrun"
-	"github.com/lprhodes/gravity/internal/tui/splash"
+	gctx "github.com/fledgeling-co/gravity/internal/ctx"
+	"github.com/fledgeling-co/gravity/internal/theme"
+	"github.com/fledgeling-co/gravity/internal/tui/firstrun"
+	"github.com/fledgeling-co/gravity/internal/tui/splash"
 )
 
 const (

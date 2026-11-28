@@ -1,6 +1,6 @@
 package edit
 
-import "github.com/lprhodes/gravity/internal/errs"
+import "github.com/fledgeling-co/gravity/internal/errs"
 
 // History records a snapshot of each file before Gravity edits it, so /rewind can
 // restore files and conversation together (EDIT-10, SESS-3). A rewind refuses

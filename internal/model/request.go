@@ -3,7 +3,7 @@ package model
 import (
 	"fmt"
 
-	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // ThinkingLevel is the per-request reasoning effort (MODEL-5).

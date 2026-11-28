@@ -3,8 +3,8 @@ package main
 import (
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/account"
-	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/account"
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 func TestResolveBackend(t *testing.T) {

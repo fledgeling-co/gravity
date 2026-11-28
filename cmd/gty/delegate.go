@@ -7,12 +7,12 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/agents"
-	"github.com/lprhodes/gravity/internal/ext"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/prompt"
-	"github.com/lprhodes/gravity/internal/runtime"
-	"github.com/lprhodes/gravity/internal/tools"
+	"github.com/fledgeling-co/gravity/internal/agents"
+	"github.com/fledgeling-co/gravity/internal/ext"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/prompt"
+	"github.com/fledgeling-co/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/tools"
 )
 
 // makeDelegate wires AGENT-1/2/4 delegation: the delegate tool runs a subagent as

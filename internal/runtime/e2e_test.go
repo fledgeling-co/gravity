@@ -33,14 +33,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/diag"
-	"github.com/lprhodes/gravity/internal/ext"
-	"github.com/lprhodes/gravity/internal/loop"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/outcome"
-	"github.com/lprhodes/gravity/internal/policy"
-	"github.com/lprhodes/gravity/internal/sandbox"
-	"github.com/lprhodes/gravity/internal/session"
+	"github.com/fledgeling-co/gravity/internal/diag"
+	"github.com/fledgeling-co/gravity/internal/ext"
+	"github.com/fledgeling-co/gravity/internal/loop"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
+	"github.com/fledgeling-co/gravity/internal/session"
 )
 
 // --- the scriptable fake Gemini endpoint ------------------------------------

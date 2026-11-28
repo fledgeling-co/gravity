@@ -10,15 +10,15 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/lprhodes/gravity/internal/account"
-	"github.com/lprhodes/gravity/internal/acp"
-	"github.com/lprhodes/gravity/internal/agydrive"
-	"github.com/lprhodes/gravity/internal/cli"
-	"github.com/lprhodes/gravity/internal/config"
-	"github.com/lprhodes/gravity/internal/mcp"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/outcome"
-	"github.com/lprhodes/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/account"
+	"github.com/fledgeling-co/gravity/internal/acp"
+	"github.com/fledgeling-co/gravity/internal/agydrive"
+	"github.com/fledgeling-co/gravity/internal/cli"
+	"github.com/fledgeling-co/gravity/internal/config"
+	"github.com/fledgeling-co/gravity/internal/mcp"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/runtime"
 )
 
 // cmdModels lists or describes the models in Gravity's registry (MODEL-11),

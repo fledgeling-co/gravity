@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/model"
 )
 
 func TestSanitizeApprovalStripsControl(t *testing.T) {

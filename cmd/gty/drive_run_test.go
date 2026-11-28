@@ -13,15 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/account"
-	"github.com/lprhodes/gravity/internal/agydrive"
-	"github.com/lprhodes/gravity/internal/config"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/outcome"
-	"github.com/lprhodes/gravity/internal/protocol"
-	"github.com/lprhodes/gravity/internal/runtime"
-	"github.com/lprhodes/gravity/internal/session"
-	"github.com/lprhodes/gravity/internal/tui"
+	"github.com/fledgeling-co/gravity/internal/account"
+	"github.com/fledgeling-co/gravity/internal/agydrive"
+	"github.com/fledgeling-co/gravity/internal/config"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/protocol"
+	"github.com/fledgeling-co/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/session"
+	"github.com/fledgeling-co/gravity/internal/tui"
 )
 
 func TestCoreToolNamesAreTheActionSurfaceOnly(t *testing.T) {

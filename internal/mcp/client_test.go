@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/sandbox"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
 )
 
 // EXT-1: the MCP client initializes, lists and calls tools over stdio.

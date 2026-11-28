@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/outcome"
-	"github.com/lprhodes/gravity/internal/protocol"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/protocol"
 )
 
 // Headless runs (CLI-4 `gty -p`): one prompt, no TUI, output in one of three

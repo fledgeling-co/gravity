@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/model"
 )
 
 // ApprovalServer bridges interactive TUI approvals to the `gty __acp-tools`

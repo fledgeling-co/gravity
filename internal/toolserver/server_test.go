@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/tools"
+	"github.com/fledgeling-co/gravity/internal/tools"
 )
 
 // fakeHost records calls and returns scripted results, so the test exercises the

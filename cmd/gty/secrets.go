@@ -6,11 +6,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/lprhodes/gravity/internal/policy"
-	"github.com/lprhodes/gravity/internal/sandbox"
+	"github.com/fledgeling-co/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
 
-	"github.com/lprhodes/gravity/internal/redact"
-	"github.com/lprhodes/gravity/internal/workspace"
+	"github.com/fledgeling-co/gravity/internal/redact"
+	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
 // The run's single redaction path (WS-6, SEC-2): one redactor, built once per

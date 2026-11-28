@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // A token within refreshSkew of expiry is refreshed before it is handed out; the

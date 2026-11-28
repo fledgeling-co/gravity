@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/lprhodes/gravity/internal/diag"
-	"github.com/lprhodes/gravity/internal/redact"
+	"github.com/fledgeling-co/gravity/internal/diag"
+	"github.com/fledgeling-co/gravity/internal/redact"
 )
 
 // The structured diagnostic log (LOG-1): JSON lines for debugging Gravity itself,

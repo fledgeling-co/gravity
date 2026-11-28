@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/errs"
-	"github.com/lprhodes/gravity/internal/workspace"
+	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
 // EDIT-3: exact unique match.

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/config"
+	"github.com/fledgeling-co/gravity/internal/config"
 )
 
 // Trust boundary: an untrusted repo `.gravity/mcp.json` must never replace the

@@ -3,8 +3,8 @@ package runtime
 import (
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/policy"
 )
 
 // Plan mode does not get the Gemini built-in web tools; the other modes do.

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/model"
 )
 
 // CTX-4/5: a working view over budget is compacted — the first turn and the most

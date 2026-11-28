@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/cli"
-	"github.com/lprhodes/gravity/internal/diag"
-	"github.com/lprhodes/gravity/internal/outcome"
-	"github.com/lprhodes/gravity/internal/verify"
+	"github.com/fledgeling-co/gravity/internal/cli"
+	"github.com/fledgeling-co/gravity/internal/diag"
+	"github.com/fledgeling-co/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/verify"
 )
 
 func TestHelpCoversAllCLISectionsAndGroups(t *testing.T) {

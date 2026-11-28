@@ -21,7 +21,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/lprhodes/gravity/internal/tools"
+	"github.com/fledgeling-co/gravity/internal/tools"
 )
 
 // Host is what the server needs from Gravity to answer MCP: the tools to

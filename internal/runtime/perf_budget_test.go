@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/agents"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/outcome"
-	"github.com/lprhodes/gravity/internal/perf"
+	"github.com/fledgeling-co/gravity/internal/agents"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/perf"
 )
 
 // PERF-4 (PRD §19): active 100-turn session with no subagents stays under

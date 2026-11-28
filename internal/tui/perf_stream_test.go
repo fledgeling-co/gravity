@@ -7,7 +7,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/lprhodes/gravity/internal/perf"
+	"github.com/fledgeling-co/gravity/internal/perf"
 )
 
 // PERF-6 (PRD §19, TUI-9): keystroke-to-screen latency while streaming must

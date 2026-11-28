@@ -18,17 +18,17 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	xterm "github.com/charmbracelet/x/term"
 
-	"github.com/lprhodes/gravity/internal/account"
-	"github.com/lprhodes/gravity/internal/cli"
-	"github.com/lprhodes/gravity/internal/config"
-	"github.com/lprhodes/gravity/internal/diag"
-	"github.com/lprhodes/gravity/internal/gemapi"
-	"github.com/lprhodes/gravity/internal/mcp"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/outcome"
-	"github.com/lprhodes/gravity/internal/policy"
-	"github.com/lprhodes/gravity/internal/redact"
-	"github.com/lprhodes/gravity/internal/theme"
+	"github.com/fledgeling-co/gravity/internal/account"
+	"github.com/fledgeling-co/gravity/internal/cli"
+	"github.com/fledgeling-co/gravity/internal/config"
+	"github.com/fledgeling-co/gravity/internal/diag"
+	"github.com/fledgeling-co/gravity/internal/gemapi"
+	"github.com/fledgeling-co/gravity/internal/mcp"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/redact"
+	"github.com/fledgeling-co/gravity/internal/theme"
 )
 
 // The CLI screens drawn in the design of record (docs/design/tui/specs/doctor,

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/sandbox"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
 )
 
 // EXT-9 / SBX-3: when Hooks.SetSandbox is configured with StateBwrap, a plugin

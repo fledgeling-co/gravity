@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/account"
-	"github.com/lprhodes/gravity/internal/cli"
-	"github.com/lprhodes/gravity/internal/eval"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/outcome"
-	"github.com/lprhodes/gravity/internal/prompt"
-	"github.com/lprhodes/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/account"
+	"github.com/fledgeling-co/gravity/internal/cli"
+	"github.com/fledgeling-co/gravity/internal/eval"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/prompt"
+	"github.com/fledgeling-co/gravity/internal/runtime"
 )
 
 // evalTask is one task in a `--tasks=<file.json>` benchmark dataset for

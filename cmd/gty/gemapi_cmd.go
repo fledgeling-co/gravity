@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/gemapi"
-	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/gemapi"
+	"github.com/fledgeling-co/gravity/internal/outcome"
 )
 
 // The Gemini API commands (GAPI-1..5). Deep Research runs through the

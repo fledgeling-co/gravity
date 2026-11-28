@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/redact"
+	"github.com/fledgeling-co/gravity/internal/redact"
 )
 
 // Level is a diagnostic verbosity (CLI-2).

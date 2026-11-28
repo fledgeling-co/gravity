@@ -5,9 +5,9 @@ import (
 	"os/exec"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/edit"
-	gloop "github.com/lprhodes/gravity/internal/loop"
-	"github.com/lprhodes/gravity/internal/shell"
+	"github.com/fledgeling-co/gravity/internal/edit"
+	gloop "github.com/fledgeling-co/gravity/internal/loop"
+	"github.com/fledgeling-co/gravity/internal/shell"
 )
 
 // envSnapshot runs the turn-0 environment probe (LOOP-7) in cwd and returns its

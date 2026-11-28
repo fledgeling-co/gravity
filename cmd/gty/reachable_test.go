@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/cli"
+	"github.com/fledgeling-co/gravity/internal/cli"
 )
 
 // Every CLI-4 command group must be reachable: either wired to a real

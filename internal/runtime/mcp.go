@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/config"
-	"github.com/lprhodes/gravity/internal/mcp"
-	"github.com/lprhodes/gravity/internal/tools"
+	"github.com/fledgeling-co/gravity/internal/config"
+	"github.com/fledgeling-co/gravity/internal/mcp"
+	"github.com/fledgeling-co/gravity/internal/tools"
 )
 
 // MCP integration (EXT-1/2/3). At loop assembly Gravity makes each configured

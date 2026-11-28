@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/untrusted"
+	"github.com/fledgeling-co/gravity/internal/untrusted"
 )
 
 // HookEvent is a lifecycle event a hook can run on (EXT-5).

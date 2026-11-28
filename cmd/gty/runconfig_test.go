@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	gloop "github.com/lprhodes/gravity/internal/loop"
-	"github.com/lprhodes/gravity/internal/tools"
+	gloop "github.com/fledgeling-co/gravity/internal/loop"
+	"github.com/fledgeling-co/gravity/internal/tools"
 )
 
 // The run settings reach the loop from config (here the env layer): budgets

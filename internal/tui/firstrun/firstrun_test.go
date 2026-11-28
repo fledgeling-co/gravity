@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/theme"
+	"github.com/fledgeling-co/gravity/internal/theme"
 )
 
 func TestViewDefaultsAndThinking(t *testing.T) {

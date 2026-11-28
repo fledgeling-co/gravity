@@ -3,7 +3,7 @@ package session
 import (
 	"fmt"
 
-	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // migration migrates a session directory from one schema version to the next.

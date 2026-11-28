@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/agyauth"
-	"github.com/lprhodes/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/agyauth"
+	"github.com/fledgeling-co/gravity/internal/model"
 )
 
 // §8.1: the api-key transport sends a bare body with the key header and no envelope.

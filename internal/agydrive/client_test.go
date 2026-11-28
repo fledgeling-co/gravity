@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/model"
 )
 
 // fakeAgent plays agy over a pipe: it reads the client's JSON-RPC requests and

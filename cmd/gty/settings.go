@@ -5,9 +5,9 @@ import (
 	"io"
 	"os"
 
-	"github.com/lprhodes/gravity/internal/config"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/config"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/runtime"
 )
 
 // Settings as every command reads them (CFG-1): flags, GRAVITY_* environment

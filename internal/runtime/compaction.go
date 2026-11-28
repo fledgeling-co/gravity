@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/lprhodes/gravity/internal/ctx"
-	"github.com/lprhodes/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/ctx"
+	"github.com/fledgeling-co/gravity/internal/model"
 )
 
 // Working-view compaction in the loop (CTX-4, CTX-5). The loop accumulates the

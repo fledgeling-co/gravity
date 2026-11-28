@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/session"
+	"github.com/fledgeling-co/gravity/internal/session"
 )
 
 func TestSlashCommandsAllTUI14Wired(t *testing.T) {

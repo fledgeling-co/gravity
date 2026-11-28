@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/keyring"
+	"github.com/fledgeling-co/gravity/internal/keyring"
 )
 
 // Reading agy's stored OAuth token (AUTH-7, AUTH-8). agy stores its credential in

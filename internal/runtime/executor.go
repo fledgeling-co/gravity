@@ -20,15 +20,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/edit"
-	"github.com/lprhodes/gravity/internal/errs"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/plan"
-	"github.com/lprhodes/gravity/internal/redact"
-	"github.com/lprhodes/gravity/internal/sandbox"
-	"github.com/lprhodes/gravity/internal/shell"
-	"github.com/lprhodes/gravity/internal/tools"
-	"github.com/lprhodes/gravity/internal/workspace"
+	"github.com/fledgeling-co/gravity/internal/edit"
+	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/plan"
+	"github.com/fledgeling-co/gravity/internal/redact"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
+	"github.com/fledgeling-co/gravity/internal/shell"
+	"github.com/fledgeling-co/gravity/internal/tools"
+	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
 // ToolResult is what a tool call produced, fed back to the model as a

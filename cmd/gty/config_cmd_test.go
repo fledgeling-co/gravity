@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/outcome"
 )
 
 func gtyConfig(t *testing.T, args ...string) (string, int) {

@@ -1,4 +1,4 @@
-module github.com/lprhodes/gravity
+module github.com/fledgeling-co/gravity
 
 go 1.26.0
 

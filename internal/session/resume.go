@@ -8,7 +8,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // Resume detection (TUI-15). Sessions survive a resize and a terminal crash

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/tools"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/tools"
 )
 
 // Transport construction (§8.1). BuildAPIKeyTransport wires the public Gemini API

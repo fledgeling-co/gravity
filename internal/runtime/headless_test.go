@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/model/modeltest"
-	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/model/modeltest"
+	"github.com/fledgeling-co/gravity/internal/outcome"
 )
 
 // CLI-4/CLI-5: text mode prints the reply and returns the outcome's exit code.

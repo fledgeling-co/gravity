@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/model/modeltest"
-	"github.com/lprhodes/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/model/modeltest"
+	"github.com/fledgeling-co/gravity/internal/runtime"
 )
 
 // AGENT-1: makeDelegate runs a subagent over the transport and returns its text.

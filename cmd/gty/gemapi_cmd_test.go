@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/cli"
-	"github.com/lprhodes/gravity/internal/gemapi"
-	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/cli"
+	"github.com/fledgeling-co/gravity/internal/gemapi"
+	"github.com/fledgeling-co/gravity/internal/outcome"
 )
 
 // gty research with no key fails with the structured billing error, not an

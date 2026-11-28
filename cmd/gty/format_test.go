@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/outcome"
 )
 
 func TestCLI3GlobalFormatProjections(t *testing.T) {

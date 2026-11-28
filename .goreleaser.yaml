@@ -69,9 +69,9 @@ brews:
   - name: gravity
     ids: [gty]
     repository:
-      owner: lprhodes
+      owner: fledgeling-co
       name: homebrew-tap
-    homepage: "https://github.com/lprhodes/gravity"
+    homepage: "https://github.com/fledgeling-co/gravity"
     description: "An open-source coding agent for Gemini (TUI + headless)"
     license: "Apache-2.0"
     install: |
@@ -79,7 +79,7 @@ brews:
 
 release:
   github:
-    owner: lprhodes
+    owner: fledgeling-co
     name: gravity
   draft: true
   prerelease: auto

@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // SchemaVersion is the current session-log schema (SESS-6).

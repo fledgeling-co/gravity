@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/account"
-	"github.com/lprhodes/gravity/internal/agyauth"
-	"github.com/lprhodes/gravity/internal/cli"
-	"github.com/lprhodes/gravity/internal/keyring"
-	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/account"
+	"github.com/fledgeling-co/gravity/internal/agyauth"
+	"github.com/fledgeling-co/gravity/internal/cli"
+	"github.com/fledgeling-co/gravity/internal/keyring"
+	"github.com/fledgeling-co/gravity/internal/outcome"
 )
 
 // The real sign-in, failover chain and spend ceilings (AUTH-5/6/13/14). The

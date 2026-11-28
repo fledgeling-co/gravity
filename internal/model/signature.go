@@ -1,6 +1,6 @@
 package model
 
-import "github.com/lprhodes/gravity/internal/errs"
+import "github.com/fledgeling-co/gravity/internal/errs"
 
 // ValidateSignatures enforces MODEL-3: the first function-call part of a model
 // step must carry a thought signature, or Gemini returns a 400. Only the first

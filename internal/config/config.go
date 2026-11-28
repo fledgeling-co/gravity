@@ -23,8 +23,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/lprhodes/gravity/internal/errs"
-	"github.com/lprhodes/gravity/internal/redact"
+	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/redact"
 )
 
 // Layer is a precedence layer, lowest number = highest precedence (CFG-1).

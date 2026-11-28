@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/model/modeltest"
+	"github.com/fledgeling-co/gravity/internal/model/modeltest"
 )
 
 // VER-2: runReview spawns a read-only review subagent over the working diff and

@@ -3,7 +3,7 @@ package runtime
 import (
 	"strings"
 
-	"github.com/lprhodes/gravity/internal/tools"
+	"github.com/fledgeling-co/gravity/internal/tools"
 )
 
 // ToolSurface is what the model is offered on each request: which tools are

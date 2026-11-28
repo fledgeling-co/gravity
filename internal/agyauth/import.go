@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/lprhodes/gravity/internal/keyring"
+	"github.com/fledgeling-co/gravity/internal/keyring"
 )
 
 // Importing an existing agy login (AUTH-8). `gty auth login --import-agy` reuses

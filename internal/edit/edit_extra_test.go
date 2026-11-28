@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/workspace"
+	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
 // EDIT-5: the line-ranged replace_file_content dialect.

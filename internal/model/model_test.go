@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/lprhodes/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 func TestThinkingLevel(t *testing.T) {

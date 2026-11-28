@@ -9,15 +9,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/config"
-	"github.com/lprhodes/gravity/internal/ctx"
-	"github.com/lprhodes/gravity/internal/edit"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/policy"
-	"github.com/lprhodes/gravity/internal/prompt"
-	"github.com/lprhodes/gravity/internal/runtime"
-	"github.com/lprhodes/gravity/internal/tui"
-	"github.com/lprhodes/gravity/internal/workspace"
+	"github.com/fledgeling-co/gravity/internal/config"
+	"github.com/fledgeling-co/gravity/internal/ctx"
+	"github.com/fledgeling-co/gravity/internal/edit"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/prompt"
+	"github.com/fledgeling-co/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/tui"
+	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
 // The TUI's loop runner: one loop per prompt over a conversation that persists

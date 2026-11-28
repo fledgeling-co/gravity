@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/agents"
-	"github.com/lprhodes/gravity/internal/model"
-	"github.com/lprhodes/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/agents"
+	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/runtime"
 )
 
 // runReview is VER-2's `--review`: after a run, a read-only review subagent reads

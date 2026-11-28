@@ -9,7 +9,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/lprhodes/gravity/internal/theme"
+	"github.com/fledgeling-co/gravity/internal/theme"
 )
 
 // Context is the live header data the first-run screen shows.

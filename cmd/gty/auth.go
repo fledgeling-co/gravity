@@ -5,8 +5,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/lprhodes/gravity/internal/keyring"
-	"github.com/lprhodes/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/keyring"
+	"github.com/fledgeling-co/gravity/internal/model"
 )
 
 // apiHost is the host the api-key backend posts to. It defaults to the public

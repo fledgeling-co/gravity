@@ -7,7 +7,7 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/lprhodes/gravity/internal/theme"
+	"github.com/fledgeling-co/gravity/internal/theme"
 )
 
 // The prompt input (TUI-6): a Bubbles textarea, so it has a visible cursor,

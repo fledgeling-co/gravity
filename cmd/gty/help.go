@@ -5,8 +5,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/lprhodes/gravity/internal/cli"
-	"github.com/lprhodes/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/cli"
+	"github.com/fledgeling-co/gravity/internal/outcome"
 )
 
 // printHelp renders gcloud-shaped man-page help sections (CLI-7: NAME,

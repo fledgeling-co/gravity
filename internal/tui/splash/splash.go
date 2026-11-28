@@ -13,7 +13,7 @@ import (
 	"math/rand"
 	"strings"
 
-	"github.com/lprhodes/gravity/internal/theme"
+	"github.com/fledgeling-co/gravity/internal/theme"
 )
 
 const (
