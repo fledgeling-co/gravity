@@ -662,21 +662,54 @@ func Attach(ctx context.Context, root, id string, in io.Reader, out io.Writer) e
 	return logErr
 }
 
-// SetSettled updates the settled flag in a detached session's meta.json.
+// SetSettled updates the settled flag on a detached session. When the session
+// has an active supervisor socket, the update is routed via Unix socket RPC so
+// the running supervisor updates its in-memory state and persists atomically
+// without racing or clobbering meta.json.
 func SetSettled(root, id string, settled bool) error {
+	if strings.TrimSpace(root) == "" {
+		root = DefaultRoot()
+	}
+	if err := ValidateID(id); err != nil {
+		return err
+	}
+	if m, err := Inspect(root, id); err == nil && isActiveStatus(m.Status) && m.SocketPath != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		resp, rerr := sendRPC(ctx, m.SocketPath, rpcRequest{Op: "set_settled", Settled: settled})
+		cancel()
+		if rerr == nil && resp.OK {
+			return nil
+		}
+	}
 	return updateMetaFile(root, id, func(m *Meta) {
 		m.Settled = settled
 	})
 }
 
-// SetSnoozed updates the snooze deadline in a detached session's meta.json.
+// SetSnoozed updates the snooze deadline on a detached session. When the
+// session has an active supervisor socket, the update is routed via Unix socket
+// RPC so the running supervisor keeps its in-memory state in sync with disk.
 func SetSnoozed(root, id string, until time.Time) error {
-	return updateMetaFile(root, id, func(m *Meta) {
-		if until.IsZero() {
-			m.SnoozedUntil = time.Time{}
-		} else {
-			m.SnoozedUntil = until.UTC()
+	if strings.TrimSpace(root) == "" {
+		root = DefaultRoot()
+	}
+	if err := ValidateID(id); err != nil {
+		return err
+	}
+	norm := time.Time{}
+	if !until.IsZero() {
+		norm = until.UTC()
+	}
+	if m, err := Inspect(root, id); err == nil && isActiveStatus(m.Status) && m.SocketPath != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		resp, rerr := sendRPC(ctx, m.SocketPath, rpcRequest{Op: "set_snoozed", SnoozedUntil: norm})
+		cancel()
+		if rerr == nil && resp.OK {
+			return nil
 		}
+	}
+	return updateMetaFile(root, id, func(m *Meta) {
+		m.SnoozedUntil = norm
 	})
 }
 
@@ -1023,9 +1056,11 @@ func readFromOffset(path string, offset int64) ([]byte, int64, error) {
 // --- Unix Domain Socket RPC Protocol ----------------------------------------
 
 type rpcRequest struct {
-	Op     string `json:"op"`
-	Prompt string `json:"prompt,omitempty"`
-	Tail   int    `json:"tail,omitempty"`
+	Op           string    `json:"op"`
+	Prompt       string    `json:"prompt,omitempty"`
+	Tail         int       `json:"tail,omitempty"`
+	Settled      bool      `json:"settled,omitempty"`
+	SnoozedUntil time.Time `json:"snoozed_until,omitzero"`
 }
 
 type rpcResponse struct {

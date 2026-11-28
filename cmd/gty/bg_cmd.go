@@ -20,6 +20,7 @@ import (
 	"github.com/fledgeling-co/gravity/internal/cli"
 	"github.com/fledgeling-co/gravity/internal/daemon"
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/outcome"
 	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/runtime"
@@ -263,9 +264,73 @@ func mapSessionOutcomeToDashStatus(out string, locked bool) string {
 	}
 }
 
-// loadSubagentThreads reads persisted session events read-only and extracts
-// every `delegate` subagent invocation and its tool/output audit log, scrubbing
-// all text through Gravity's secret redactor (`t3code#538`, `codex#28058`).
+type delegateHistCall struct {
+	kind   string
+	prompt string
+}
+
+type delegateHistResp struct {
+	output  string
+	isError bool
+}
+
+// loadDelegateHistory extracts persisted `delegate` function calls and
+// function responses from session history.json (where internal/runtime/loop.go
+// persists the full tool output and is_error flag).
+func loadDelegateHistory(sessRoot, sessID string) ([]delegateHistCall, []delegateHistResp) {
+	raw, ok := session.HistoryBytes(sessRoot, sessID)
+	if !ok || len(raw) == 0 {
+		return nil, nil
+	}
+	var hist []model.Content
+	if err := json.Unmarshal(raw, &hist); err != nil {
+		return nil, nil
+	}
+	var calls []delegateHistCall
+	var resps []delegateHistResp
+	for _, c := range hist {
+		for _, p := range c.Parts {
+			if p.FunctionCall != nil && p.FunctionCall.Name == "delegate" {
+				kind, _ := p.FunctionCall.Args["kind"].(string)
+				promptText, _ := p.FunctionCall.Args["prompt"].(string)
+				calls = append(calls, delegateHistCall{kind: kind, prompt: promptText})
+			}
+			if p.FunctionResponse != nil && p.FunctionResponse.Name == "delegate" {
+				out := extractEventOutput(p.FunctionResponse.Response)
+				isErr, _ := p.FunctionResponse.Response["is_error"].(bool)
+				if !isErr {
+					if okVal, hasOK := p.FunctionResponse.Response["ok"].(bool); hasOK && !okVal {
+						isErr = true
+					}
+				}
+				resps = append(resps, delegateHistResp{output: stripUntrustedWrapper(out), isError: isErr})
+			}
+		}
+	}
+	return calls, resps
+}
+
+func stripUntrustedWrapper(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if !strings.HasPrefix(trimmed, "<untrusted_context") {
+		return s
+	}
+	openEnd := strings.IndexByte(trimmed, '>')
+	if openEnd < 0 {
+		return s
+	}
+	const closeTag = "</untrusted_context>"
+	if strings.HasSuffix(trimmed, closeTag) {
+		inner := trimmed[openEnd+1 : len(trimmed)-len(closeTag)]
+		return strings.Trim(inner, "\n")
+	}
+	return s
+}
+
+// loadSubagentThreads reads persisted session events and history.json read-only
+// and extracts every `delegate` subagent invocation and its tool/output audit
+// log, scrubbing all text through Gravity's secret redactor (`t3code#538`,
+// `codex#28058`).
 func loadSubagentThreads(sessRoot, sessID, cwd string) ([]tui.SubagentThread, error) {
 	if strings.TrimSpace(sessID) == "" {
 		return nil, nil
@@ -280,6 +345,8 @@ func loadSubagentThreads(sessRoot, sessID, cwd string) ([]tui.SubagentThread, er
 	if err != nil {
 		return nil, err
 	}
+	histCalls, histResps := loadDelegateHistory(sessRoot, sessID)
+
 	red := workspaceRedactor(cwd)
 	scrub := func(v string) string {
 		if v == "" {
@@ -294,6 +361,7 @@ func loadSubagentThreads(sessRoot, sessID, cwd string) ([]tui.SubagentThread, er
 	var threads []tui.SubagentThread
 	pendingIdx := map[string]int{} // call_id -> index in threads
 	seqNum := 0
+	histRespIdx := 0
 
 	for _, ev := range evs {
 		switch ev.Type {
@@ -305,10 +373,16 @@ func loadSubagentThreads(sessRoot, sessID, cwd string) ([]tui.SubagentThread, er
 			seqNum++
 			args, _ := ev.Data["args"].(map[string]any)
 			kind, _ := args["kind"].(string)
+			promptText, _ := args["prompt"].(string)
+			if kind == "" && seqNum-1 < len(histCalls) {
+				kind = histCalls[seqNum-1].kind
+			}
+			if promptText == "" && seqNum-1 < len(histCalls) {
+				promptText = histCalls[seqNum-1].prompt
+			}
 			if kind == "" {
 				kind = "subagent"
 			}
-			promptText, _ := args["prompt"].(string)
 			callID, _ := ev.Data["id"].(string)
 			if callID == "" {
 				callID = fmt.Sprintf("sub-%d", seqNum)
@@ -335,8 +409,9 @@ func loadSubagentThreads(sessRoot, sessID, cwd string) ([]tui.SubagentThread, er
 			callID, _ := ev.Data["id"].(string)
 			idx, ok := pendingIdx[callID]
 			if !ok && name == "delegate" {
-				// Match most recent still-running delegate thread when call ID wasn't stamped.
-				for i := len(threads) - 1; i >= 0; i-- {
+				// Match earliest still-running delegate thread when call ID wasn't stamped
+				// (internal/runtime/loop.go writes {"name":"delegate","ok":bool,"bytes":n}).
+				for i := range threads {
 					if threads[i].Status == "running" {
 						idx = i
 						ok = true
@@ -350,8 +425,23 @@ func loadSubagentThreads(sessRoot, sessID, cwd string) ([]tui.SubagentThread, er
 			outText := extractEventOutput(ev.Data)
 			errText, _ := ev.Data["error"].(string)
 			isErr := errText != ""
-			if b, ok := ev.Data["is_error"].(bool); ok && b {
+			if b, has := ev.Data["is_error"].(bool); has && b {
 				isErr = true
+			}
+			if okVal, hasOK := ev.Data["ok"].(bool); hasOK && !okVal {
+				isErr = true
+			}
+			// Hydrate full output and error status from history.json when the JSONL
+			// event only recorded the compact metadata summary (loop.go:812).
+			if histRespIdx < len(histResps) {
+				hr := histResps[histRespIdx]
+				histRespIdx++
+				if outText == "" && hr.output != "" {
+					outText = hr.output
+				}
+				if hr.isError {
+					isErr = true
+				}
 			}
 			threads[idx].UpdatedAt = ev.Time
 			if isErr {
@@ -381,6 +471,44 @@ func loadSubagentThreads(sessRoot, sessID, cwd string) ([]tui.SubagentThread, er
 					Output:  cleanOut,
 				})
 			}
+		}
+	}
+
+	// Fallback: if events.jsonl had no delegate records yet, hydrate from history.json.
+	if len(threads) == 0 && len(histCalls) > 0 {
+		for i, hc := range histCalls {
+			kind := hc.kind
+			if kind == "" {
+				kind = "subagent"
+			}
+			th := tui.SubagentThread{
+				ID:     fmt.Sprintf("sub-%d", i+1),
+				Kind:   scrub(kind),
+				Prompt: scrub(hc.prompt),
+				Status: "running",
+				Steps: []tui.SubagentStep{{
+					Seq:     1,
+					Tool:    "delegate(" + scrub(kind) + ")",
+					Summary: session.SanitizeWindowTitle(scrub(hc.prompt)),
+				}},
+			}
+			if i < len(histResps) {
+				hr := histResps[i]
+				cleanOut := scrub(hr.output)
+				th.Output = cleanOut
+				if hr.isError {
+					th.Status = "failed"
+					th.Steps = append(th.Steps, tui.SubagentStep{
+						Seq: 2, Tool: "result", Summary: "subagent failed", Output: cleanOut, IsError: true,
+					})
+				} else {
+					th.Status = "done"
+					th.Steps = append(th.Steps, tui.SubagentStep{
+						Seq: 2, Tool: "result", Summary: "completed", Output: cleanOut,
+					})
+				}
+			}
+			threads = append(threads, th)
 		}
 	}
 	return threads, nil
@@ -599,6 +727,27 @@ func cmdBgQueueIn(bgRoot string, inv cli.Invocation, w, errW io.Writer) int {
 	return outcome.ExitDone
 }
 
+// standaloneAgentsDash adapts tui.AgentsDash for standalone `tea.NewProgram`
+// execution (`gty agents` in a TTY), exiting cleanly with tea.Quit on
+// AgentsDashOpenMsg or AgentsDashClosedMsg (TUI-31).
+type standaloneAgentsDash struct {
+	dash tui.AgentsDash
+}
+
+func (s standaloneAgentsDash) Init() tea.Cmd { return s.dash.Init() }
+func (s standaloneAgentsDash) View() string  { return s.dash.View() }
+func (s standaloneAgentsDash) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg.(type) {
+	case tui.AgentsDashOpenMsg, tui.AgentsDashClosedMsg:
+		return s, tea.Quit
+	}
+	next, cmd := s.dash.Update(msg)
+	if ad, ok := next.(tui.AgentsDash); ok {
+		s.dash = ad
+	}
+	return s, cmd
+}
+
 // cmdAgentsDash opens the interactive `gty agents` Active/Settled Inbox
 // Dashboard on a TTY, or prints a concise Active/Settled listing when piped or
 // passed `--list` / `--json` (TUI-31).
@@ -606,13 +755,13 @@ func cmdAgentsDash(inv cli.Invocation, w io.Writer) int {
 	cwd, _ := os.Getwd()
 	interactive := xterm.IsTerminal(os.Stdin.Fd()) && xterm.IsTerminal(os.Stdout.Fd())
 	runProg := func(d tui.AgentsDash) (tui.AgentsDash, error) {
-		p := tea.NewProgram(d)
+		p := tea.NewProgram(standaloneAgentsDash{dash: d})
 		final, err := p.Run()
 		if err != nil {
 			return d, err
 		}
-		if out, ok := final.(tui.AgentsDash); ok {
-			return out, nil
+		if out, ok := final.(standaloneAgentsDash); ok {
+			return out.dash, nil
 		}
 		return d, nil
 	}
@@ -694,9 +843,96 @@ func cmdAgentsDashIn(
 	return outcome.ExitDone
 }
 
+// liveLineEmitter flushes streamed text chunks line-by-line to emit as soon as
+// newlines arrive, so `gty logs --follow` and `gty attach` see live output
+// while a background turn is executing rather than waiting for turn completion.
+type liveLineEmitter struct {
+	emit func(string)
+	buf  strings.Builder
+}
+
+func (e *liveLineEmitter) WriteChunk(s string) {
+	if s == "" {
+		return
+	}
+	e.buf.WriteString(s)
+	cur := e.buf.String()
+	for {
+		nl := strings.IndexByte(cur, '\n')
+		if nl < 0 {
+			break
+		}
+		line := strings.TrimRight(cur[:nl], "\r")
+		if line != "" {
+			e.emit(line)
+		}
+		cur = cur[nl+1:]
+	}
+	e.buf.Reset()
+	e.buf.WriteString(cur)
+}
+
+func (e *liveLineEmitter) Flush() {
+	if rem := strings.TrimRight(e.buf.String(), "\r\n"); rem != "" {
+		e.emit(rem)
+	}
+	e.buf.Reset()
+}
+
+// runBgLoopTurn executes one queued prompt on a persistent runtime.Loop +
+// session.Session, threading conversation history across queued turns and
+// streaming text/tool progress live into emit.
+func runBgLoopTurn(ctx context.Context, l *runtime.Loop, sess *session.Session, history *[]model.Content, promptText string, emit func(string)) error {
+	emitter := &liveLineEmitter{emit: emit}
+	streamedAny := false
+	l.History = *history
+	l.OnText = func(chunk string) {
+		streamedAny = true
+		emitter.WriteChunk(chunk)
+	}
+	l.OnToolCall = func(c model.FunctionCall) {
+		emitter.Flush()
+		emit("[tool] " + c.Name)
+	}
+	l.OnTool = func(name string, ok bool) {
+		status := "ok"
+		if !ok {
+			status = "error"
+		}
+		emit(fmt.Sprintf("[tool] %s (%s)", name, status))
+	}
+
+	res, err := l.Run(ctx, promptText)
+	emitter.Flush()
+	*history = l.History
+	if sess != nil && len(l.History) > 0 {
+		if raw, merr := json.Marshal(l.History); merr == nil {
+			_ = sess.SaveHistory(raw)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	// If the transport returned final text without invoking OnText deltas, emit it now.
+	if !streamedAny && strings.TrimSpace(res.Text) != "" {
+		for _, ln := range strings.Split(strings.TrimRight(res.Text, "\n"), "\n") {
+			if ln != "" {
+				emit(ln)
+			}
+		}
+	}
+	if res.Reason != "" && res.Outcome != outcome.Done {
+		emit(fmt.Sprintf("[%s] %s", res.Outcome, res.Reason))
+	}
+	if code := res.Outcome.ExitCode(); code != outcome.ExitDone {
+		return fmt.Errorf("turn finished with exit code %d (%s)", code, res.Outcome)
+	}
+	return nil
+}
+
 // runBgSupervisor executes inside an explicitly spawned `--bg` child process
 // (`gty __bg-supervise`), wiring daemon.Supervisor to Gravity's real headless
-// agent loop and session store.
+// agent loop and a single persistent session across queued turns.
 func runBgSupervisor(args []string) int {
 	return runBgSupervisorWithTurn(args, nil)
 }
@@ -738,38 +974,46 @@ func runBgSupervisorWithTurn(args []string, turnOverride daemon.TurnFunc) int {
 	sockPath := strings.TrimSpace(os.Getenv("GRAVITY_BG_SOCK"))
 	red := workspaceRedactor(cwd)
 
-	var sup *daemon.Supervisor
+	var (
+		sup     *daemon.Supervisor
+		loop    *runtime.Loop
+		mcpEnv  *runtime.Environment
+		sess    *session.Session
+		history []model.Content
+	)
+	defer func() {
+		if sess != nil {
+			_ = sess.Close()
+		}
+		if mcpEnv != nil {
+			mcpEnv.Close()
+		}
+	}()
+
 	turnFn := turnOverride
 	if turnFn == nil {
 		turnFn = func(ctx context.Context, p string, emit func(line string)) error {
-			mode := runtime.PermissionMode(permission)
-			if !runtime.ValidMode(mode) {
-				return fmt.Errorf("unknown permission mode %q", permission)
-			}
-			l, mcpEnv, code := prepareLoop(cwd, defaultModelID(), mode, backend)
-			if code != 0 {
-				return fmt.Errorf("failed to initialize model loop (exit %d)", code)
-			}
-			defer mcpEnv.Close()
-			if sess, sid := startSession(cwd); sess != nil {
-				l.Session = sess
-				l.SessionID = sid
-				if sup != nil {
-					sup.SetSessionID(sid)
+			if loop == nil {
+				mode := runtime.PermissionMode(permission)
+				if !runtime.ValidMode(mode) {
+					return fmt.Errorf("unknown permission mode %q", permission)
 				}
-				defer sess.Close()
-			}
-			var outBuf bytes.Buffer
-			runCode := runtime.RunHeadless(ctx, l, p, runtime.FormatText, &outBuf)
-			for _, ln := range strings.Split(strings.TrimRight(outBuf.String(), "\n"), "\n") {
-				if strings.TrimSpace(ln) != "" {
-					emit(ln)
+				l, env, code := prepareLoop(cwd, defaultModelID(), mode, backend)
+				if code != 0 {
+					return fmt.Errorf("failed to initialize model loop (exit %d)", code)
+				}
+				loop = l
+				mcpEnv = env
+				if s, sid := startSession(cwd); s != nil {
+					sess = s
+					loop.Session = s
+					loop.SessionID = sid
+					if sup != nil {
+						sup.SetSessionID(sid)
+					}
 				}
 			}
-			if runCode != outcome.ExitDone {
-				return fmt.Errorf("turn finished with exit code %d", runCode)
-			}
-			return nil
+			return runBgLoopTurn(ctx, loop, sess, &history, p, emit)
 		}
 	}
 

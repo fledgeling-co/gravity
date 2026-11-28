@@ -402,6 +402,26 @@ func (s *Supervisor) handleConn(conn net.Conn) {
 			lines = strings.Split(trimmed, "\n")
 		}
 		writeRPCResp(conn, rpcResponse{OK: true, Meta: s.Meta(), Lines: lines})
+	case "set_settled":
+		s.mu.Lock()
+		s.meta.Settled = req.Settled
+		s.meta.UpdatedAt = time.Now().UTC()
+		_ = writeMetaAtomic(s.sdir, s.meta)
+		m := s.meta
+		s.mu.Unlock()
+		writeRPCResp(conn, rpcResponse{OK: true, Meta: m})
+	case "set_snoozed":
+		s.mu.Lock()
+		if req.SnoozedUntil.IsZero() {
+			s.meta.SnoozedUntil = time.Time{}
+		} else {
+			s.meta.SnoozedUntil = req.SnoozedUntil.UTC()
+		}
+		s.meta.UpdatedAt = time.Now().UTC()
+		_ = writeMetaAtomic(s.sdir, s.meta)
+		m := s.meta
+		s.mu.Unlock()
+		writeRPCResp(conn, rpcResponse{OK: true, Meta: m})
 	case "stop":
 		writeRPCResp(conn, rpcResponse{OK: true, Meta: s.Meta()})
 		s.RequestStop()

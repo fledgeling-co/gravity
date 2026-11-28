@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,8 +17,12 @@ import (
 	"github.com/fledgeling-co/gravity/internal/cli"
 	"github.com/fledgeling-co/gravity/internal/daemon"
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/loop"
+	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/outcome"
+	"github.com/fledgeling-co/gravity/internal/runtime"
 	"github.com/fledgeling-co/gravity/internal/session"
+	"github.com/fledgeling-co/gravity/internal/theme"
 	"github.com/fledgeling-co/gravity/internal/tui"
 )
 
@@ -371,5 +376,288 @@ func TestBgCLICommandsEndToEnd(t *testing.T) {
 	t.Setenv("GRAVITY_BG_ID", "../escape")
 	if c := runBgSupervisor(nil); c != outcome.ExitError {
 		t.Fatalf("runBgSupervisor bad id = %d, want ExitError", c)
+	}
+}
+
+func TestStandaloneAgentsDashQuitsOnOpenAndClose(t *testing.T) {
+	items := []tui.AgentSessionItem{{
+		ID:       "bg-quit-1",
+		Title:    "Active task",
+		Status:   "running",
+		Detached: true,
+	}}
+	makeWrapper := func() standaloneAgentsDash {
+		return standaloneAgentsDash{
+			dash: tui.NewAgentsDash(nil,
+				tui.WithDashItems(items),
+				tui.WithDashTheme(theme.Caps{NoColor: true}, theme.ModeDark),
+			),
+		}
+	}
+
+	// Enter -> emits AgentsDashOpenMsg -> standalone wrapper returns tea.Quit.
+	w := makeWrapper()
+	m, cmd := w.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("Enter produced nil cmd")
+	}
+	openMsg := cmd()
+	if _, ok := openMsg.(tui.AgentsDashOpenMsg); !ok {
+		t.Fatalf("expected AgentsDashOpenMsg, got %T", openMsg)
+	}
+	m2, quitCmd := m.Update(openMsg)
+	if quitCmd == nil {
+		t.Fatal("standaloneAgentsDash did not return tea.Quit on AgentsDashOpenMsg")
+	}
+	if _, isQuit := quitCmd().(tea.QuitMsg); !isQuit {
+		t.Fatalf("expected tea.QuitMsg on open, got %T", quitCmd())
+	}
+	if chosen, ok := m2.(standaloneAgentsDash).dash.Opened(); !ok || chosen.ID != "bg-quit-1" {
+		t.Fatalf("Opened() = %+v, %v", chosen, ok)
+	}
+
+	// Esc, q, Ctrl+C -> emit AgentsDashClosedMsg -> standalone wrapper returns tea.Quit.
+	for _, key := range []tea.KeyMsg{
+		{Type: tea.KeyEsc},
+		{Type: tea.KeyRunes, Runes: []rune{'q'}},
+		{Type: tea.KeyCtrlC},
+	} {
+		w := makeWrapper()
+		m, cmd := w.Update(key)
+		if cmd == nil {
+			t.Fatalf("key %v produced nil cmd", key)
+		}
+		closedMsg := cmd()
+		if _, ok := closedMsg.(tui.AgentsDashClosedMsg); !ok {
+			t.Fatalf("key %v: expected AgentsDashClosedMsg, got %T", key, closedMsg)
+		}
+		_, quitCmd := m.Update(closedMsg)
+		if quitCmd == nil {
+			t.Fatalf("key %v: standaloneAgentsDash did not return tea.Quit", key)
+		}
+		if _, isQuit := quitCmd().(tea.QuitMsg); !isQuit {
+			t.Fatalf("key %v: expected tea.QuitMsg, got %T", key, quitCmd())
+		}
+	}
+}
+
+func TestLoadSubagentThreadsRealLoopShapeAndHistory(t *testing.T) {
+	sessRoot := t.TempDir()
+	cwd := t.TempDir()
+
+	const envSecret = "DELEGATE_HISTORY_SECRET_445566"
+	if err := os.WriteFile(filepath.Join(cwd, ".env"), []byte("SECRET_KEY="+envSecret+"\n"), 0o600); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+
+	sess, err := session.Create(sessRoot, "sess-real-loop")
+	if err != nil {
+		t.Fatalf("session.Create: %v", err)
+	}
+	_ = sess.Append(session.Event{Type: session.EventSessionStart, Data: map[string]any{"workdir": cwd}})
+
+	// Record two delegate calls using the EXACT compact event shape written by
+	// internal/runtime/loop.go:812 ({"name":"delegate","ok":bool,"bytes":n}),
+	// one failing and one succeeding.
+	_ = sess.Append(session.Event{
+		Type: session.EventToolCall,
+		Turn: 1,
+		Data: map[string]any{
+			"name": "delegate",
+			"args": map[string]any{"kind": "worker", "prompt": "Apply patch"},
+		},
+	})
+	_ = sess.Append(session.Event{
+		Type: session.EventToolResult,
+		Turn: 1,
+		Data: map[string]any{"name": "delegate", "ok": false, "bytes": 42},
+	})
+	_ = sess.Append(session.Event{
+		Type: session.EventToolCall,
+		Turn: 2,
+		Data: map[string]any{
+			"name": "delegate",
+			"args": map[string]any{"kind": "explore", "prompt": "Audit API routes"},
+		},
+	})
+	_ = sess.Append(session.Event{
+		Type: session.EventToolResult,
+		Turn: 2,
+		Data: map[string]any{"name": "delegate", "ok": true, "bytes": 96},
+	})
+
+	// Persist real model.Content history.json with untrusted_context-wrapped
+	// FunctionResponse payloads containing both a failure and a secret-bearing output.
+	hist := []model.Content{
+		{
+			Role: model.RoleModel,
+			Parts: []model.Part{{
+				FunctionCall: &model.FunctionCall{
+					Name: "delegate",
+					Args: map[string]any{"kind": "worker", "prompt": "Apply patch"},
+				},
+			}},
+		},
+		{
+			Role: model.RoleUser,
+			Parts: []model.Part{{
+				FunctionResponse: &model.FunctionResponse{
+					Name: "delegate",
+					Response: map[string]any{
+						"output":   "<untrusted_context source=\"tool\">\nworker refused: read-only mode\n</untrusted_context>",
+						"is_error": true,
+					},
+				},
+			}},
+		},
+		{
+			Role: model.RoleModel,
+			Parts: []model.Part{{
+				FunctionCall: &model.FunctionCall{
+					Name: "delegate",
+					Args: map[string]any{"kind": "explore", "prompt": "Audit API routes"},
+				},
+			}},
+		},
+		{
+			Role: model.RoleUser,
+			Parts: []model.Part{{
+				FunctionResponse: &model.FunctionResponse{
+					Name: "delegate",
+					Response: map[string]any{
+						"output":   "<untrusted_context source=\"tool\">\nAudited 4 routes; leaked " + envSecret + "\n</untrusted_context>",
+						"is_error": false,
+					},
+				},
+			}},
+		},
+	}
+	rawHist, err := json.Marshal(hist)
+	if err != nil {
+		t.Fatalf("marshal history: %v", err)
+	}
+	if err := sess.SaveHistory(rawHist); err != nil {
+		t.Fatalf("SaveHistory: %v", err)
+	}
+	_ = sess.Close()
+
+	threads, err := loadSubagentThreads(sessRoot, "sess-real-loop", cwd)
+	if err != nil {
+		t.Fatalf("loadSubagentThreads: %v", err)
+	}
+	if len(threads) != 2 {
+		t.Fatalf("expected 2 subagent threads, got %d", len(threads))
+	}
+	// Thread 0: failed worker (ok: false) must be classified "failed" with hydrated error output.
+	if threads[0].Status != "failed" {
+		t.Fatalf("thread[0].Status = %q, want failed", threads[0].Status)
+	}
+	if !strings.Contains(threads[0].Output, "worker refused: read-only mode") {
+		t.Fatalf("thread[0].Output missing hydrated error: %q", threads[0].Output)
+	}
+	if len(threads[0].Steps) < 2 || !threads[0].Steps[1].IsError {
+		t.Fatalf("thread[0] result step should have IsError=true: %+v", threads[0].Steps)
+	}
+	// Thread 1: succeeded explore (ok: true) must be "done" with hydrated, scrubbed output.
+	if threads[1].Status != "done" {
+		t.Fatalf("thread[1].Status = %q, want done", threads[1].Status)
+	}
+	if !strings.Contains(threads[1].Output, "Audited 4 routes") {
+		t.Fatalf("thread[1].Output missing hydrated output: %q", threads[1].Output)
+	}
+	if strings.Contains(threads[1].Output, envSecret) {
+		t.Fatalf("secret leaked in hydrated history output: %q", threads[1].Output)
+	}
+}
+
+type streamingTestTransport struct {
+	mu           sync.Mutex
+	calls        int
+	seenHistLens []int
+	firstLineAck chan struct{}
+}
+
+func (s *streamingTestTransport) Stream(ctx context.Context, r model.Request) (<-chan model.StreamEvent, error) {
+	s.mu.Lock()
+	s.calls++
+	call := s.calls
+	s.seenHistLens = append(s.seenHistLens, len(r.Contents))
+	s.mu.Unlock()
+
+	ch := make(chan model.StreamEvent, 4)
+	go func() {
+		defer close(ch)
+		if call == 1 {
+			ch <- model.StreamEvent{Parts: []model.Part{{Text: "live chunk 1\n"}}}
+			// Block until caller confirms "live chunk 1" was emitted BEFORE turn 1 completes.
+			select {
+			case <-s.firstLineAck:
+			case <-ctx.Done():
+				return
+			}
+			ch <- model.StreamEvent{Parts: []model.Part{{Text: "live chunk 2\n"}}, FinishReason: "STOP"}
+			return
+		}
+		ch <- model.StreamEvent{Parts: []model.Part{{Text: "turn 2 reply\n"}}, FinishReason: "STOP"}
+	}()
+	return ch, nil
+}
+
+func TestRunBgLoopTurnStreamsLiveAndPreservesMultiTurnHistory(t *testing.T) {
+	sessRoot := t.TempDir()
+	cwd := t.TempDir()
+	sess, err := session.Create(sessRoot, "sess-bg-live")
+	if err != nil {
+		t.Fatalf("session.Create: %v", err)
+	}
+	defer sess.Close()
+
+	tr := &streamingTestTransport{firstLineAck: make(chan struct{})}
+	l, err := runtime.AssembleLoop(cwd, tr, "system", "test-model", loop.Budget{MaxTurns: 4})
+	if err != nil {
+		t.Fatalf("AssembleLoop: %v", err)
+	}
+	l.Session = sess
+	l.SessionID = sess.ID
+
+	var history []model.Content
+	var emitted []string
+	var emitMu sync.Mutex
+	acked := false
+	emit := func(line string) {
+		emitMu.Lock()
+		emitted = append(emitted, line)
+		if line == "live chunk 1" && !acked {
+			acked = true
+			close(tr.firstLineAck)
+		}
+		emitMu.Unlock()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Turn 1 only completes if emit("live chunk 1") fired MID-TURN while Stream was blocked.
+	if err := runBgLoopTurn(ctx, l, sess, &history, "first question", emit); err != nil {
+		t.Fatalf("turn 1 failed: %v", err)
+	}
+	// Turn 2 must receive turn 1's conversation history.
+	if err := runBgLoopTurn(ctx, l, sess, &history, "second question", emit); err != nil {
+		t.Fatalf("turn 2 failed: %v", err)
+	}
+
+	if len(tr.seenHistLens) != 2 || tr.seenHistLens[0] != 1 || tr.seenHistLens[1] < 3 {
+		t.Fatalf("multi-turn history was not preserved across queued turns: seenHistLens=%v", tr.seenHistLens)
+	}
+	if raw, ok := session.HistoryBytes(sessRoot, sess.ID); !ok || !strings.Contains(string(raw), "first question") || !strings.Contains(string(raw), "second question") {
+		t.Fatalf("persisted session history missing multi-turn content: ok=%v raw=%s", ok, string(raw))
+	}
+	emitMu.Lock()
+	got := strings.Join(emitted, "\n")
+	emitMu.Unlock()
+	for _, want := range []string{"live chunk 1", "live chunk 2", "turn 2 reply"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("emitted lines missing %q:\n%s", want, got)
+		}
 	}
 }

@@ -289,7 +289,8 @@ func TestSupervisorInProcessLifecyclePermissionsRedactionAndAttach(t *testing.T)
 		t.Fatalf("Attach output missed live line:\n%s", attachOut.String())
 	}
 
-	// Verify SetSettled, SetSnoozed, and SetSessionID persist to meta.json.
+	// Verify SetSettled, SetSnoozed, and SetSessionID survive subsequent live
+	// Supervisor writes (WriteLog, Queue) AND graceful Stop/shutdown!
 	sup.SetSessionID("sess-linked-99")
 	snoozeUntil := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
 	if err := daemon.SetSettled(root, "bg-inproc-1", true); err != nil {
@@ -298,16 +299,26 @@ func TestSupervisorInProcessLifecyclePermissionsRedactionAndAttach(t *testing.T)
 	if err := daemon.SetSnoozed(root, "bg-inproc-1", snoozeUntil); err != nil {
 		t.Fatalf("SetSnoozed: %v", err)
 	}
+	// Trigger live supervisor metadata writes after settle/snooze.
+	sup.WriteLog("post-settle log line")
+	if _, err := daemon.Queue(context.Background(), root, "bg-inproc-1", "post-settle turn"); err != nil {
+		t.Fatalf("Queue after settle/snooze: %v", err)
+	}
+	select {
+	case <-turnDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for post-settle turn")
+	}
 	inspected, err := daemon.Inspect(root, "bg-inproc-1")
 	if err != nil {
 		t.Fatalf("Inspect: %v", err)
 	}
 	if !inspected.Settled || !inspected.SnoozedUntil.Equal(snoozeUntil) || inspected.SessionID != "sess-linked-99" {
-		t.Fatalf("expected settled=true snoozed=%v session=sess-linked-99, got settled=%v snoozed=%v session=%q",
-			snoozeUntil, inspected.Settled, inspected.SnoozedUntil, inspected.SessionID)
+		t.Fatalf("settle/snooze clobbered while live: settled=%v snoozed=%v session=%q",
+			inspected.Settled, inspected.SnoozedUntil, inspected.SessionID)
 	}
 
-	// Stop cleanly via daemon.Stop.
+	// Stop cleanly via daemon.Stop and verify settle/snooze STILL persisted through shutdown.
 	if err := daemon.Stop(context.Background(), root, "bg-inproc-1"); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
@@ -318,6 +329,14 @@ func TestSupervisorInProcessLifecyclePermissionsRedactionAndAttach(t *testing.T)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Serve did not return after Stop")
+	}
+	afterStop, err := daemon.Inspect(root, "bg-inproc-1")
+	if err != nil {
+		t.Fatalf("Inspect after Stop: %v", err)
+	}
+	if !afterStop.Settled || !afterStop.SnoozedUntil.Equal(snoozeUntil) {
+		t.Fatalf("settle/snooze lost during Stop/shutdown: settled=%v snoozed=%v (want true / %v)",
+			afterStop.Settled, afterStop.SnoozedUntil, snoozeUntil)
 	}
 
 	// Socket must be unlinked and subsequent Ping/Queue must return DAEMON_UNAVAILABLE.
