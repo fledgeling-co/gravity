@@ -1,0 +1,149 @@
+{
+ "name": "45-rename-and-clear-context",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [
+  [
+   {
+    "text": "Stored ALPHA-CONTEXT-7741."
+   },
+   {
+    "usage": {
+     "in": 1000,
+     "out": 80
+    }
+   }
+  ],
+  [
+   {
+    "text": "Fresh clean response."
+   },
+   {
+    "usage": {
+     "in": 700,
+     "out": 40
+    }
+   }
+  ]
+ ],
+ "steps": [
+  [
+   "type",
+   "remember token ALPHA-CONTEXT-7741"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   "Stored ALPHA-CONTEXT-7741.",
+   6.0
+  ],
+  [
+   "shot",
+   "turn1"
+  ],
+  [
+   "type",
+   "/rename release-sprint"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   "renamed session: release-sprint",
+   4.0
+  ],
+  [
+   "shot",
+   "renamed"
+  ],
+  [
+   "type",
+   "/clear"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   "cleared \u2014 conversation reset",
+   4.0
+  ],
+  [
+   "shot",
+   "cleared"
+  ],
+  [
+   "type",
+   "fresh turn after clear"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   "Fresh clean response.",
+   6.0
+  ],
+  [
+   "shot",
+   "turn2"
+  ]
+ ],
+ "expect": {
+  "turn1": [
+   "Stored ALPHA-CONTEXT-7741."
+  ],
+  "renamed": [
+   "renamed session: release-sprint",
+   "git:main \u00b7 release-sprint"
+  ],
+  "cleared": [
+   "cleared \u2014 conversation reset"
+  ],
+  "turn2": [
+   "Fresh clean response."
+  ]
+ },
+ "reject": {
+  "turn2": [
+   "git:main \u00b7 release-sprint"
+  ]
+ },
+ "args": [
+  "--no-splash"
+ ],
+ "raw_expect": [
+  "gty \u2014 release-sprint"
+ ],
+ "request_count": 2,
+ "request_expect": {
+  "0": [
+   "ALPHA-CONTEXT-7741"
+  ],
+  "1": [
+   "fresh turn after clear"
+  ]
+ },
+ "request_reject": {
+  "1": [
+   "ALPHA-CONTEXT-7741"
+  ]
+ }
+}

@@ -42,10 +42,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fakemodel import FakeModel  # noqa: E402
 
 KEYS = {
-    "enter": b"\r", "esc": b"\x1b", "tab": b"\t", "shift+tab": b"\x1b[Z",
-    "up": b"\x1b[A", "down": b"\x1b[B", "right": b"\x1b[C", "left": b"\x1b[D",
-    "home": b"\x1b[H", "end": b"\x1b[F", "backspace": b"\x7f",
-    "ctrl+c": b"\x03", "ctrl+o": b"\x0f", "ctrl+a": b"\x01", "ctrl+e": b"\x05",
+    "enter": b"\r", "alt+enter": b"\x1b\r", "esc": b"\x1b", "tab": b"\t", "shift+tab": b"\x1b[Z",
+    "space": b" ", "up": b"\x1b[A", "down": b"\x1b[B", "right": b"\x1b[C", "left": b"\x1b[D",
+    "home": b"\x1b[H", "end": b"\x1b[F", "pgup": b"\x1b[5~", "pgdn": b"\x1b[6~", "backspace": b"\x7f",
+    "ctrl+c": b"\x03", "ctrl+o": b"\x0f", "ctrl+a": b"\x01", "ctrl+e": b"\x05", "ctrl+r": b"\x12",
     "ctrl+u": b"\x15", "ctrl+k": b"\x0b", "ctrl+w": b"\x17", "ctrl+j": b"\n",
     "alt+left": b"\x1bb", "alt+right": b"\x1bf", "?": b"?",
 }
@@ -136,7 +136,93 @@ def build_workspace(spec):
     subprocess.run(["git", "init", "-q"], cwd=ws)
     subprocess.run(["git", "add", "-A"], cwd=ws)
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init", "--allow-empty"], cwd=ws)
+    for rel, content in (spec.get("dirty_files") or {}).items():
+        p = os.path.join(ws, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(content)
     return ws
+
+
+def write_seed_session(home, ws, seed):
+    sdir = os.path.join(home, ".state", "gravity", "sessions", seed["id"])
+    os.makedirs(sdir, exist_ok=True)
+    if seed.get("other_workdir"):
+        owd = os.path.join(home, seed["other_workdir"])
+        os.makedirs(owd, exist_ok=True)
+        wd = os.path.realpath(owd)
+    else:
+        wd = os.path.realpath(ws)
+    with open(os.path.join(sdir, "workdir"), "w") as f:
+        f.write(wd)
+    with open(os.path.join(sdir, "events.jsonl"), "w") as f:
+        f.write(seed.get("events", ""))
+    meta = seed.get("meta")
+    if isinstance(meta, dict):
+        meta_text = json.dumps(meta)
+    elif isinstance(meta, str):
+        meta_text = meta
+    else:
+        meta_text = '{"id":"%s","schema":1}' % seed["id"]
+    with open(os.path.join(sdir, "meta.json"), "w") as f:
+        f.write(meta_text)
+    with open(os.path.join(sdir, "history.json"), "w") as f:
+        f.write(seed["history"])
+
+
+def write_seed_marketplaces(home, mkts):
+    cfg_dir = os.path.join(home, ".config", "gravity")
+    os.makedirs(cfg_dir, exist_ok=True)
+    store = {"marketplaces": [], "plugins": [], "auto_update": False}
+    for m in mkts:
+        mname = m["name"]
+        mdir = os.path.join(cfg_dir, "local-marketplaces", mname)
+        os.makedirs(os.path.join(mdir, ".gravity-plugin"), exist_ok=True)
+        entries = []
+        for p in m.get("plugins", []):
+            pname = p["name"]
+            rel_src = "./plugins/" + pname
+            pdir = os.path.join(mdir, "plugins", pname)
+            os.makedirs(os.path.join(pdir, ".gravity-plugin"), exist_ok=True)
+            manifest = {
+                "name": pname,
+                "version": p.get("version", "1.0.0"),
+                "description": p.get("description", ""),
+            }
+            with open(os.path.join(pdir, ".gravity-plugin", "plugin.json"), "w") as f:
+                json.dump(manifest, f, indent=2)
+            if p.get("changelog"):
+                with open(os.path.join(pdir, "CHANGELOG.md"), "w") as f:
+                    f.write(p["changelog"])
+            for sname, scontent in (p.get("skills") or {}).items():
+                sfile = os.path.join(pdir, "skills", sname, "SKILL.md")
+                os.makedirs(os.path.dirname(sfile), exist_ok=True)
+                with open(sfile, "w") as f:
+                    f.write(scontent)
+            entries.append({
+                "name": pname,
+                "source": rel_src,
+                "version": manifest["version"],
+                "description": manifest["description"],
+            })
+            if p.get("installed"):
+                store["plugins"].append({
+                    "plugin": pname,
+                    "marketplace": mname,
+                    "root": pdir,
+                    "enabled": p.get("enabled", True),
+                })
+        with open(os.path.join(mdir, ".gravity-plugin", "marketplace.json"), "w") as f:
+            json.dump({"name": mname, "description": m.get("description", ""), "plugins": entries}, f, indent=2)
+        store["marketplaces"].append({
+            "name": mname,
+            "source": mdir,
+            "path": mdir,
+            "is_git": False,
+            "added": "2026-11-29T00:00:00Z",
+        })
+    with open(os.path.join(cfg_dir, "plugins.json"), "w") as f:
+        json.dump(store, f, indent=2)
 
 
 def run(binary, scenario_path, out_dir):
@@ -164,20 +250,15 @@ def run(binary, scenario_path, out_dir):
     env.update(sc.get("env", {}))
     if sc.get("unset_key"):
         env.pop("GEMINI_API_KEY", None)
-    # Seed a resumable session for this workspace (TUI-15): write the session dir
-    # the way the app does, with workdir pointing at the just-built ws.
+    # Seed resumable session(s) for this workspace (TUI-15, SESS-9): write the
+    # session dir(s) the way the app does, with workdir pointing at the built ws.
     seed = sc.get("seed_session")
     if seed:
-        sdir = os.path.join(home, ".state", "gravity", "sessions", seed["id"])
-        os.makedirs(sdir, exist_ok=True)
-        with open(os.path.join(sdir, "workdir"), "w") as f:
-            f.write(os.path.realpath(ws))
-        with open(os.path.join(sdir, "events.jsonl"), "w") as f:
-            f.write(seed.get("events", ""))
-        with open(os.path.join(sdir, "meta.json"), "w") as f:
-            f.write(seed.get("meta", '{"id":"%s","schema":1}' % seed["id"]))
-        with open(os.path.join(sdir, "history.json"), "w") as f:
-            f.write(seed["history"])
+        write_seed_session(home, ws, seed)
+    for extra_seed in sc.get("seed_sessions") or []:
+        write_seed_session(home, ws, extra_seed)
+    if sc.get("seed_marketplaces"):
+        write_seed_marketplaces(home, sc["seed_marketplaces"])
     argv = [binary] + sc.get("args", [])
 
     pid, fd = pty.fork()
@@ -185,6 +266,8 @@ def run(binary, scenario_path, out_dir):
         os.chdir(ws)
         os.execve(binary, argv, env)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    raw_chunks = []
 
     def pump(secs):
         end = time.time() + secs
@@ -195,6 +278,7 @@ def run(binary, scenario_path, out_dir):
                     data = os.read(fd, 65536)
                 except OSError:
                     return
+                raw_chunks.append(data)
                 if b"\x1b]11;?" in data:
                     os.write(fd, b"\x1b]11;rgb:1a1a/1d1d/2424\x1b\\")
                 if b"\x1b[6n" in data:
@@ -203,6 +287,7 @@ def run(binary, scenario_path, out_dir):
 
     failures = []
     expect, reject, once = sc.get("expect", {}), sc.get("reject", {}), sc.get("once", {})
+    expect_fg, reject_fg = sc.get("expect_fg", {}), sc.get("reject_fg", {})
     crashed = []
 
     def send(b):
@@ -233,6 +318,27 @@ def run(binary, scenario_path, out_dir):
         kind = step[0]
         if kind == "wait":
             pump(step[1])
+        elif kind == "wait_for":
+            needles = [step[1]] if isinstance(step[1], str) else list(step[1])
+            timeout = step[2] if len(step) > 2 else 6.0
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                cur_text = "\n".join(line.rstrip() for line in screen.display)
+                if all(n in cur_text for n in needles):
+                    break
+                pump(0.05)
+            pump(0.1)
+        elif kind == "wait_for_requests":
+            want_n = int(step[1])
+            timeout = step[2] if len(step) > 2 else 6.0
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                with fake.lock:
+                    cur_n = len(fake.requests)
+                if cur_n >= want_n:
+                    break
+                pump(0.05)
+            pump(0.1)
         elif kind == "type":
             for ch in step[1]:
                 send(ch.encode())
@@ -266,12 +372,31 @@ def run(binary, scenario_path, out_dir):
             for bad in reject.get(label, []):
                 if bad in text:
                     failures.append(f"{name}/{label}: did not expect {bad!r} on screen")
+            if label in expect_fg or label in reject_fg:
+                fgs = {str(screen.buffer[y][x].fg).lower()
+                       for y in range(screen.lines) for x in range(screen.columns)}
+                for hex_fg in expect_fg.get(label, []):
+                    if hex_fg.lower().lstrip("#") not in fgs:
+                        failures.append(f"{name}/{label}: expected cell fg colour {hex_fg!r} on screen (got {sorted(fgs)})")
+                for hex_fg in reject_fg.get(label, []):
+                    if hex_fg.lower().lstrip("#") in fgs:
+                        failures.append(f"{name}/{label}: did not expect cell fg colour {hex_fg!r} on screen")
     if sc.get("scrollback_expect"):
         hist = ["".join(row[x].data for x in sorted(row)) for row in screen.history.top]
         alltext = "\n".join(hist) + "\n" + "\n".join(screen.display)
         for want in sc["scrollback_expect"]:
             if want not in alltext:
                 failures.append(f"{name}: expected {want!r} in the terminal scrollback (lost when it scrolled off)")
+    for rel in sc.get("workspace_expect_files") or []:
+        if not os.path.exists(os.path.join(ws, rel)):
+            failures.append(f"{name}: expected workspace file {rel!r} to exist")
+    for rel in sc.get("workspace_reject_files") or []:
+        if os.path.exists(os.path.join(ws, rel)):
+            failures.append(f"{name}: did not expect workspace file {rel!r} to be written")
+    raw_text = b"".join(raw_chunks).decode("utf-8", errors="replace")
+    for want in sc.get("raw_expect") or []:
+        if want not in raw_text:
+            failures.append(f"{name}: expected {want!r} in raw PTY output")
     for k in (b"\x03", b"\x03"):
         try:
             os.write(fd, k)
@@ -283,8 +408,36 @@ def run(binary, scenario_path, out_dir):
     except ProcessLookupError:
         pass
     fake.close()
+    decoded_reqs = [r.decode(errors="replace") for r in fake.requests]
     with open(os.path.join(out, "requests.json"), "w") as f:
-        json.dump([r.decode(errors="replace") for r in fake.requests], f, indent=1)
+        json.dump(decoded_reqs, f, indent=1)
+    def norm_req(raw):
+        try:
+            return json.dumps(json.loads(raw), ensure_ascii=False)
+        except Exception:
+            return raw
+
+    norm_reqs = [norm_req(r) for r in decoded_reqs]
+    if "request_count" in sc:
+        want_rc = sc["request_count"]
+        if len(decoded_reqs) != want_rc:
+            failures.append(f"{name}: expected {want_rc} model request(s), got {len(decoded_reqs)}")
+    for idx_str, needles in (sc.get("request_expect") or {}).items():
+        idx = int(idx_str)
+        if idx >= len(norm_reqs):
+            failures.append(f"{name}: request[{idx}] missing (only {len(norm_reqs)} request(s) sent)")
+        else:
+            for want in needles:
+                if want not in norm_reqs[idx] and want not in decoded_reqs[idx]:
+                    failures.append(f"{name}: expected {want!r} in model request[{idx}]")
+    for idx_str, bads in (sc.get("request_reject") or {}).items():
+        idx = int(idx_str)
+        if idx >= len(norm_reqs):
+            failures.append(f"{name}: request[{idx}] missing (only {len(norm_reqs)} request(s) sent)")
+        else:
+            for bad in bads:
+                if bad in norm_reqs[idx] or bad in decoded_reqs[idx]:
+                    failures.append(f"{name}: did not expect {bad!r} in model request[{idx}]")
     shutil.rmtree(home, ignore_errors=True)
     shutil.rmtree(ws, ignore_errors=True)
     return failures

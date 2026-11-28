@@ -1,0 +1,150 @@
+{
+ "name": "46-midprompt-multiskill-and-file-mentions",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\" }\n",
+   "README.md": "# acme-api\n",
+   ".agents/skills/design-craft/SKILL.md": "---\nname: design-craft\ndescription: Visual hierarchy and typography review\n---\nAudit visual hierarchy and spacing.\n",
+   ".agents/skills/ux-craft/SKILL.md": "---\nname: ux-craft\ndescription: Interaction flows and usability audit\n---\nAudit user flows and recovery states.\n"
+  }
+ },
+ "model": [
+  [
+   {
+    "text": "Reviewed auth route with both skills."
+   },
+   {
+    "usage": {
+     "in": 1400,
+     "out": 90
+    }
+   }
+  ]
+ ],
+ "steps": [
+  [
+   "type",
+   "use /des"
+  ],
+  [
+   "wait_for",
+   [
+    "skills",
+    "/design-craft"
+   ],
+   5.0
+  ],
+  [
+   "shot",
+   "skill1-popup"
+  ],
+  [
+   "key",
+   "tab"
+  ],
+  [
+   "type",
+   "and /ux"
+  ],
+  [
+   "wait_for",
+   [
+    "skills",
+    "/ux-craft"
+   ],
+   5.0
+  ],
+  [
+   "shot",
+   "skill2-popup"
+  ],
+  [
+   "key",
+   "tab"
+  ],
+  [
+   "type",
+   "on @auth"
+  ],
+  [
+   "wait_for",
+   [
+    "files",
+    "@routes/auth.ts"
+   ],
+   5.0
+  ],
+  [
+   "shot",
+   "file-popup"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   "use /design-craft and /ux-craft on @routes/auth.ts",
+   4.0
+  ],
+  [
+   "shot",
+   "composed"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   "Reviewed auth route with both skills.",
+   6.0
+  ],
+  [
+   "shot",
+   "submitted"
+  ]
+ ],
+ "expect": {
+  "skill1-popup": [
+   "skills",
+   "/design-craft",
+   "Visual hierarchy"
+  ],
+  "skill2-popup": [
+   "skills",
+   "/ux-craft",
+   "Interaction flows"
+  ],
+  "file-popup": [
+   "files",
+   "@routes/auth.ts"
+  ],
+  "composed": [
+   "use /design-craft and /ux-craft on @routes/auth.ts"
+  ],
+  "submitted": [
+   "Reviewed auth route with both skills."
+  ]
+ },
+ "reject": {},
+ "args": [
+  "--no-splash"
+ ],
+ "request_count": 1,
+ "request_expect": {
+  "0": [
+   "<invoked_skills>",
+   "design-craft",
+   "ux-craft",
+   "routes/auth.ts",
+   "loginHandler"
+  ]
+ }
+}

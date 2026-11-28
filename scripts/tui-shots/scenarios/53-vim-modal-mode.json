@@ -1,0 +1,182 @@
+{
+ "name": "53-vim-modal-mode",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [],
+ "steps": [
+  [
+   "shot",
+   "default-mode"
+  ],
+  [
+   "type",
+   "/vim on"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "vim mode enabled",
+    "\u2570\u2500 INSERT \u00b7"
+   ],
+   4.0
+  ],
+  [
+   "shot",
+   "vim-insert"
+  ],
+  [
+   "type",
+   "hello world"
+  ],
+  [
+   "wait_for",
+   "hello world",
+   4.0
+  ],
+  [
+   "key",
+   "esc"
+  ],
+  [
+   "wait_for",
+   "\u2570\u2500 NORMAL \u00b7",
+   4.0
+  ],
+  [
+   "shot",
+   "vim-normal"
+  ],
+  [
+   "type",
+   "0dw"
+  ],
+  [
+   "wait_for",
+   "world",
+   4.0
+  ],
+  [
+   "shot",
+   "vim-edited"
+  ],
+  [
+   "key",
+   "esc"
+  ],
+  [
+   "wait_for",
+   "press esc again to clear the input",
+   4.0
+  ],
+  [
+   "shot",
+   "esc-first"
+  ],
+  [
+   "key",
+   "esc"
+  ],
+  [
+   "wait",
+   0.2
+  ],
+  [
+   "shot",
+   "esc-cleared"
+  ],
+  [
+   "type",
+   "i"
+  ],
+  [
+   "wait_for",
+   "\u2570\u2500 INSERT \u00b7",
+   4.0
+  ],
+  [
+   "type",
+   "/vim off"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "vim mode disabled",
+    "\u2570\u2500 git:main"
+   ],
+   4.0
+  ],
+  [
+   "shot",
+   "vim-off"
+  ]
+ ],
+ "expect": {
+  "default-mode": [
+   "tab accept",
+   "\u2570\u2500 git:main"
+  ],
+  "vim-insert": [
+   "vim mode enabled",
+   "\u2570\u2500 INSERT \u00b7"
+  ],
+  "vim-normal": [
+   "\u2570\u2500 NORMAL \u00b7",
+   "hello world"
+  ],
+  "vim-edited": [
+   "\u2570\u2500 NORMAL \u00b7",
+   "world"
+  ],
+  "esc-first": [
+   "press esc again to clear the input",
+   "world"
+  ],
+  "esc-cleared": [
+   "\u2570\u2500 NORMAL \u00b7"
+  ],
+  "vim-off": [
+   "vim mode disabled",
+   "\u2570\u2500 git:main"
+  ]
+ },
+ "reject": {
+  "default-mode": [
+   "\u2570\u2500 INSERT",
+   "\u2570\u2500 NORMAL"
+  ],
+  "vim-normal": [
+   "\u2570\u2500 INSERT"
+  ],
+  "vim-edited": [
+   "hello world"
+  ],
+  "esc-cleared": [
+   "world"
+  ],
+  "vim-off": [
+   "\u2570\u2500 INSERT",
+   "\u2570\u2500 NORMAL"
+  ]
+ },
+ "args": [
+  "--no-splash"
+ ]
+}

@@ -424,6 +424,396 @@ scenario("44-multi-turn-fork-and-cost", [
     "cost": ["this session", "tokens"],
 })
 
+# --- PRD v2 interactive TUI E2E validation (scenarios 45..54) ------------------------------
+scenario("45-rename-and-clear-context", [
+    ["type", "remember token ALPHA-CONTEXT-7741"], ["key", "enter"],
+    ["wait_for", "Stored ALPHA-CONTEXT-7741.", 6.0], ["shot", "turn1"],
+    ["type", "/rename release-sprint"], ["key", "enter"],
+    ["wait_for", "renamed session: release-sprint", 4.0], ["shot", "renamed"],
+    ["type", "/clear"], ["key", "enter"],
+    ["wait_for", "cleared — conversation reset", 4.0], ["shot", "cleared"],
+    ["type", "fresh turn after clear"], ["key", "enter"],
+    ["wait_for", "Fresh clean response.", 6.0], ["shot", "turn2"],
+], args=["--no-splash"], model=[
+    [{"text": "Stored ALPHA-CONTEXT-7741."}, usage(1000, 80)],
+    [{"text": "Fresh clean response."}, usage(700, 40)],
+], expect={
+    "turn1": ["Stored ALPHA-CONTEXT-7741."],
+    "renamed": ["renamed session: release-sprint", "git:main · release-sprint"],
+    "cleared": ["cleared — conversation reset"],
+    "turn2": ["Fresh clean response."],
+}, reject={
+    "turn2": ["git:main · release-sprint"],
+}, raw_expect=["gty — release-sprint"],
+    request_count=2,
+    request_expect={"0": ["ALPHA-CONTEXT-7741"], "1": ["fresh turn after clear"]},
+    request_reject={"1": ["ALPHA-CONTEXT-7741"]})
+
+scenario("46-midprompt-multiskill-and-file-mentions", [
+    ["type", "use /des"],
+    ["wait_for", ["skills", "/design-craft"], 5.0], ["shot", "skill1-popup"],
+    ["key", "tab"],
+    ["type", "and /ux"],
+    ["wait_for", ["skills", "/ux-craft"], 5.0], ["shot", "skill2-popup"],
+    ["key", "tab"],
+    ["type", "on @auth"],
+    ["wait_for", ["files", "@routes/auth.ts"], 5.0], ["shot", "file-popup"],
+    ["key", "enter"],
+    ["wait_for", "use /design-craft and /ux-craft on @routes/auth.ts", 4.0], ["shot", "composed"],
+    ["key", "enter"],
+    ["wait_for", "Reviewed auth route with both skills.", 6.0], ["shot", "submitted"],
+], args=["--no-splash"],
+    workspace={"files": {
+        "routes/auth.ts": AUTH_TS,
+        "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+        "package.json": '{ "name": "acme-api" }\n',
+        "README.md": "# acme-api\n",
+        ".agents/skills/design-craft/SKILL.md": "---\nname: design-craft\ndescription: Visual hierarchy and typography review\n---\nAudit visual hierarchy and spacing.\n",
+        ".agents/skills/ux-craft/SKILL.md": "---\nname: ux-craft\ndescription: Interaction flows and usability audit\n---\nAudit user flows and recovery states.\n",
+    }},
+    model=[[{"text": "Reviewed auth route with both skills."}, usage(1400, 90)]],
+    expect={
+        "skill1-popup": ["skills", "/design-craft", "Visual hierarchy"],
+        "skill2-popup": ["skills", "/ux-craft", "Interaction flows"],
+        "file-popup": ["files", "@routes/auth.ts"],
+        "composed": ["use /design-craft and /ux-craft on @routes/auth.ts"],
+        "submitted": ["Reviewed auth route with both skills."],
+    },
+    request_count=1,
+    request_expect={"0": ["<invoked_skills>", "design-craft", "ux-craft", "routes/auth.ts", "loginHandler"]})
+
+scenario("47-shell-escape-local", [
+    ["type", "!echo local-shell-escape-47"], ["key", "enter"],
+    ["wait_for", ["!echo local-shell-escape-47", "exit 0", "local-shell-escape-47"], 6.0],
+    ["shot", "echo-receipt"],
+    ["type", "!git status --short"], ["key", "enter"],
+    ["wait_for", ["!git status --short", "exit 0"], 6.0],
+    ["shot", "git-receipt"],
+], args=["--no-splash"],
+    model=[[{"text": "SHOULD NOT BE CALLED"}, usage()]],
+    expect={
+        "echo-receipt": ["!echo local-shell-escape-47", "exit 0", "local-shell-escape-47"],
+        "git-receipt": ["!git status --short", "exit 0"],
+    },
+    reject={
+        "echo-receipt": ["SHOULD NOT BE CALLED"],
+        "git-receipt": ["SHOULD NOT BE CALLED"],
+    },
+    request_count=0)
+
+scenario("48-streaming-queue-and-btw", [
+    ["type", "start long refactor"], ["key", "enter"],
+    ["wait_for", ["Phase 1: scanning modules...", "esc to interrupt"], 6.0],
+    ["type", "now run verification"], ["key", "enter"],
+    ["wait_for", "+1 queued", 4.0], ["shot", "queued"],
+    ["type", "/btw which port does auth use?"], ["key", "enter"],
+    ["wait_for", ["btw: which port does auth use?", "Auth binds to port 8443."], 5.0],
+    ["shot", "btw-mid-turn"],
+    ["wait_for", ["Phase 2: refactor complete.", "Verification passed after refactor."], 8.0],
+    ["shot", "all-done"],
+], args=["--no-splash"], model=[
+    [{"text": "Phase 1: scanning modules...\n"}, {"sleep": 3.5}, {"text": "Phase 2: refactor complete."}, usage(1000, 100)],
+    [{"text": "Auth binds to port 8443."}, usage(600, 30)],
+    [{"text": "Verification passed after refactor."}, usage(1200, 80)],
+], expect={
+    "queued": ["Phase 1: scanning modules...", "esc to interrupt", "+1 queued"],
+    "btw-mid-turn": ["btw: which port does auth use?", "Auth binds to port 8443.", "esc to interrupt", "+1 queued"],
+    "all-done": ["Phase 2: refactor complete.", "now run verification", "Verification passed after refactor."],
+}, reject={
+    "all-done": ["+1 queued", "esc to interrupt"],
+}, request_count=3,
+    request_expect={"0": ["start long refactor"], "1": ["which port does auth use?"], "2": ["now run verification"]},
+    request_reject={"2": ["Auth binds to port 8443."]})
+
+scenario("49-mcp-modal-interactive", [
+    ["type", "/mcp"], ["key", "enter"],
+    ["wait_for", ["mcp servers", "2 server(s)", "docs-user", "repo-tool"], 5.0],
+    ["shot", "open"],
+    ["key", "down"], ["shot", "navigated"],
+    ["key", "enter"],
+    ["wait_for", ["mcp · repo-tool", "pending project approval"], 4.0],
+    ["shot", "inspect"],
+    ["key", "esc"],
+    ["wait_for", "mcp servers", 4.0],
+    ["type", "a"],
+    ["wait_for", ["project trust", "Review project MCP server"], 4.0],
+    ["shot", "approve-prompt"],
+    ["key", "esc"],
+    ["wait_for", "mcp servers", 4.0],
+    ["key", "esc"],
+    ["wait_for", "tab accept", 4.0], ["shot", "closed"],
+], args=["--no-splash"],
+    home_files={
+        ".config/gravity/mcp.json": json.dumps({
+            "servers": [
+                {"name": "docs-user", "transport": "stdio", "command": "echo", "args": ["docs"], "scope": "user"},
+            ]
+        }),
+    },
+    workspace={"files": {
+        "README.md": "# acme-api\n",
+        ".mcp.json": json.dumps({
+            "mcpServers": {
+                "repo-tool": {"command": "echo", "args": ["project-mcp"]},
+            }
+        }),
+    }},
+    expect={
+        "open": ["mcp servers", "2 server(s)", "docs-user", "repo-tool", "idle", "pending"],
+        "navigated": ["❯", "repo-tool"],
+        "inspect": ["mcp · repo-tool", "scope:", "project", "pending project approval", "esc back"],
+        "approve-prompt": ["project trust", "repo-tool", "SHA-256"],
+        "closed": ["tab accept"],
+    },
+    reject={"closed": ["mcp servers"]})
+
+scenario("50-plugins-4tab-modal", [
+    ["type", "/plugins"], ["key", "enter"],
+    ["wait_for", ["[1 Explore]", "alpha-tools@demo-mkt", "beta-lint@demo-mkt"], 5.0],
+    ["shot", "tab1-explore"],
+    ["type", "/beta"],
+    ["wait_for", "beta-lint@demo-mkt", 4.0],
+    ["shot", "filtered"],
+    ["key", "esc"],
+    ["type", "2"],
+    ["wait_for", ["[2 Marketplaces]", "demo-mkt"], 4.0],
+    ["shot", "tab2-marketplaces"],
+    ["type", "3"],
+    ["wait_for", ["[3 Installed]", "alpha-tools@demo-mkt"], 4.0],
+    ["shot", "tab3-installed"],
+    ["type", "4"],
+    ["wait_for", "[4 Doctor]", 4.0],
+    ["shot", "tab4-doctor"],
+    ["key", "esc"],
+    ["wait_for", "tab accept", 4.0], ["shot", "closed"],
+], args=["--no-splash"],
+    seed_marketplaces=[{
+        "name": "demo-mkt",
+        "description": "Local demo marketplace",
+        "plugins": [
+            {
+                "name": "alpha-tools",
+                "version": "1.2.0",
+                "description": "Alpha refactoring toolkit",
+                "installed": True,
+                "enabled": True,
+                "skills": {
+                    "alpha-skill": "---\nname: alpha-skill\ndescription: Alpha skill helper\n---\nHelp with alpha.\n",
+                },
+            },
+            {
+                "name": "beta-lint",
+                "version": "0.9.0",
+                "description": "Beta static lint checks",
+                "installed": False,
+            },
+        ],
+    }],
+    expect={
+        "tab1-explore": ["[1 Explore]", "alpha-tools@demo-mkt", "beta-lint@demo-mkt"],
+        "filtered": ["beta-lint@demo-mkt"],
+        "tab2-marketplaces": ["[2 Marketplaces]", "demo-mkt"],
+        "tab3-installed": ["[3 Installed]", "alpha-tools@demo-mkt", "alpha-skill"],
+        "tab4-doctor": ["[4 Doctor]", "ok"],
+        "closed": ["tab accept"],
+    },
+    reject={
+        "filtered": ["alpha-tools@demo-mkt"],
+        "closed": ["[4 Doctor]"],
+    })
+
+scenario("51-resume-picker-and-diff-modal", [
+    ["type", "/resume"], ["key", "enter"],
+    ["wait_for", ["resume session", "Auth rate limiter", "Billing webhook fix"], 5.0],
+    ["shot", "resume-open"],
+    ["type", "a"],
+    ["wait_for", ["all workspaces", "Other repo cleanup"], 4.0],
+    ["shot", "resume-all"],
+    ["type", "a"],
+    ["wait_for", "this workspace", 4.0],
+    ["type", "/billing"],
+    ["wait_for", ["search:", "Billing webhook fix"], 4.0],
+    ["shot", "resume-filtered"],
+    ["key", "enter"],
+    ["wait_for", "resumed", 5.0], ["shot", "resumed"],
+    ["type", "/diff"], ["key", "enter"],
+    ["wait_for", ["diff", "routes/auth.ts", "rateLimit"], 5.0],
+    ["shot", "diff-open"],
+    ["key", "enter"],
+    ["wait_for", "▸", 4.0], ["shot", "diff-folded"],
+    ["key", "esc"],
+    ["wait_for", "tab accept", 4.0], ["shot", "diff-closed"],
+], args=["--no-splash"],
+    workspace={
+        "files": {
+            "routes/auth.ts": AUTH_TS,
+            "README.md": "# acme-api\n",
+        },
+        "dirty_files": {
+            "routes/auth.ts": AUTH_TS.replace(
+                "r.post('/login', loginHandler)",
+                "const limiter = rateLimit({ max: 5 })\nr.post('/login', limiter, loginHandler)",
+            ),
+        },
+    },
+    seed_sessions=[
+        {
+            "id": "sess-auth",
+            "meta": {"id": "sess-auth", "schema": 2, "title": "Auth rate limiter", "git_branch": "feat/auth"},
+            "history": '[{"role":"user","parts":[{"text":"add auth rate limiter"}]},{"role":"model","parts":[{"text":"Added auth limiter."}]}]',
+            "events": '{"seq":1,"type":"session_start"}\n{"seq":2,"type":"outcome","data":{"outcome":"done"}}\n',
+        },
+        {
+            "id": "sess-billing",
+            "meta": {"id": "sess-billing", "schema": 2, "title": "Billing webhook fix", "git_branch": "feat/billing"},
+            "history": '[{"role":"user","parts":[{"text":"fix billing webhook retries"}]},{"role":"model","parts":[{"text":"Fixed webhook retries."}]}]',
+            "events": '{"seq":1,"type":"session_start"}\n{"seq":2,"type":"outcome","data":{"outcome":"done"}}\n',
+        },
+        {
+            "id": "sess-other",
+            "other_workdir": "other-repo",
+            "meta": {"id": "sess-other", "schema": 2, "title": "Other repo cleanup", "git_branch": "main"},
+            "history": '[{"role":"user","parts":[{"text":"clean up docs"}]},{"role":"model","parts":[{"text":"Cleaned docs."}]}]',
+            "events": '{"seq":1,"type":"session_start"}\n{"seq":2,"type":"outcome","data":{"outcome":"done"}}\n',
+        },
+    ],
+    expect={
+        "resume-open": ["resume session", "this workspace", "Auth rate limiter", "Billing webhook fix"],
+        "resume-all": ["all workspaces", "Other repo cleanup"],
+        "resume-filtered": ["Billing webhook fix"],
+        "resumed": ["resumed", "sess-billing"],
+        "diff-open": ["diff", "1 file", "routes/auth.ts", "[unstaged]", "@@", "rateLimit"],
+        "diff-folded": ["▸", "routes/auth.ts"],
+        "diff-closed": ["tab accept"],
+    },
+    reject={
+        "resume-open": ["Other repo cleanup"],
+        "resume-filtered": ["Auth rate limiter"],
+        "diff-folded": ["rateLimit"],
+        "diff-closed": ["j/k scroll"],
+    })
+
+scenario("52-context-theme-and-copy", [
+    ["type", "summarise auth route"], ["key", "enter"],
+    ["wait_for", "Auth exposes a single POST /login endpoint.", 6.0],
+    ["type", "/context"], ["key", "enter"],
+    ["wait_for", ["context breakdown", "system prompt", "conversation"], 5.0],
+    ["shot", "context"],
+    ["type", "/theme light"], ["key", "enter"],
+    ["wait_for", "theme: light", 4.0], ["shot", "theme-light"],
+    ["type", "/theme dark"], ["key", "enter"],
+    ["wait_for", "theme: dark", 4.0], ["shot", "theme-dark"],
+    ["type", "/copy"], ["key", "enter"],
+    ["wait_for", "copied last reply", 5.0], ["shot", "copied"],
+], args=["--no-splash"], model=[
+    [{"text": "Auth exposes a single POST /login endpoint."}, usage(1800, 120)],
+], expect={
+    "context": ["context breakdown", "system prompt", "core tools", "mcp schemas", "skills", "instructions", "conversation", "auto-compact:"],
+    "theme-light": ["theme: light"],
+    "theme-dark": ["theme: dark"],
+    "copied": ["copied last reply", "bytes via"],
+}, expect_fg={
+    "theme-light": ["1967d2"],
+    "theme-dark": ["8ab3f8"],
+}, reject_fg={
+    "theme-light": ["8ab3f8"],
+    "theme-dark": ["1967d2"],
+})
+
+scenario("53-vim-modal-mode", [
+    ["shot", "default-mode"],
+    ["type", "/vim on"], ["key", "enter"],
+    ["wait_for", ["vim mode enabled", "╰─ INSERT ·"], 4.0],
+    ["shot", "vim-insert"],
+    ["type", "hello world"],
+    ["wait_for", "hello world", 4.0],
+    ["key", "esc"],
+    ["wait_for", "╰─ NORMAL ·", 4.0],
+    ["shot", "vim-normal"],
+    ["type", "0dw"],
+    ["wait_for", "world", 4.0],
+    ["shot", "vim-edited"],
+    ["key", "esc"],
+    ["wait_for", "press esc again to clear the input", 4.0],
+    ["shot", "esc-first"],
+    ["key", "esc"],
+    ["wait", 0.2],
+    ["shot", "esc-cleared"],
+    ["type", "i"],
+    ["wait_for", "╰─ INSERT ·", 4.0],
+    ["type", "/vim off"], ["key", "enter"],
+    ["wait_for", ["vim mode disabled", "╰─ git:main"], 4.0],
+    ["shot", "vim-off"],
+], args=["--no-splash"], expect={
+    "default-mode": ["tab accept", "╰─ git:main"],
+    "vim-insert": ["vim mode enabled", "╰─ INSERT ·"],
+    "vim-normal": ["╰─ NORMAL ·", "hello world"],
+    "vim-edited": ["╰─ NORMAL ·", "world"],
+    "esc-first": ["press esc again to clear the input", "world"],
+    "esc-cleared": ["╰─ NORMAL ·"],
+    "vim-off": ["vim mode disabled", "╰─ git:main"],
+}, reject={
+    "default-mode": ["╰─ INSERT", "╰─ NORMAL"],
+    "vim-normal": ["╰─ INSERT"],
+    "vim-edited": ["hello world"],
+    "esc-cleared": ["world"],
+    "vim-off": ["╰─ INSERT", "╰─ NORMAL"],
+})
+
+scenario("54-memory-init-schedule-and-agents-dash", [
+    ["type", "/memory add deploy-note Always run migrations before deploy"], ["key", "enter"],
+    ["wait_for", "saved memory project/deploy-note", 5.0],
+    ["type", "/memory list"], ["key", "enter"],
+    ["wait_for", ["memories (1):", "deploy-note"], 5.0],
+    ["shot", "memory"],
+    ["type", "/init"], ["key", "enter"],
+    ["wait_for", ["preview for AGENTS.md (not written yet", "acme-api"], 5.0],
+    ["shot", "init-preview"],
+    ["type", "/schedule list"], ["key", "enter"],
+    ["wait_for", "no scheduled tasks", 4.0],
+    ["type", "/schedule add 10m --max-iterations=2 Check build health"], ["key", "enter"],
+    ["wait_for", ["scheduled sched-1", "10m", "max 2 iterations"], 5.0],
+    ["type", "/schedule list"], ["key", "enter"],
+    ["wait_for", ["sched-1", "active", "Check build health"], 5.0],
+    ["shot", "schedule-active"],
+    ["type", "/schedule stop sched-1"], ["key", "enter"],
+    ["wait_for", "stopped sched-1", 4.0],
+    ["key", "left"],
+    ["wait_for", ["agents inbox", "Active", "Settled"], 5.0],
+    ["shot", "agents-via-left"],
+    ["key", "esc"],
+    ["wait_for", "tab accept", 4.0],
+    ["shot", "agents-closed-1"],
+    ["type", "/agents"], ["key", "enter"],
+    ["wait_for", ["agents inbox", "Active", "Settled"], 5.0],
+    ["shot", "agents-via-cmd"],
+    ["key", "esc"],
+    ["wait_for", "tab accept", 4.0],
+    ["shot", "agents-closed-2"],
+], args=["--no-splash"], size=[110, 34],
+    seed_sessions=[
+        {
+            "id": "sess-inbox-1",
+            "meta": {"id": "sess-inbox-1", "schema": 2, "title": "API gateway audit", "git_branch": "feat/gateway"},
+            "history": '[{"role":"user","parts":[{"text":"audit api gateway"}]},{"role":"model","parts":[{"text":"Audit underway."}]}]',
+            "events": '{"seq":1,"type":"session_start"}\n',
+        },
+    ],
+    expect={
+        "memory": ["saved memory project/deploy-note", "memories (1):", "deploy-note"],
+        "init-preview": ["preview for AGENTS.md (not written yet", "acme-api"],
+        "schedule-active": ["scheduled sched-1", "sched-1", "active", "Check build health"],
+        "agents-via-left": ["agents inbox", "Active", "Settled", "API gateway audit", "esc"],
+        "agents-closed-1": ["tab accept"],
+        "agents-via-cmd": ["agents inbox", "API gateway audit"],
+        "agents-closed-2": ["tab accept"],
+    },
+    reject={
+        "agents-closed-1": ["agents inbox"],
+        "agents-closed-2": ["agents inbox"],
+    },
+    workspace_reject_files=["AGENTS.md", "GEMINI.md"])
+
 os.makedirs(OUT, exist_ok=True)
 for f in os.listdir(OUT):
     if f.endswith(".json"):

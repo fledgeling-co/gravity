@@ -1,0 +1,261 @@
+{
+ "name": "54-memory-init-schedule-and-agents-dash",
+ "size": [
+  110,
+  34
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [],
+ "steps": [
+  [
+   "type",
+   "/memory add deploy-note Always run migrations before deploy"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   "saved memory project/deploy-note",
+   5.0
+  ],
+  [
+   "type",
+   "/memory list"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "memories (1):",
+    "deploy-note"
+   ],
+   5.0
+  ],
+  [
+   "shot",
+   "memory"
+  ],
+  [
+   "type",
+   "/init"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "preview for AGENTS.md (not written yet",
+    "acme-api"
+   ],
+   5.0
+  ],
+  [
+   "shot",
+   "init-preview"
+  ],
+  [
+   "type",
+   "/schedule list"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   "no scheduled tasks",
+   4.0
+  ],
+  [
+   "type",
+   "/schedule add 10m --max-iterations=2 Check build health"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "scheduled sched-1",
+    "10m",
+    "max 2 iterations"
+   ],
+   5.0
+  ],
+  [
+   "type",
+   "/schedule list"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "sched-1",
+    "active",
+    "Check build health"
+   ],
+   5.0
+  ],
+  [
+   "shot",
+   "schedule-active"
+  ],
+  [
+   "type",
+   "/schedule stop sched-1"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   "stopped sched-1",
+   4.0
+  ],
+  [
+   "key",
+   "left"
+  ],
+  [
+   "wait_for",
+   [
+    "agents inbox",
+    "Active",
+    "Settled"
+   ],
+   5.0
+  ],
+  [
+   "shot",
+   "agents-via-left"
+  ],
+  [
+   "key",
+   "esc"
+  ],
+  [
+   "wait_for",
+   "tab accept",
+   4.0
+  ],
+  [
+   "shot",
+   "agents-closed-1"
+  ],
+  [
+   "type",
+   "/agents"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "agents inbox",
+    "Active",
+    "Settled"
+   ],
+   5.0
+  ],
+  [
+   "shot",
+   "agents-via-cmd"
+  ],
+  [
+   "key",
+   "esc"
+  ],
+  [
+   "wait_for",
+   "tab accept",
+   4.0
+  ],
+  [
+   "shot",
+   "agents-closed-2"
+  ]
+ ],
+ "expect": {
+  "memory": [
+   "saved memory project/deploy-note",
+   "memories (1):",
+   "deploy-note"
+  ],
+  "init-preview": [
+   "preview for AGENTS.md (not written yet",
+   "acme-api"
+  ],
+  "schedule-active": [
+   "scheduled sched-1",
+   "sched-1",
+   "active",
+   "Check build health"
+  ],
+  "agents-via-left": [
+   "agents inbox",
+   "Active",
+   "Settled",
+   "API gateway audit",
+   "esc"
+  ],
+  "agents-closed-1": [
+   "tab accept"
+  ],
+  "agents-via-cmd": [
+   "agents inbox",
+   "API gateway audit"
+  ],
+  "agents-closed-2": [
+   "tab accept"
+  ]
+ },
+ "reject": {
+  "agents-closed-1": [
+   "agents inbox"
+  ],
+  "agents-closed-2": [
+   "agents inbox"
+  ]
+ },
+ "args": [
+  "--no-splash"
+ ],
+ "seed_sessions": [
+  {
+   "id": "sess-inbox-1",
+   "meta": {
+    "id": "sess-inbox-1",
+    "schema": 2,
+    "title": "API gateway audit",
+    "git_branch": "feat/gateway"
+   },
+   "history": "[{\"role\":\"user\",\"parts\":[{\"text\":\"audit api gateway\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"Audit underway.\"}]}]",
+   "events": "{\"seq\":1,\"type\":\"session_start\"}\n"
+  }
+ ],
+ "workspace_reject_files": [
+  "AGENTS.md",
+  "GEMINI.md"
+ ]
+}

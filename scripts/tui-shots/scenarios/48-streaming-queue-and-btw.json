@@ -1,0 +1,167 @@
+{
+ "name": "48-streaming-queue-and-btw",
+ "size": [
+  100,
+  32
+ ],
+ "workspace": {
+  "files": {
+   "routes/auth.ts": "import { Router } from 'express'\n\nconst r = Router()\n\nr.post('/login', loginHandler)\n\nexport default r\n",
+   "routes/auth.test.ts": "import r from './auth'\n\ntest('login', () => {})\n",
+   "package.json": "{ \"name\": \"acme-api\", \"scripts\": { \"test\": \"echo 14 passing\" } }\n",
+   "README.md": "# acme-api\n"
+  }
+ },
+ "model": [
+  [
+   {
+    "text": "Phase 1: scanning modules...\n"
+   },
+   {
+    "sleep": 3.5
+   },
+   {
+    "text": "Phase 2: refactor complete."
+   },
+   {
+    "usage": {
+     "in": 1000,
+     "out": 100
+    }
+   }
+  ],
+  [
+   {
+    "text": "Auth binds to port 8443."
+   },
+   {
+    "usage": {
+     "in": 600,
+     "out": 30
+    }
+   }
+  ],
+  [
+   {
+    "text": "Verification passed after refactor."
+   },
+   {
+    "usage": {
+     "in": 1200,
+     "out": 80
+    }
+   }
+  ]
+ ],
+ "steps": [
+  [
+   "type",
+   "start long refactor"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "Phase 1: scanning modules...",
+    "esc to interrupt"
+   ],
+   6.0
+  ],
+  [
+   "type",
+   "now run verification"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   "+1 queued",
+   4.0
+  ],
+  [
+   "shot",
+   "queued"
+  ],
+  [
+   "type",
+   "/btw which port does auth use?"
+  ],
+  [
+   "key",
+   "enter"
+  ],
+  [
+   "wait_for",
+   [
+    "btw: which port does auth use?",
+    "Auth binds to port 8443."
+   ],
+   5.0
+  ],
+  [
+   "shot",
+   "btw-mid-turn"
+  ],
+  [
+   "wait_for",
+   [
+    "Phase 2: refactor complete.",
+    "Verification passed after refactor."
+   ],
+   8.0
+  ],
+  [
+   "shot",
+   "all-done"
+  ]
+ ],
+ "expect": {
+  "queued": [
+   "Phase 1: scanning modules...",
+   "esc to interrupt",
+   "+1 queued"
+  ],
+  "btw-mid-turn": [
+   "btw: which port does auth use?",
+   "Auth binds to port 8443.",
+   "esc to interrupt",
+   "+1 queued"
+  ],
+  "all-done": [
+   "Phase 2: refactor complete.",
+   "now run verification",
+   "Verification passed after refactor."
+  ]
+ },
+ "reject": {
+  "all-done": [
+   "+1 queued",
+   "esc to interrupt"
+  ]
+ },
+ "args": [
+  "--no-splash"
+ ],
+ "request_count": 3,
+ "request_expect": {
+  "0": [
+   "start long refactor"
+  ],
+  "1": [
+   "which port does auth use?"
+  ],
+  "2": [
+   "now run verification"
+  ]
+ },
+ "request_reject": {
+  "2": [
+   "Auth binds to port 8443."
+  ]
+ }
+}
