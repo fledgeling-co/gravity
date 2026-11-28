@@ -49,7 +49,7 @@ import (
 )
 
 // version is a var (not const) so release builds can stamp it with -ldflags "-X main.version=...".
-var version = "0.2.0-rc1"
+var version = "0.2.0"
 
 // defaultModel is the model id used when none is configured (MODEL-11). It
 // aliases model.DefaultModelID so cmd/gty and internal/model share one single

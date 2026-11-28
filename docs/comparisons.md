@@ -1,6 +1,6 @@
 # Comparing Gravity Against `agy`, Claude Code, Codex CLI, Grok Build, OpenCode CLI & T3 Code
 
-Gravity (`gty v0.2.0-rc1`) was built for one practical reason: **to provide a full daily-driver, Claude Code–caliber terminal coding agent for Gemini models while Google's `agy` matures** — combining sub-10 ms cold start, tiny idle footprint in 1 OS process, fail-closed kernel sandboxing, transparent permissions, multi-language LSP, rich interactive TUI modals, and deterministic headless automation.
+Gravity (`gty v0.2.0`) was built for one practical reason: **to provide a full daily-driver, Claude Code–caliber terminal coding agent for Gemini models while Google's `agy` matures** — combining sub-10 ms cold start, tiny idle footprint in 1 OS process, fail-closed kernel sandboxing, transparent permissions, multi-language LSP, rich interactive TUI modals, and deterministic headless automation.
 
 Across PRD v1.0 (`211` requirements) and PRD v2.0 (`44` requirements, `255/255` verified in [`docs/traceability.md`](traceability.md)), Gravity closes the daily-driver ergonomic gap against Claude Code, Codex CLI, Grok Build, `agy`, OpenCode CLI, and T3 Code without giving up its single-binary Go systems footprint.
 
@@ -14,13 +14,13 @@ Across PRD v1.0 (`211` requirements) and PRD v2.0 (`44` requirements, `255/255` 
   </a>
 </p>
 
-<sub>Interactive single-file HTML with accessible data table: <a href="visualizations/cli-idle-memory.html"><code>docs/visualizations/cli-idle-memory.html</code></a> (static chart reflects the `0.1.0-rc1` baseline of `17.3 MB`; `v0.2.0-rc1` table values below include all 44 PRD v2 features).</sub>
+<sub>Interactive single-file HTML with accessible data table: <a href="visualizations/cli-idle-memory.html"><code>docs/visualizations/cli-idle-memory.html</code></a> (static chart reflects the `0.1.0-rc1` baseline of `17.3 MB`; `v0.2.0` table values below include all 44 PRD v2 features).</sub>
 
 ### Measured process breakdown (`macOS arm64`, idle TUI, no prompt sent)
 
 | Harness | Core / Process-Tree RSS | Processes | What accounts for the footprint |
 |---|---:|---:|---|
-| **Gravity (`gty 0.2.0-rc1`)** | **~20 MiB** *(20.4 MiB)* | **1** | Single static Go binary; lazy stdio MCP & lazy multi-lang LSP (0 children at idle), opt-in `--bg` only (no idle daemon), lazy `goldmark`+`lipgloss`, `GOMEMLIMIT=256MiB` |
+| **Gravity (`gty 0.2.0`)** | **~20 MiB** *(20.4 MiB)* | **1** | Single static Go binary; lazy stdio MCP & lazy multi-lang LSP (0 children at idle), opt-in `--bg` only (no idle daemon), lazy `goldmark`+`lipgloss`, `GOMEMLIMIT=256MiB` |
 | Claude Code `2.1.330` | 247 MB | 1 | Native TS runtime; MCP routed over a single HTTP router |
 | Grok Build `1.0.89` | 268 MB | 2 | Rust CLI + companion helper process |
 | `agy 1.5.14` (core only) | 341 MB | 1 | Go binary with heavy eager imports (`glamour`, bundled browser/analytics components) |
@@ -41,11 +41,11 @@ Across PRD v1.0 (`211` requirements) and PRD v2.0 (`44` requirements, `255/255` 
   </a>
 </p>
 
-<sub>Interactive single-file HTML: <a href="visualizations/cli-binary-startup.html"><code>docs/visualizations/cli-binary-startup.html</code></a> (static chart reflects the `0.1.0-rc1` baseline of `10 MB` / `6.35 ms`; `v0.2.0-rc1` measurements appear in the table below).</sub>
+<sub>Interactive single-file HTML: <a href="visualizations/cli-binary-startup.html"><code>docs/visualizations/cli-binary-startup.html</code></a> (static chart reflects the `0.1.0-rc1` baseline of `10 MB` / `6.35 ms`; `v0.2.0` measurements appear in the table below).</sub>
 
 | Harness | Language / Runtime | Binary Size | `--version` (median) | `--version` Peak RSS | Launch to Frame 1 |
 |---|---|---:|---:|---:|---:|
-| **Gravity (`gty 0.2.0-rc1`)** | **Go 1.26 (static, `CGO_ENABLED=0`)** | **14 MiB** | **~7 ms** *(7.1 ms)* | **~14.5 MiB** | **~40–45 ms** *(~44 ms)* |
+| **Gravity (`gty 0.2.0`)** | **Go 1.26 (static, `CGO_ENABLED=0`)** | **14 MiB** | **~7 ms** *(7.1 ms)* | **~14.5 MiB** | **~40–45 ms** *(~44 ms)* |
 | Grok Build `1.0.89` | Rust | 182 MB | 11 ms | 20.4 MB | — |
 | Codex `0.169.1` | Rust | 268 MB | 11 ms | 19.2 MB | — |
 | Claude Code `2.1.330` | TS (native) | 347 MB | 13 ms | 26.1 MB | — |
@@ -54,7 +54,7 @@ Across PRD v1.0 (`211` requirements) and PRD v2.0 (`44` requirements, `255/255` 
 | OpenCode CLI | TypeScript / Bun | *not measured locally* | — | — | — |
 | T3 Code (`t3code`) | Electron / Web | *desktop app bundle* | n/a | n/a | n/a |
 
-Additional live Gravity `v0.2.0-rc1` runtime budgets gated in CI (`scripts/perf-check.sh` + Go perf tests):
+Additional live Gravity `v0.2.0` runtime budgets gated in CI (`scripts/perf-check.sh` + Go perf tests):
 - **100-turn active session live heap (`PERF-4`):** `10.53 MiB` (budget `≤ 150 MiB`)
 - **3 concurrent goroutine subagents (`PERF-5`):** `0.00 MiB/subagent`, `0` extra OS processes (budget `≤ 10 MiB`, `0` procs)
 - **Streaming keystroke-to-screen latency (`PERF-6`):** `0.38 ms p50` / `0.84 ms p95` (budget `≤ 50 ms p95`)
@@ -62,11 +62,11 @@ Additional live Gravity `v0.2.0-rc1` runtime budgets gated in CI (`scripts/perf-
 
 ---
 
-## 3. Feature, ergonomics & safety comparison matrix (`v0.2.0-rc1`)
+## 3. Feature, ergonomics & safety comparison matrix (`v0.2.0`)
 
 ### 3.1 Core architecture, security & model routing
 
-| Area | Gravity (`gty 0.2.0-rc1`) | Claude Code | Codex CLI | Grok Build | `agy` (`1.5.x`) | OpenCode CLI | T3 Code (`t3code`) |
+| Area | Gravity (`gty 0.2.0`) | Claude Code | Codex CLI | Grok Build | `agy` (`1.5.x`) | OpenCode CLI | T3 Code (`t3code`) |
 |---|---|---|---|---|---|---|---|
 | Primary model & gateway routing | **Gemini 4 primary + OpenAI-compat / OpenRouter `--backend=gateway`, `/fast`, fail-closed `/zdr`, auto-resume** | Claude (+ Bedrock/Vertex/Foundry), `/fast` | OpenAI / GPT (+ custom providers), `/fast` | Grok | Gemini 4 (first-party) | Multi-provider (75+ models) | Multi-harness GUI control plane (Claude, Codex, ACP agents incl. `gty acp`) |
 | Default OS sandbox | **Seatbelt / `bubblewrap` (fail-closed)** | Opt-in `/sandbox` | Seatbelt / `bubblewrap` | Opt-in Landlock/Seatbelt | Model review / regex | Permission prompts (no kernel sandbox by default) | Delegates to underlying CLI harness |
@@ -80,7 +80,7 @@ Additional live Gravity `v0.2.0-rc1` runtime budgets gated in CI (`scripts/perf-
 
 ### 3.2 Daily-driver TUI, composer, live turn control & sessions
 
-| Area | Gravity (`gty 0.2.0-rc1`) | Claude Code | Codex CLI | Grok Build | `agy` (`1.5.x`) | OpenCode CLI | T3 Code (`t3code`) |
+| Area | Gravity (`gty 0.2.0`) | Claude Code | Codex CLI | Grok Build | `agy` (`1.5.x`) | OpenCode CLI | T3 Code (`t3code`) |
 |---|---|---|---|---|---|---|---|
 | Rendering & native scrollback | **Inline non-alt-screen Bubble Tea (native copy/scrollback)** | Ink / alt-screen or scroll modes | Ratatui TUI | TUI | Bubble Tea TUI | OpenTUI (alt-screen) | Native web/Electron scroll |
 | Mid-prompt multi-skill `/`, `@file` & `!cmd` | **Yes: multi-skill `/` (`SKILL.md` + `plugin:skill`), `@`/`@@` (`202 µs` p95), sandboxed `!cmd`/`!!cmd`, `Ctrl+R`, `Ctrl+G` `$EDITOR`** | `/` commands, `@file`, `!cmd`, history | `/` commands, `@file`, `!cmd` | `/` commands, `@file` | `/` skills, `@file` | `/` commands, `@file`, `!cmd` | GUI composer (`@file`, slash commands) |
@@ -91,7 +91,7 @@ Additional live Gravity `v0.2.0-rc1` runtime budgets gated in CI (`scripts/perf-
 
 ### 3.3 Extensions, MCP, code intelligence, git, memory & power-user workflows
 
-| Area | Gravity (`gty 0.2.0-rc1`) | Claude Code | Codex CLI | Grok Build | `agy` (`1.5.x`) | OpenCode CLI | T3 Code (`t3code`) |
+| Area | Gravity (`gty 0.2.0`) | Claude Code | Codex CLI | Grok Build | `agy` (`1.5.x`) | OpenCode CLI | T3 Code (`t3code`) |
 |---|---|---|---|---|---|---|---|
 | MCP v2: interactive `/mcp`, OAuth 2.1, project trust | **Yes: lazy stdio + HTTP/SSE (10m reap), `tool_search` >20 tools, OAuth 2.1 PKCE in keyring, SHA-256 opt-in `.mcp.json` trust, interactive `/mcp` modal + full CLI `doctor`/`import`** | `/mcp` modal, OAuth, project trust, tool search | CLI `mcp`, OAuth, per-server | Per-server MCP | Eager MCP at launch, trust prompt | Config MCP, OAuth | Manages/proxies harness MCPs |
 | Plugins, marketplaces, cross-skills & `migrate --apply` | **Yes: 4-tab `/plugins` modal (Explore/Marketplaces/Installed/Doctor), sparse partial git clones, cross-harness `SKILL.md` discovery, real `gty migrate --apply` w/ `.bak` backups** | `/plugin` marketplace, skills | Skills & marketplaces | Basic | `agy-plugins` 4-tab TUI, skills | Plugins & skills | Harness-dependent |
@@ -123,11 +123,11 @@ For a prioritized, AI-effort-sized list of **28 specific engineering improvement
 ### Why subscription testing was held back
 Google's current enforcement policies against third-party harnesses carry a real account-ban risk — even when driving `agy` over ACP (`MODEL-9`) makes detection difficult at the request level. Because of that risk, Gravity **has not been subjected to sustained real-world usage or large benchmark sweeps on a live Google Gemini subscription account**.
 
-### What is verified today (`v0.2.0-rc1`) vs upcoming live API benchmarks
-- **Verified today (`v0.2.0-rc1`):**
+### What is verified today (`v0.2.0`) vs upcoming live API benchmarks
+- **Verified today (`v0.2.0`):**
   - Full canonical gate (`./scripts/gate.sh`) across **`49/49` Go packages under `-race`** (including **`12/12` compiled-binary E2E tests** in `TestBinaryV2_*`), `0` `staticcheck` warnings, `0` `go vet` findings, **`0` `govulncheck` vulnerabilities** (Go `1.26.11`), and **`255/255` PRD requirements** (`211/211` v1.0 via `scripts/prd-gate.sh` + `44/44` v2.0 file-and-test verified via `scripts/prd-v2-gate.sh`, tracked in [`docs/traceability.md`](traceability.md)).
-  - Live macOS `sandbox-exec` kernel escape tests (`SBX-1..6`, `--add-dir`, `code_mode_exec`, sandboxed LSP/MCP/hooks/`!cmd`), **`50/50` interactive real-PTY visual scenarios** (`scripts/tui-shots/run.sh`), and all performance budgets (`14 MiB` binary, `~20 MiB` idle RSS / `1` proc, `~7 ms` startup, `~40–45 ms` frame 1, `202 µs` p95 completion).
-  - Bounded live smoke tests on direct Gemini API (`--backend=api-key`) across coding/Seatbelt edits, stateful multi-turn `gty acp`, stateful `--screen-reader`, `--attempts`, `--review`, `gty analyze`, `gty image`, `gty files`, and Deep Research Interactions API job creation.
+  - Live macOS `sandbox-exec` kernel escape tests (`SBX-1..6`, `--add-dir`, `code_mode_exec`, sandboxed LSP/MCP/hooks/`!cmd`), **`51/51` interactive real-PTY visual scenarios** (`scripts/tui-shots/run.sh`), and all performance budgets (`14 MiB` binary, `~20 MiB` idle RSS / `1` proc, `~7 ms` startup, `~40–45 ms` frame 1, `202 µs` p95 completion).
+  - Three live direct Gemini API (`--backend=api-key`) + real-PTY TUI verification passes exercising live coding/Seatbelt edits, stateful multi-turn `gty acp`, `--screen-reader`, `--attempts`, `--review`, `gty analyze`, `gty image`, `gty files`, Deep Research job creation, `/context`, `/cost`, `/rewind`, `/resume`/`-r`/`-c`, `/diff`, `/mcp`, `/plugins`, worktrees, and `--format` projections — with all 11 bugs found during live testing fixed and regression-tested (`4546dab`, `32a235f`).
 - **Upcoming on direct Gemini API (`--backend=api-key` / `--backend=gateway`):**
   - Sustained day-to-day engineering use on direct Gemini API billing (zero subscription ToS risk).
   - Paired, effort-matched, held-out benchmark sweeps (`pass^3` with 95% paired confidence intervals via `gty eval run` / `report --compare`) comparing Gravity against `mini-swe-agent` and baseline reference scores on multi-file coding suites and Terminal-Bench via Harbor (`eval/harbor/gravity-acp.json`).

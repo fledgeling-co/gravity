@@ -94,7 +94,7 @@ type stdioClient struct {
 
 // ClientVersion is reported in MCP initialize clientInfo (set by cmd/gty from
 // the build version var so ldflags version injection propagates to MCP).
-var ClientVersion = "0.1.0-rc2"
+var ClientVersion = "0.2.0"
 
 // DialStdio spawns an MCP server process and performs the initialize handshake.
 func DialStdio(ctx context.Context, command string, args []string, env []string) (Client, error) {
