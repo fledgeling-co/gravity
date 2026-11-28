@@ -1,0 +1,502 @@
+package codemode
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/redact"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
+	"github.com/fledgeling-co/gravity/internal/tools"
+	"github.com/fledgeling-co/gravity/internal/workspace"
+)
+
+const (
+	defaultMaxRPCCalls     = 32
+	hardMaxRPCCalls        = 64
+	maxRPCRequestLineBytes = 256 * 1024
+	rpcConnIOGrace         = 30 * time.Second
+)
+
+// ToolResponse is the normalized result returned by a ToolDispatcher.
+type ToolResponse struct {
+	Output   string
+	IsError  bool
+	Artifact string
+}
+
+// ToolDispatcher executes one policy-approved tool call inside Gravity's
+// runtime (e.g. wrapping runtime.Executor.Execute).
+type ToolDispatcher func(ctx context.Context, tool string, args map[string]any) ToolResponse
+
+// RPCRequest is one JSON-lines tool invocation sent over the per-run 0600 Unix
+// domain socket.
+type RPCRequest struct {
+	Token string         `json:"token"`
+	Tool  string         `json:"tool"`
+	Args  map[string]any `json:"args,omitempty"`
+}
+
+// RPCResponse is one JSON-lines tool result returned over the RPC socket.
+type RPCResponse struct {
+	OK         bool   `json:"ok"`
+	Output     string `json:"output,omitempty"`
+	Error      string `json:"error,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	IsError    bool   `json:"is_error,omitempty"`
+	Overflowed bool   `json:"overflowed,omitempty"`
+	Artifact   string `json:"artifact,omitempty"`
+}
+
+// allowedNestedTools is the strict allowlist of tools callable over the Code
+// Mode RPC bridge. `code_mode_exec` itself is intentionally excluded to prevent
+// recursive nesting.
+var allowedNestedTools = map[string]policy.Kind{
+	"view_file":         policy.KindRead,
+	"view_file_outline": policy.KindRead,
+	"grep_search":       policy.KindRead,
+	"find_by_name":      policy.KindRead,
+	"list_dir":          policy.KindRead,
+	"edit":              policy.KindEdit,
+	"write_to_file":     policy.KindEdit,
+	"run_command":       policy.KindCommand,
+}
+
+// RPCServerConfig configures the per-run 0600 Unix domain socket RPC bridge.
+type RPCServerConfig struct {
+	Workspace   string
+	Home        string
+	Mode        policy.Mode
+	Policy      policy.Policy
+	Redactor    *redact.Redactor
+	ArtifactDir string
+	MaxCalls    int
+	Dispatch    ToolDispatcher
+}
+
+// RPCServer serves policy-gated, workspace-contained, redacted, 32 KB-capped
+// tool calls over a short-lived per-run 0600 Unix domain socket.
+type RPCServer struct {
+	cfg       RPCServerConfig
+	ws        *workspace.Workspace
+	home      string
+	redactor  *redact.Redactor
+	maxCalls  int
+	sockDir   string
+	sockPath  string
+	token     string
+	ln        net.Listener
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	calls     atomic.Int64
+	closeOnce sync.Once
+}
+
+// StartRPCServer binds a new per-run 0600 Unix domain socket inside a 0700
+// temporary directory and begins serving policy-gated tool RPC requests.
+func StartRPCServer(parent context.Context, cfg RPCServerConfig) (*RPCServer, error) {
+	if cfg.Dispatch == nil {
+		return nil, fmt.Errorf("code mode RPC server requires a tool dispatcher")
+	}
+	ws, err := workspace.New(cfg.Workspace)
+	if err != nil {
+		return nil, fmt.Errorf("code mode workspace: %w", err)
+	}
+	home := cfg.Home
+	if home != "" {
+		if realHome, herr := filepath.EvalSymlinks(home); herr == nil {
+			home = realHome
+		}
+	}
+	red := cfg.Redactor
+	if red == nil {
+		red = redact.New()
+	}
+	maxCalls := cfg.MaxCalls
+	if maxCalls <= 0 {
+		maxCalls = defaultMaxRPCCalls
+	}
+	if maxCalls > hardMaxRPCCalls {
+		maxCalls = hardMaxRPCCalls
+	}
+	mode := cfg.Mode
+	if !mode.Valid() {
+		mode = policy.ModeAsk
+	}
+	cfg.Mode = mode
+
+	tokBytes := make([]byte, 32)
+	if _, err := rand.Read(tokBytes); err != nil {
+		return nil, fmt.Errorf("generate code mode RPC token: %w", err)
+	}
+	token := hex.EncodeToString(tokBytes)
+
+	// Keep socket path short (< 104 bytes on macOS sun_path) inside a 0700 dir.
+	rawDir, err := os.MkdirTemp("", "gcm-")
+	if err != nil {
+		return nil, fmt.Errorf("create code mode socket dir: %w", err)
+	}
+	if err := os.Chmod(rawDir, 0o700); err != nil {
+		_ = os.RemoveAll(rawDir)
+		return nil, fmt.Errorf("chmod code mode socket dir: %w", err)
+	}
+	sockDir := rawDir
+	if realDir, rerr := filepath.EvalSymlinks(rawDir); rerr == nil {
+		sockDir = realDir
+	}
+	sockPath := filepath.Join(sockDir, "r.sock")
+
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		_ = os.RemoveAll(sockDir)
+		return nil, fmt.Errorf("listen on code mode RPC socket: %w", err)
+	}
+	if err := os.Chmod(sockPath, 0o600); err != nil {
+		_ = ln.Close()
+		_ = os.RemoveAll(sockDir)
+		return nil, fmt.Errorf("chmod code mode RPC socket 0600: %w", err)
+	}
+
+	ctx, cancel := context.WithCancel(parent)
+	s := &RPCServer{
+		cfg:      cfg,
+		ws:       ws,
+		home:     home,
+		redactor: red,
+		maxCalls: maxCalls,
+		sockDir:  sockDir,
+		sockPath: sockPath,
+		token:    token,
+		ln:       ln,
+		ctx:      ctx,
+		cancel:   cancel,
+	}
+
+	s.wg.Add(1)
+	go s.acceptLoop()
+	return s, nil
+}
+
+// SocketDir returns the canonical 0700 temporary directory holding the socket.
+func (s *RPCServer) SocketDir() string { return s.sockDir }
+
+// SocketPath returns the canonical 0600 Unix domain socket path.
+func (s *RPCServer) SocketPath() string { return s.sockPath }
+
+// Token returns the per-run authentication token required on every RPC request.
+func (s *RPCServer) Token() string { return s.token }
+
+// CallCount returns the total number of authenticated RPC tool calls processed.
+func (s *RPCServer) CallCount() int { return int(s.calls.Load()) }
+
+// Close stops accepting connections, cancels in-flight calls, waits for all
+// server goroutines to exit, and removes the temporary socket directory.
+func (s *RPCServer) Close() error {
+	var closeErr error
+	s.closeOnce.Do(func() {
+		s.cancel()
+		closeErr = s.ln.Close()
+		s.wg.Wait()
+		_ = os.RemoveAll(s.sockDir)
+	})
+	return closeErr
+}
+
+func (s *RPCServer) acceptLoop() {
+	defer s.wg.Done()
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) || s.ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+		s.wg.Add(1)
+		go func(c net.Conn) {
+			defer s.wg.Done()
+			defer c.Close()
+			s.serveConn(c)
+		}(conn)
+	}
+}
+
+func (s *RPCServer) serveConn(conn net.Conn) {
+	reader := bufio.NewReaderSize(conn, 8192)
+	enc := json.NewEncoder(conn)
+	for {
+		if s.ctx.Err() != nil {
+			return
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(rpcConnIOGrace))
+		line, err := readLine(reader, maxRPCRequestLineBytes)
+		if err != nil {
+			if errors.Is(err, io.EOF) || s.ctx.Err() != nil {
+				return
+			}
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_ = enc.Encode(RPCResponse{OK: false, IsError: true, Error: err.Error()})
+			return
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+
+		var req RPCRequest
+		if jerr := json.Unmarshal([]byte(line), &req); jerr != nil {
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_ = enc.Encode(RPCResponse{OK: false, IsError: true, Error: "malformed RPC JSON request"})
+			continue
+		}
+
+		resp := s.handleRequest(req)
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if werr := enc.Encode(resp); werr != nil {
+			return
+		}
+	}
+}
+
+func readLine(r *bufio.Reader, maxBytes int) (string, error) {
+	var buf []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if len(frag) > 0 {
+			if len(buf)+len(frag) > maxBytes+1 {
+				return "", fmt.Errorf("RPC request exceeds %d-byte limit", maxBytes)
+			}
+			buf = append(buf, frag...)
+		}
+		if err == nil {
+			if len(buf) > 0 && buf[len(buf)-1] == '\n' {
+				buf = buf[:len(buf)-1]
+			}
+			if len(buf) > maxBytes {
+				return "", fmt.Errorf("RPC request exceeds %d-byte limit", maxBytes)
+			}
+			return string(buf), nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(err, io.EOF) && len(buf) > 0 {
+			if len(buf) > maxBytes {
+				return "", fmt.Errorf("RPC request exceeds %d-byte limit", maxBytes)
+			}
+			return string(buf), nil
+		}
+		return "", err
+	}
+}
+
+func (s *RPCServer) handleRequest(req RPCRequest) RPCResponse {
+	// 1. Constant-time auth token verification.
+	if len(req.Token) != len(s.token) || subtle.ConstantTimeCompare([]byte(req.Token), []byte(s.token)) != 1 {
+		return RPCResponse{OK: false, IsError: true, Error: "unauthorized RPC token"}
+	}
+
+	// 2. Enforce per-run call ceiling without letting CallCount drift above maxCalls.
+	if int(s.calls.Add(1)) > s.maxCalls {
+		s.calls.Add(-1)
+		return RPCResponse{
+			OK:      false,
+			IsError: true,
+			Reason:  string(errs.ReasonBudgetExhausted),
+			Error:   fmt.Sprintf("code mode call limit exceeded (max %d calls)", s.maxCalls),
+		}
+	}
+
+	// 3. Tool allowlist (rejects unknown tools and recursive code_mode_exec).
+	kind, ok := allowedNestedTools[req.Tool]
+	if !ok {
+		return RPCResponse{
+			OK:      false,
+			IsError: true,
+			Reason:  string(errs.ReasonPolicyApprovalRequired),
+			Error:   fmt.Sprintf("tool %q is not permitted in code mode", req.Tool),
+		}
+	}
+
+	args := req.Args
+	if args == nil {
+		args = map[string]any{}
+	}
+
+	// 4. Workspace & SBX-2/SBX-3 boundary validation before policy/dispatch.
+	rawPath, _ := args["path"].(string)
+	if rawPath != "" {
+		resolved, rerr := s.ws.Resolve(rawPath)
+		if rerr != nil {
+			return RPCResponse{
+				OK:      false,
+				IsError: true,
+				Reason:  string(errs.ReasonPathOutsideWorkspace),
+				Error:   rerr.Error(),
+			}
+		}
+		if kind == policy.KindRead && s.home != "" && sandbox.ReadDenied(resolved, s.home) {
+			return RPCResponse{
+				OK:      false,
+				IsError: true,
+				Reason:  string(errs.ReasonPathOutsideWorkspace),
+				Error:   fmt.Sprintf("read of credential path %q is denied (SBX-3)", rawPath),
+			}
+		}
+		if kind == policy.KindEdit && sandbox.WriteDenied(resolved) {
+			return RPCResponse{
+				OK:      false,
+				IsError: true,
+				Reason:  string(errs.ReasonPathOutsideWorkspace),
+				Error:   fmt.Sprintf("write to guardrail path %q is denied (SBX-2)", rawPath),
+			}
+		}
+	}
+	if req.Tool == "run_command" {
+		if rawCwd, _ := args["cwd"].(string); strings.TrimSpace(rawCwd) != "" {
+			if _, cerr := s.ws.Resolve(rawCwd); cerr != nil {
+				return RPCResponse{
+					OK:      false,
+					IsError: true,
+					Reason:  string(errs.ReasonPathOutsideWorkspace),
+					Error:   cerr.Error(),
+				}
+			}
+		}
+	}
+
+	// 5. Full policy gate (POL-1..7), matching runtime.GateCall semantics.
+	if dec, reason, errMsg := evaluateNestedPolicy(s.cfg.Mode, s.cfg.Policy, req.Tool, kind, args); dec != policy.Allow {
+		return RPCResponse{
+			OK:      false,
+			IsError: true,
+			Reason:  reason,
+			Error:   errMsg,
+		}
+	}
+
+	// 6. Dispatch to Gravity's tool executor.
+	res := s.cfg.Dispatch(s.ctx, req.Tool, args)
+
+	// 7. Single-path secret redaction (SEC-2 / WS-6) + 32 KB output cap (TOOL-4).
+	scrubbed := s.redactor.Redact(res.Output)
+	capped, artifact := capAndSpill(scrubbed, res.Artifact, s.cfg.ArtifactDir, s.redactor)
+
+	return RPCResponse{
+		OK:         !res.IsError,
+		Output:     capped.Shown,
+		IsError:    res.IsError,
+		Overflowed: capped.Overflowed,
+		Artifact:   artifact,
+	}
+}
+
+func evaluateNestedPolicy(mode policy.Mode, pol policy.Policy, tool string, kind policy.Kind, args map[string]any) (policy.Decision, string, string) {
+	if !mode.Valid() {
+		mode = policy.ModeAsk
+	}
+	cmd, _ := args["command"].(string)
+	path, _ := args["path"].(string)
+	act := policy.Action{Tool: tool, Command: cmd, Path: path}
+
+	if tool == "run_command" {
+		if strings.TrimSpace(cmd) == "" {
+			return policy.Deny, string(errs.ReasonPolicyApprovalRequired), "run_command requires a non-empty command"
+		}
+		dec := mode.PermitCommand(pol, act)
+		switch dec {
+		case policy.Allow:
+			return policy.Allow, "", ""
+		case policy.Deny:
+			return policy.Deny, string(errs.ReasonPolicyApprovalRequired), fmt.Sprintf("policy denied command in %s mode", mode)
+		default:
+			return policy.Ask, string(errs.ReasonPolicyApprovalRequired), fmt.Sprintf("command requires explicit approval in %s mode (POL-1/POL-4/POL-7)", mode)
+		}
+	}
+
+	base := mode.Permit(kind, false)
+	if dec, matched := pol.Evaluate(act); matched {
+		switch dec {
+		case policy.Deny:
+			return policy.Deny, string(errs.ReasonPolicyApprovalRequired), fmt.Sprintf("policy denied %s", tool)
+		case policy.Allow:
+			if base == policy.Ask {
+				base = policy.Allow
+			}
+		}
+	}
+	if base != policy.Allow {
+		return base, string(errs.ReasonPolicyApprovalRequired), fmt.Sprintf("tool %s requires approval or is denied in %s mode", tool, mode)
+	}
+	return policy.Allow, "", ""
+}
+
+func capAndSpill(redactedOutput, existingArtifact, artifactDir string, red *redact.Redactor) (tools.Capped, string) {
+	capped := tools.CapOutput(redactedOutput, tools.DefaultOutputCap)
+	artifact := existingArtifact
+	if capped.Overflowed && artifact == "" && artifactDir != "" {
+		if err := os.MkdirAll(artifactDir, 0o700); err == nil {
+			if f, err := os.CreateTemp(artifactDir, "codemode-*.log"); err == nil {
+				_ = f.Chmod(0o600)
+				_, _ = f.WriteString(red.Redact(redactedOutput))
+				_ = f.Close()
+				artifact = f.Name()
+			}
+		}
+	}
+	return capped, artifact
+}
+
+// CallRPC sends one authenticated tool RPC request to sockPath and returns the
+// decoded RPCResponse.
+func CallRPC(ctx context.Context, sockPath, token, tool string, args map[string]any) (RPCResponse, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", sockPath)
+	if err != nil {
+		return RPCResponse{}, fmt.Errorf("dial code mode RPC socket: %w", err)
+	}
+	defer conn.Close()
+
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(rpcConnIOGrace))
+	}
+
+	req := RPCRequest{Token: token, Tool: tool, Args: args}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return RPCResponse{}, err
+	}
+	payload = append(payload, '\n')
+	if _, err := conn.Write(payload); err != nil {
+		return RPCResponse{}, fmt.Errorf("write RPC request: %w", err)
+	}
+
+	reader := bufio.NewReader(conn)
+	line, err := reader.ReadBytes('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return RPCResponse{}, fmt.Errorf("read RPC response: %w", err)
+	}
+	var resp RPCResponse
+	if err := json.Unmarshal(line, &resp); err != nil {
+		return RPCResponse{}, fmt.Errorf("decode RPC response: %w", err)
+	}
+	return resp, nil
+}
