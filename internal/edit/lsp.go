@@ -427,7 +427,7 @@ func (p *LSPPool) DiagnoseFile(ctx context.Context, absPath, text string, timeou
 	langID := LanguageIDForFile(absPath, srv.LanguageID)
 	ds, err := entry.client.diagnostics(cctx, uri, langID, text)
 	if err != nil {
-		return nil, err
+		return nil, wrapLSPCallError(srv.Command, err)
 	}
 	if len(ds) > DefaultDiagnosticsCap {
 		ds = ds[:DefaultDiagnosticsCap]
@@ -889,7 +889,7 @@ func (c *lspClient) failPending(err error) {
 // syncDocument ensures uri is opened on the LSP server with text's exact
 // content. Holding syncMu across the state transition and pipe write guarantees
 // that concurrent queries on the same URI never race ahead of didOpen/didChange.
-func (c *lspClient) syncDocument(uri, langID, text string, wantDiagWaiter bool) (changed bool, waiter <-chan struct{}, err error) {
+func (c *lspClient) syncDocument(uri, langID, text string, wantDiagWaiter bool) (changed bool, waiter chan struct{}, err error) {
 	c.syncMu.Lock()
 	defer c.syncMu.Unlock()
 
@@ -897,6 +897,15 @@ func (c *lspClient) syncDocument(uri, langID, text string, wantDiagWaiter bool) 
 	hash := hex.EncodeToString(sum[:])
 
 	c.mu.Lock()
+	if c.closedErr != nil {
+		err = c.closedErr
+		c.mu.Unlock()
+		return false, nil, err
+	}
+	if c.closed {
+		c.mu.Unlock()
+		return false, nil, io.EOF
+	}
 	doc, opened := c.docs[uri]
 	if opened && doc.hash == hash {
 		c.mu.Unlock()
@@ -929,6 +938,11 @@ func (c *lspClient) syncDocument(uri, langID, text string, wantDiagWaiter bool) 
 		})
 	}
 	if err != nil {
+		if w != nil {
+			c.mu.Lock()
+			c.removeDiagWaiterLocked(uri, w)
+			c.mu.Unlock()
+		}
 		return true, nil, err
 	}
 
@@ -941,6 +955,21 @@ func (c *lspClient) syncDocument(uri, langID, text string, wantDiagWaiter bool) 
 	}
 	c.mu.Unlock()
 	return true, w, nil
+}
+
+func (c *lspClient) removeDiagWaiterLocked(uri string, target chan struct{}) {
+	waiters := c.diagWaiters[uri]
+	for i, w := range waiters {
+		if w == target {
+			waiters = append(waiters[:i], waiters[i+1:]...)
+			if len(waiters) == 0 {
+				delete(c.diagWaiters, uri)
+			} else {
+				c.diagWaiters[uri] = waiters
+			}
+			return
+		}
+	}
 }
 
 func (c *lspClient) diagnostics(ctx context.Context, uri, langID, text string) ([]LSPDiagnostic, error) {
@@ -961,6 +990,9 @@ func (c *lspClient) diagnostics(ctx context.Context, uri, langID, text string) (
 		select {
 		case <-waiter:
 		case <-ctx.Done():
+			c.mu.Lock()
+			c.removeDiagWaiterLocked(uri, waiter)
+			c.mu.Unlock()
 		}
 	} else if !supportsPull {
 		// If a prior non-diagnostic query already opened this document and the
@@ -978,12 +1010,23 @@ func (c *lspClient) diagnostics(ctx context.Context, uri, langID, text string) (
 			select {
 			case <-pending:
 			case <-ctx.Done():
+				c.mu.Lock()
+				c.removeDiagWaiterLocked(uri, pending)
+				c.mu.Unlock()
 			}
 		}
 	}
 	c.mu.Lock()
+	closedErr := c.closedErr
+	closed := c.closed
 	got, hasPush := c.diags[uri]
 	c.mu.Unlock()
+	if closedErr != nil {
+		return nil, closedErr
+	}
+	if closed {
+		return nil, io.EOF
+	}
 	if hasPush {
 		return append([]LSPDiagnostic(nil), got...), nil
 	}

@@ -140,6 +140,9 @@ func TestHelperLSPProcess(t *testing.T) {
 				} `json:"textDocument"`
 			}
 			_ = json.Unmarshal(req.Params, &p)
+			if strings.Contains(p.TextDocument.Text, "CRASH_ON_OPEN") {
+				os.Exit(1)
+			}
 			docs[p.TextDocument.URI] = p.TextDocument.Text
 			publishHelperDiags(send, p.TextDocument.URI, p.TextDocument.Text)
 		case "textDocument/didChange":
@@ -153,8 +156,12 @@ func TestHelperLSPProcess(t *testing.T) {
 			}
 			_ = json.Unmarshal(req.Params, &p)
 			if len(p.ContentChanges) > 0 {
-				docs[p.TextDocument.URI] = p.ContentChanges[len(p.ContentChanges)-1].Text
-				publishHelperDiags(send, p.TextDocument.URI, docs[p.TextDocument.URI])
+				next := p.ContentChanges[len(p.ContentChanges)-1].Text
+				if strings.Contains(next, "CRASH_ON_CHANGE") {
+					os.Exit(1)
+				}
+				docs[p.TextDocument.URI] = next
+				publishHelperDiags(send, p.TextDocument.URI, next)
 			}
 		case "textDocument/definition":
 			var p struct {

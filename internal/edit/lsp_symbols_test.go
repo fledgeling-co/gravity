@@ -208,3 +208,54 @@ func TestLSPQuerySecurityAndErrors(t *testing.T) {
 		t.Fatalf("nil pool err = %v, want LSP_UNAVAILABLE", err)
 	}
 }
+
+// Regression: if a language server crashes immediately after didOpen or
+// didChange before publishing diagnostics, Query(diagnostics) must return
+// LSP_UNAVAILABLE rather than silently returning "No diagnostics" or stale v1
+// diagnostics, and subsequent queries must transparently respawn a fresh child.
+func TestLSPQueryDiagnosticsCrashReturnsLSPUnavailable(t *testing.T) {
+	ws := t.TempDir()
+	openCrashFile := filepath.Join(ws, "crash_open.go")
+	changeCrashFile := filepath.Join(ws, "crash_change.go")
+	healthyFile := filepath.Join(ws, "healthy.go")
+	_ = os.WriteFile(openCrashFile, []byte("// CRASH_ON_OPEN\npackage a\n"), 0o644)
+	_ = os.WriteFile(changeCrashFile, []byte("package a\nfunc F() { BROKEN() }\n"), 0o644)
+	_ = os.WriteFile(healthyFile, []byte("package a\nfunc OK() {}\n"), 0o644)
+
+	pool := NewLSPPool(LSPPoolConfig{
+		WorkspaceRoot: ws,
+		Servers:       []LSPServer{helperLSPServer([]string{".go"}, "go")},
+		Sandbox:       LSPSandboxOptions{Enforce: false},
+		BaseEnv:       append(os.Environ(), "GO_WANT_LSP_HELPER=1"),
+	})
+	defer pool.Close()
+
+	ctx := context.Background()
+
+	// 1. Crash on didOpen must fail with LSP_UNAVAILABLE (not empty diagnostics).
+	_, err := pool.Query(ctx, LSPQueryRequest{Action: LSPActionDiagnostics, Path: "crash_open.go"})
+	var ge *errs.Error
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonLSPUnavailable {
+		t.Fatalf("didOpen crash err = %v, want LSP_UNAVAILABLE", err)
+	}
+
+	// 2. Next query transparently respawns and collects v1 diagnostics on crash_change.go.
+	v1, err := pool.Query(ctx, LSPQueryRequest{Action: LSPActionDiagnostics, Path: "crash_change.go"})
+	if err != nil || len(v1.Diagnostics) != 1 {
+		t.Fatalf("v1 diagnostics = %+v err=%v, want 1 diagnostic", v1, err)
+	}
+
+	// 3. Edit crash_change.go so server crashes on didChange -> must return
+	// LSP_UNAVAILABLE, NEVER stale v1 diagnostics.
+	_ = os.WriteFile(changeCrashFile, []byte("// CRASH_ON_CHANGE\npackage a\n"), 0o644)
+	_, err = pool.Query(ctx, LSPQueryRequest{Action: LSPActionDiagnostics, Path: "crash_change.go"})
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonLSPUnavailable {
+		t.Fatalf("didChange crash err = %v, want LSP_UNAVAILABLE", err)
+	}
+
+	// 4. Pool recovers cleanly on a healthy file after the crash.
+	okRes, err := pool.Query(ctx, LSPQueryRequest{Action: LSPActionDiagnostics, Path: "healthy.go"})
+	if err != nil || len(okRes.Diagnostics) != 0 {
+		t.Fatalf("healthy recovery = %+v err=%v", okRes, err)
+	}
+}
