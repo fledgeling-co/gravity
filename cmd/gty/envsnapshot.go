@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 
+	"github.com/fledgeling-co/gravity/internal/config"
 	"github.com/fledgeling-co/gravity/internal/edit"
 	gloop "github.com/fledgeling-co/gravity/internal/loop"
 	"github.com/fledgeling-co/gravity/internal/shell"
@@ -27,13 +31,39 @@ func envSnapshot(cwd string) string {
 	return out
 }
 
-// lspServers returns the language servers to diagnose edits with (EDIT-8),
-// configured from what is present on PATH. gopls (for .go) is included when
-// installed; the list is empty otherwise, so EDIT-8 is a no-op without a server.
+// userLSPConfigPath returns the trusted user-only LSP override file under
+// $XDG_CONFIG_HOME/gravity/lsp.json (EDIT-11). Untrusted repository files are
+// never consulted for LSP binary paths.
+func userLSPConfigPath() string {
+	return filepath.Join(config.ConfigDir(), "lsp.json")
+}
+
+// lspServers returns the multi-language LSP servers detected on PATH merged
+// with any user-only overrides (EDIT-8, EDIT-11). Returns nil when `lsp.enabled`
+// is false. Performs PATH lookup only — zero LSP processes are spawned here
+// (PERF-1..3).
 func lspServers() []edit.LSPServer {
-	var out []edit.LSPServer
-	if p, err := exec.LookPath("gopls"); err == nil {
-		out = append(out, edit.LSPServer{Langs: []string{".go"}, Command: p, LanguageID: "go"})
+	enabled := setting("lsp.enabled") != "false"
+	return resolveLSPServers(enabled, userLSPConfigPath(), exec.LookPath)
+}
+
+func resolveLSPServers(enabled bool, userOverridePath string, lookPath func(string) (string, error)) []edit.LSPServer {
+	if !enabled {
+		return nil
 	}
-	return out
+	detected := edit.DetectLSPServersWithLookup(lookPath)
+	custom, err := edit.LoadUserLSPConfig(userOverridePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gty: ignoring invalid user LSP config %s: %v\n", userOverridePath, err)
+		return detected
+	}
+	if len(custom) == 0 {
+		return detected
+	}
+	merged, err := edit.MergeCustomLSPServers(detected, custom, lookPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gty: ignoring invalid user LSP override in %s: %v\n", userOverridePath, err)
+		return detected
+	}
+	return merged
 }
