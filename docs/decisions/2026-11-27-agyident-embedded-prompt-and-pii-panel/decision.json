@@ -9,7 +9,7 @@
     "confidence": "high",
     "tally": "3 of 4 valid lanes chose B (Argon, Astra, Fable — all high confidence); 1 dissented for A (Grok — medium confidence); note: the coordinating model shares the Gemini family with Argon"
   },
-  "why": "Three of four families agreed at high confidence that embedding Google's ~75 KB proprietary Antigravity system prompt and tool schemas alongside 76 personal /Users/lukerhodes paths and private memories (internal/agyident/agyident.go:1-22; system_prompt.txt:958-1062) directly violates README.md:45, PROMPT-5 (docs/prd.md:129), and Apache-2.0 copyright hygiene (docs/prd.md:640). Meanwhile MODEL-9 drive-agy (subscription.drive_agy=true, internal/config/config.go:92) is already the live-verified default across headless, TUI, ACP, review, and eval (docs/wiring-status.md:16), whereas subscription.present_as_agy has never completed live generation (docs/wiring-status.md:41-43,90-94), weakens untrusted_context prompt-injection framing, and stubs 10 of 18 declared tools with benign no-ops (internal/runtime/agyident_parity_test.go:104-113). Removing internal/agyident and subscription.present_as_agy eliminates both the proprietary assets and dead impersonation maintenance burden while keeping internal/agyauth OAuth/quota/header auth and Gravity's clean prompt/tool path when drive_agy=false (cmd/gty/subscription.go:200-205).",
+  "why": "Three of four families agreed at high confidence that embedding Google's ~75 KB proprietary Antigravity system prompt and tool schemas alongside 76 personal $HOME paths and private memories (internal/agyident/agyident.go:1-22; system_prompt.txt:958-1062) directly violates README.md:45, PROMPT-5 (docs/prd.md:129), and Apache-2.0 copyright hygiene (docs/prd.md:640). Meanwhile MODEL-9 drive-agy (subscription.drive_agy=true, internal/config/config.go:92) is already the live-verified default across headless, TUI, ACP, review, and eval (docs/wiring-status.md:16), whereas subscription.present_as_agy has never completed live generation (docs/wiring-status.md:41-43,90-94), weakens untrusted_context prompt-injection framing, and stubs 10 of 18 declared tools with benign no-ops (internal/runtime/agyident_parity_test.go:104-113). Removing internal/agyident and subscription.present_as_agy eliminates both the proprietary assets and dead impersonation maintenance burden while keeping internal/agyauth OAuth/quota/header auth and Gravity's clean prompt/tool path when drive_agy=false (cmd/gty/subscription.go:200-205).",
   "next": [
     {
       "action": "Delete internal/agyident/ (system_prompt.txt, tools.json, agyident.go, agyident_test.go), internal/runtime/agyident_parity_test.go, the AgyTools/agyResult mimicry paths, and the subscription.present_as_agy config key (so CFG-4 flags any existing user setting cleanly), while preserving MODEL-9 drive-agy, internal/agyauth OAuth/quota/headers, and tests proving Gravity's own prompt/tools are used on drive_agy=false.",
@@ -47,7 +47,7 @@
       "label": "Leave internal/agyident verbatim as-is",
       "outcome": "dismissed",
       "votes": [],
-      "reason": "Leaves both Google's proprietary prompt and 76 personal /Users/lukerhodes paths and private memories tracked in git and compiled into every binary."
+      "reason": "Leaves both Google's proprietary prompt and 76 personal $HOME paths and private memories tracked in git and compiled into every binary."
     }
   ],
   "models": [

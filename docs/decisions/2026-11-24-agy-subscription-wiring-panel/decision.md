@@ -17,8 +17,8 @@ Gravity (`gty`, ~/Dev/gravity) is a Go coding-agent harness for Gemini that auth
 - The 403 ban carries real risk to the owner's Google account; the wiring must not make repeated generation attempts on a known-banned account.
 
 ## Files to read (most important first)
-- /Users/lukerhodes/Dev/gravity/docs/wiring-status.md
-- /Users/lukerhodes/Dev/gravity/docs/prd.md  (§8.4 AUTH-1..17, especially AUTH-11)
-- /Users/lukerhodes/Dev/gravity/internal/runtime/transport_build.go
-- /Users/lukerhodes/Dev/gravity/internal/agyauth/bootstrap.go
-- /Users/lukerhodes/Dev/gravity/cmd/gty/main.go
+- docs/wiring-status.md
+- docs/prd.md  (§8.4 AUTH-1..17, especially AUTH-11)
+- internal/runtime/transport_build.go
+- internal/agyauth/bootstrap.go
+- cmd/gty/main.go

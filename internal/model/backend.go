@@ -55,7 +55,7 @@ type ModelInfo struct {
 // The Cloud Code streamGenerateContent envelope (AUTH-10, §8.4). The shape below
 // is agy's own, measured against agy 1.5.14 on 2026-11-22 by pointing it at a
 // local forwarder and reading six models over two user turns
-// [~/Dev/perch AntigravityRequestEnvelope.swift]. It is the capture the PRD
+// Antigravity envelope shape for the Cloud Code Assist streaming endpoint (PRD §8.4).
 // deferred (§24 q9). The api-key and Vertex backends send the bare body without
 // this envelope.
 //

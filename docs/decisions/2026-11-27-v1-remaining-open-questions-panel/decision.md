@@ -31,8 +31,8 @@ Additionally, `internal/theme/material.go` computes light-mode Material tones an
 
 ## Files to read
 
-- `/Users/lukerhodes/Dev/gravity/docs/open-questions.md` (lines 15-41, 222-243)
-- `/Users/lukerhodes/Dev/gravity/docs/wiring-status.md`
-- `/Users/lukerhodes/Dev/gravity/internal/config/config.go` (lines 65-100)
-- `/Users/lukerhodes/Dev/gravity/internal/theme/theme.go`
-- `/Users/lukerhodes/Dev/gravity/internal/mcp/client.go` (lines 1-120)
+- `docs/open-questions.md` (lines 15-41, 222-243)
+- `docs/wiring-status.md`
+- `internal/config/config.go` (lines 65-100)
+- `internal/theme/theme.go`
+- `internal/mcp/client.go` (lines 1-120)

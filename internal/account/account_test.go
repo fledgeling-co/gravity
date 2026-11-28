@@ -91,7 +91,7 @@ func TestPersistRoundTrip(t *testing.T) {
 	path := dir + "/accounts.json"
 	s := New()
 	_ = s.Add(Account{ID: "a1", Mode: APIKey, Email: "me@x", Tier: "paid", KeyringRef: "gemini-api-key"})
-	_ = s.Add(Account{ID: "a2", Mode: Subscription, Email: "me@diolog"})
+	_ = s.Add(Account{ID: "a2", Mode: Subscription, Email: "user@example.com"})
 	_ = s.Switch("a2")
 	_ = s.SetFailover([]string{"a2", "a1"})
 	s.SetCeiling("a1", Ceiling{MaxDollars: 12.5})

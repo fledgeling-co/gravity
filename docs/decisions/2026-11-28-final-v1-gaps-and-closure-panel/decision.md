@@ -12,21 +12,21 @@ To close all remaining code, protocol, durability, CLI/TUI, and documentation ga
 ## Constraints
 - "use /decision-panel final decisions where needed then resolve all open issues/gaps" — the owner, in conversation.
 - "i dont need a benchmark/evals for the harness yet" & "trademark is not a concern for now" — the owner, in conversation.
-- Production code only (no mocks/stubs/fallbacks in non-test code); preserve all 7 `PERF-1..7` budgets (`<=15 ms` / `<=15 MiB` `--version`, `<=60 MiB` binary) — `/Users/lukerhodes/Dev/gravity/scripts/perf-check.sh`.
-- Local commits only on `main`; never push; never rewrite git history without owner confirmation — Panel #5 (`/Users/lukerhodes/Dev/gravity/docs/decisions/2026-11-27-agyident-embedded-prompt-and-pii.html`).
+- Production code only (no mocks/stubs/fallbacks in non-test code); preserve all 7 `PERF-1..7` budgets (`<=15 ms` / `<=15 MiB` `--version`, `<=60 MiB` binary) — `scripts/perf-check.sh`.
+- Local commits only on `main`; never push; never rewrite git history without owner confirmation — Panel #5 (`docs/decisions/2026-11-27-agyident-embedded-prompt-and-pii.html`).
 - Running on macOS arm64 (no live Linux host or GCP Vertex project configured locally to live-verify Linux Landlock syscalls or Vertex AI).
 
 ## Files to read
-- `/Users/lukerhodes/Dev/gravity/cmd/gty/main.go`
-- `/Users/lukerhodes/Dev/gravity/cmd/gty/tuirunner.go`
-- `/Users/lukerhodes/Dev/gravity/cmd/gty/more_cmds.go`
-- `/Users/lukerhodes/Dev/gravity/internal/acp/server.go`
-- `/Users/lukerhodes/Dev/gravity/internal/session/session.go`
-- `/Users/lukerhodes/Dev/gravity/internal/session/resume.go`
-- `/Users/lukerhodes/Dev/gravity/internal/sandbox/proxy.go`
-- `/Users/lukerhodes/Dev/gravity/internal/sandbox/exec.go`
-- `/Users/lukerhodes/Dev/gravity/internal/runtime/executor.go`
-- `/Users/lukerhodes/Dev/gravity/internal/mcp/client.go`
-- `/Users/lukerhodes/Dev/gravity/internal/untrusted/injection.go`
-- `/Users/lukerhodes/Dev/gravity/docs/wiring-status.md`
-- `/Users/lukerhodes/Dev/gravity/docs/open-questions.md`
+- `cmd/gty/main.go`
+- `cmd/gty/tuirunner.go`
+- `cmd/gty/more_cmds.go`
+- `internal/acp/server.go`
+- `internal/session/session.go`
+- `internal/session/resume.go`
+- `internal/sandbox/proxy.go`
+- `internal/sandbox/exec.go`
+- `internal/runtime/executor.go`
+- `internal/mcp/client.go`
+- `internal/untrusted/injection.go`
+- `docs/wiring-status.md`
+- `docs/open-questions.md`

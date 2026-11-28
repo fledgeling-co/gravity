@@ -1,111 +1,234 @@
-# Gravity (`gty`)
+<p align="center">
+  <img src="assets/banner.png" alt="Gravity: a dark slate orbital icon beside the serif wordmark Gravity, with the line: A fast Go coding agent for Gemini. 10 MiB binary · 17 MiB idle · OS sandboxed · Apache-2.0" width="100%" />
+</p>
 
-A fast, single-binary Go coding agent for Gemini models — combining an inline
-Bubble Tea terminal UI, a scriptable headless runtime, an OS-sandboxed tool
-executor, an ACP server, and native Gemini API subcommands in a ~10 MiB binary.
+<p align="center"><strong>A Claude Code replacement for Gemini, until Google's <code>agy</code> catches up.</strong><br />
+Single-binary Go coding agent built by <a href="https://github.com/lprhodes">Luke Rhodes</a> — inline Bubble Tea TUI, scriptable headless runtime, kernel sandbox, lazy MCP, and ACP server in 10 MiB.</p>
 
-Full specification: **[`docs/prd.md`](docs/prd.md)** ·
-Wiring & verification map: **[`docs/wiring-status.md`](docs/wiring-status.md)** ·
-Privacy & data handling: **[`docs/privacy.md`](docs/privacy.md)** ·
-Design decisions: `docs/decisions/` ·
-Gated TUI mock: `docs/design/tui/gravity-tui.html`.
+<p align="center">
+  <img alt="Go 1.26+" src="https://img.shields.io/badge/Go-1.26+-2E5AA8">
+  <img alt="10 MiB binary" src="https://img.shields.io/badge/binary-10%20MiB-1A1D24">
+  <img alt="17.3 MiB idle" src="https://img.shields.io/badge/idle%20RSS-17.3%20MiB%20(1%20proc)-1A1D24">
+  <img alt="Tests: 43/43 race pkgs" src="https://img.shields.io/badge/race%20tests-43%2F43%20pkgs-2E7D32">
+  <img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-5A6170">
+</p>
 
-## Install & build
+> [!WARNING]
+> **Account Policy & Testing Status (read before using subscription auth)**
+>
+> Gravity was built to bring Claude Code's speed, transparency, sandboxing, and ergonomics to Gemini models while Google's `agy` matures.
+>
+> - **Subscription ban risk:** Using Gravity against a Google Gemini subscription right now — **even though its `MODEL-9` (`agy` ACP) path is difficult to detect** — is **still likely to get your account banned** under Google's current policies on third-party harnesses.
+> - **Not yet thoroughly tested on a real Gemini subscription account:** Because of that ban risk, Gravity has not been run through sustained day-to-day testing on a live Google Gemini subscription account beyond bounded protocol and smoke checks.
+> - **Direct Gemini API testing starts from 28 November 2026:** Thorough real-world and benchmark testing is starting shortly using the metered **Gemini API (`--backend=api-key`)**. Use `--backend=api-key` or `--backend=gateway` for safe use today.
 
-Requires Go 1.26+.
+---
 
-```bash
-# Build a stripped local binary (~10 MiB)
-go build -ldflags="-s -w" -o ~/.local/bin/gty ./cmd/gty
+## Why Gravity exists
+
+`agy` is Google's first-party terminal agent for Gemini 4, and Gemini CLI moved to enterprise-only maintenance in June 2026. On a real developer workstation, `agy` is a 219 MB Go binary that starts in 59 ms / 123.5 MB peak RSS, idles at **341 MB** on its own — and **2,652 MB across 23 processes** when 18 stdio MCP servers are configured — while silently auto-denying shell commands in headless mode.
+
+Gravity keeps the same Go + Bubble Tea stack `agy` uses, without the bloat or black-box stops: **10 MiB** stripped binary, **17.3 MiB** idle in **1 OS process**, kernel-enforced macOS Seatbelt / Linux `bubblewrap` sandboxing by default, fail-closed policy and secret redaction, and deterministic headless exit codes.
+
+---
+
+## What sets it apart
+
+<br clear="left" />
+
+<img src="assets/icon-speed-256.png" align="left" width="96" alt="Gravity speed and footprint icon" />
+
+### 10 MiB binary, 17.3 MiB idle — one OS process
+
+Gravity starts `gty --version` in **6.35 ms** (**14.0 MiB** peak RSS), paints its first interactive TUI frame in **43.8 ms**, holds **17.3 MiB** idle RSS in **1 process** even with 18 MCP servers configured, keeps a 100-turn session under **10.5 MiB** heap, and sustains **0.84 ms p95** streaming keystroke latency. Replacing `glamour` with lazy-initialized `goldmark` + `lipgloss`, starting stdio MCP servers on first use, and bounding GC with `GOMEMLIMIT` are gated on every change by [`scripts/perf-check.sh`](scripts/perf-check.sh).
+
+<br clear="left" />
+
+<img src="assets/icon-sandbox-256.png" align="left" width="96" alt="Gravity OS sandbox and security icon" />
+
+### Kernel-sandboxed, redacted, and fail-closed by default
+
+Every shell command, stdio MCP server, plugin hook, and LSP subprocess runs inside **macOS Seatbelt** or **Linux `bubblewrap`** by default: workspace-only writes (`.git/hooks`, `.git/config`, policy, and MCP config write-denied even inside the repo), `~/.ssh`, `~/.aws`, `~/.config/gcloud`, and keychains read-denied, and OS network disabled behind an in-process loopback HTTP/`CONNECT` allowlist proxy. `.env` and secret files stay usable through one shared redaction path with value-preserving key-level edits. If the sandbox cannot start, commands fail closed (`SANDBOX_UNAVAILABLE`) unless explicitly overridden. See [Security Model](docs/security-model.md).
+
+<br clear="left" />
+
+<img src="assets/icon-loop-256.png" align="left" width="96" alt="Gravity verified coding loop icon" />
+
+### Verified loop, cache-stable context, and true `/rewind`
+
+A coding run finishes as `done` only after a real verification command (tests, build, typecheck, or lint — not `echo test ok`) passes after the final edit; otherwise it reports `done_unverified` (exit `3`). A byte-identical system prompt and tool prefix protect Gemini 4's implicit prompt cache; batched observation masking and 128k structured compaction keep long runs lean without losing requirements or failed approaches; and transactional file snapshots power true file + conversation `/rewind` preserving executable permissions. See [Architecture](docs/architecture.md).
+
+<br clear="left" />
+
+<img src="assets/icon-tools-256.png" align="left" width="96" alt="Gravity MCP, ACP and Gemini tools icon" />
+
+### Lazy MCP, stateful ACP, goroutine subagents, and native Gemini tools
+
+Stdio MCP servers spawn lazily on first use and reap when idle; above 20 MCP tools, Gravity switches to deferred `tool_search` + `mcp_invoke` so declared schemas stay compact. `gty acp` exposes a stateful multi-turn ACP stdio server for editors and benchmark harnesses (`harbor`), subagents run as in-process goroutines (`0` extra OS processes, isolated git worktrees for writers), and native Go `gty research` (90m resumable Deep Research), `analyze`, `image`, and `files` share one account and credit model.
+
+<br clear="left" />
+
+---
+
+## How Gravity compares to `agy`, Claude Code, Codex, and Grok
+
+All footprint numbers below were measured on macOS Apple Silicon (November 2026). Full methodology, capability matrix, and the 28-item `agy` engineering diff live in **[`docs/comparisons.md`](docs/comparisons.md)** and **[`docs/gravity-vs-agy-improvements.md`](docs/gravity-vs-agy-improvements.md)**.
+
+<p align="center">
+  <a href="docs/visualizations/cli-idle-memory.html">
+    <img src="assets/cli-idle-memory.png" alt="Idle TUI core RSS across Gravity (17.3 MB), Claude Code (247 MB), Grok Build (268 MB), agy core (341 MB, or 2,652 MB with 18 eager MCP servers), and Codex (516 MB)" width="100%" />
+  </a>
+</p>
+
+### Measured footprint (`macOS arm64`)
+
+| CLI Harness | Language | Binary Size | `--version` (median) | Startup Peak RSS | Idle Core RSS | Idle Procs |
+|---|---|---:|---:|---:|---:|---:|
+| **Gravity (`gty 0.1.0-rc1`)** | **Go 1.26** | **10 MB** | **6.35 ms** | **14.0 MB** | **17.3 MB** | **1** |
+| Claude Code `2.1.330` | TS (native) | 347 MB | 13 ms | 26.1 MB | 247 MB | 1 |
+| Grok Build `1.0.89` | Rust | 182 MB | 11 ms | 20.4 MB | 268 MB | 2 |
+| `agy 1.5.14` | Go 1.26 | 219 MB | 59 ms | 123.5 MB | 341 MB *(2,652 MB w/ 18 MCPs)* | 1 *(23 w/ MCPs)* |
+| Codex `0.169.1` | Rust | 268 MB | 11 ms | 19.2 MB | 516 MB | 7 |
+| `cursor-agent 2026.10.01` | TS (launcher) | n/a | 240 ms | 187.3 MB | — | n/a |
+
+<sub>Open interactive single-file charts: <a href="docs/visualizations/cli-idle-memory.html">Idle TUI Memory</a> · <a href="docs/visualizations/cli-binary-startup.html">Binary Size &amp; Startup</a></sub>
+
+### Capability & safety comparison
+
+| Capability | Gravity (`gty`) | `agy` (`1.5.18`) | Claude Code | Codex | Grok Build |
+|---|---|---|---|---|---|
+| Default OS sandbox (shell + MCP + hooks) | **Yes, fail-closed** | Review / regex | Opt-in `/sandbox` | Yes (bwrap/Seatbelt) | Off by default |
+| Network off + loopback allowlist proxy | **Yes** | No | Configurable | Yes | Partial |
+| Lazy stdio MCP startup + idle reaping | **Yes (1 proc idle)** | Eager (23 procs) | Router / per-server | Per-server | Per-server |
+| Headless policy + typed exit codes | **Yes (`0..7, 130`)** | Silent auto-deny | Yes | Yes | Yes |
+| Value-preserving `.env` redaction + edits | **Yes (unified path)** | Path checks | Deny / hooks | Sandbox | Basic |
+| File + conversation `/rewind` | **Yes (perms-safe)** | Chat only | Checkpoints | Git / undo | Chat only |
+| In-process goroutine subagents (`0` procs) | **Yes** | Subprocesses / swarm | Subagents | Workers | Subagents |
+| Built-in Gemini Deep Research / `analyze` | **Yes (native Go)** | No | No | No | No |
+| Open source licence | **Apache-2.0** | Closed | Closed | Apache-2.0 | Closed |
+
+> **Benchmark honesty:** Paired task-success evaluations on the direct Gemini API (`--backend=api-key`) begin **from 28 November 2026** (starting with held-out multi-repo coding tasks and Terminal-Bench via `gty acp` + Harbor). Gravity ships built-in paired evaluation tooling (`gty eval run` / `report --compare`) and a Harbor ACP manifest (`eval/harbor/gravity-acp.json`), and will publish reproducible held-out numbers once the Gemini API runs complete.
+
+---
+
+## Architecture at a glance
+
+<p align="center">
+  <a href="docs/visualizations/gravity-architecture.html">
+    <img src="assets/gravity-architecture.png" alt="Gravity single-process architecture showing Entry Surfaces (Inline TUI, Headless and ACP), Single-Process Core (Agent Loop, Session and Context, Policy and Edit Gate), and Execution and Models (OS Sandbox and Proxy, Lazy MCP and Subagents, Model Backends)" width="100%" />
+  </a>
+</p>
+
+### Agent turn & verification lifecycle
+
+```mermaid
+flowchart LR
+    U["User Prompt / Turn 0 Env Snapshot"] --> CTX["Assemble Working View<br/>(Stable Prefix + Batched Masking)"]
+    CTX --> LLM["Stream Model Call<br/>(Thought Signatures Preserved)"]
+    LLM -->|"Tool Calls"| GATE["Policy Gate + POL-3 Reviewer<br/>+ pre_tool Hooks"]
+    GATE -->|"Allowed"| EXEC["Sandboxed Executor<br/>(Seatbelt / bwrap + Redaction)"]
+    GATE -->|"Denied / Needs Approval"| STOP_APP["needs_approval (Exit 5)<br/>or Balanced Decline"]
+    EXEC --> CTX
+    LLM -->|"Text Only"| NEXT["Next-Speaker &amp; Loop Check<br/>(Open Plan / Stall Guard)"]
+    NEXT -->|"Continue"| CTX
+    NEXT -->|"Stop"| VER["Completion Gate<br/>(Passing Check After Last Edit?)"]
+    VER -->|"Yes"| DONE["done (Exit 0)"]
+    VER -->|"No"| UNVER["done_unverified (Exit 3)"]
 ```
 
-Signed, notarized, and stapled macOS `.dmg` builds are produced with
-`scripts/make-macos-dmg.sh` and verified by `scripts/release-check.sh`
-(`spctl --assess` + `xcrun stapler validate`, SPDX SBOM, SHA-256 checksums).
+### Authentication & backend selection
 
-## Quick start
-
-```bash
-gty                                      # interactive inline TUI
-gty --no-splash                          # start TUI immediately
-gty -p "fix the bug and run go test ./..." --permission=auto
-gty -p "..." --output-format=json        # single JSON summary (model, cost_usd, usage)
-gty -p "..." --output-format=stream-json # newline-delimited CLI-6 event stream
-gty --backend=api-key -p "..."           # explicit direct Gemini API run
-gty acp --permission=auto                # stdio JSON-RPC 2.0 ACP server (editors / Harbor)
-gty doctor                               # check sandbox, auth, MCP, terminal, agy (0 tokens)
-gty help                                 # 6-section man-page help for all 26 command groups
+```mermaid
+flowchart TD
+    START["gty / gty -p"] --> CHOICE{"Backend Mode"}
+    CHOICE -->|"--backend=api-key<br/>(Recommended · Testing from 28 Nov 2026)"| API["Direct Gemini API<br/>generativelanguage.googleapis.com"]
+    CHOICE -->|"--backend=gateway<br/>(Recommended for Evals)"| GW["OpenAI-Compatible Gateway<br/>AI_GATEWAY_URL"]
+    CHOICE -->|"--backend=subscription<br/>(Opt-in · High ToS Ban Risk)"| SUB["MODEL-9: Drive Local agy over ACP<br/>Gravity GatedHost + OS Sandbox"]
+    API --> LOOP["Single-Process Gravity Runtime"]
+    GW --> LOOP
+    SUB --> WARN["Warning: Difficult to detect, but likely to<br/>trigger Google account ban under current policy"]
+    WARN --> LOOP
 ```
 
-Gemini API tools (requires a billing-enabled `api-key` account):
+Full component diagrams, context compaction mechanics, and durability invariants are documented in **[`docs/architecture.md`](docs/architecture.md)** and **[`docs/security-model.md`](docs/security-model.md)**.
+
+---
+
+## Install & quick start
+
+Requires **Go 1.26+** (macOS Apple Silicon or Linux; Windows via WSL2).
 
 ```bash
-gty research "<question>" [--max] [--timeout=90m]   # Deep Research (prints id immediately; --status/--resume)
-gty analyze <file> "<prompt>"                       # multimodal image/PDF/audio/video analysis
-gty image "<prompt>" [--out=out.png]                # image generation
-gty tts "<text>" --out=clip.wav                     # speech synthesis (via gemini-api CLI)
-gty transcribe --input=clip.wav --out=clip.md       # audio transcription (via gemini-api CLI)
-gty files list | delete <name>                      # Gemini Files API
+# Build a stripped 10 MiB binary locally
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=0.1.0-rc1" -o ~/.local/bin/gty ./cmd/gty
+gty --version
 ```
 
-## Authentication modes
+Signed, Apple-notarized, and stapled macOS `.dmg` builds are produced with [`scripts/make-macos-dmg.sh`](scripts/make-macos-dmg.sh) and verified with [`scripts/release-check.sh`](scripts/release-check.sh) (`spctl --assess`, `xcrun stapler validate`, SPDX-2.3 SBOM, and SHA-256 checksums).
 
-1. **Subscription (`MODEL-9` default, `subscription.drive_agy=true`)** — drives
-   your locally installed `agy` binary over ACP against your signed-in Google
-   account while enforcing Gravity's permission gating, Unix-socket approvals,
-   `ctrl+o` tool output inspection, `/rewind`, and `/resume`. Run
-   `gty auth login --import-agy` or `gty auth login`.
-2. **Direct Gemini API key (`--backend=api-key`)** — calls
-   `generativelanguage.googleapis.com` directly using a key stored in the OS
-   keychain (`dev.gravity.cli`) or `GEMINI_API_KEY`. Funds both the coding loop
-   and the Gemini API tools (`docs/credits.md`).
-3. **OpenAI-compatible gateway (`--backend=gateway`)** — routes through
-   `AI_GATEWAY_URL` + `AI_GATEWAY_API_KEY` (`MODEL-10`).
+### Configure with a Gemini API key (recommended)
 
-Vertex AI (`OWN-7`) is deferred post-1.0 (`docs/decisions/2026-11-27-v1-remaining-open-questions.html`).
+```bash
+export GEMINI_API_KEY="your-key"
+# or store it in your OS keychain (never written to config files):
+gty auth login --backend=api-key
+
+gty doctor                                         # verify sandbox, auth, MCP & terminal (0 tokens)
+gty --backend=api-key                              # launch interactive inline TUI
+gty --backend=api-key -p "fix tests" --permission=auto
+gty --backend=api-key -p "audit pkg/" --output-format=json
+gty --backend=api-key -p "fix bug" --output-format=stream-json
+gty acp --backend=api-key --permission=auto        # stateful stdio JSON-RPC 2.0 ACP server
+gty --screen-reader --backend=api-key              # linear append-only accessible transcript
+```
+
+### Native Gemini API tools (requires billing-enabled `api-key` account)
+
+```bash
+gty research "compare Go 1.26 GC changes" [--max] [--timeout=90m]  # resumable Deep Research
+gty analyze architecture.png "list the trust boundaries"           # image / PDF / audio / video
+gty image "minimalist dark blueprint" --out=diagram.png            # image generation
+gty files list | delete <name>                                     # Gemini Files API
+gty tts "summary" --out=clip.wav                                   # lazy CLI bridge when installed
+```
+
+Run `gty help` for 6-section man-page help across all **26 subcommand groups** (`sessions`, `models`, `mcp`, `policy`, `config`, `auth`, `usage`, `eval`, `plugin`, `marketplace`, `skills`, `tools`, `acp`, `migrate`, `research`, `analyze`, `image`, `files`, `agent`, `info`, `doctor`, and more).
+
+---
 
 ## What Gravity refuses to do
 
-- **Never touches git unasked (`GIT-1..4`):** read-only git inspection is
-  allowed; commits happen only when requested; force-push, hard reset, branch
-  deletion, and rebase always require explicit approval (`POL-4`).
-- **Never leaks secrets (`WS-6`, `SEC-1`, `SEC-2`, `CFG-5`):** secret-shaped
-  values are refused in config files and redacted from `.env`/key files, tool
-  outputs, session logs, diagnostic logs, and `gty doctor --bundle`.
-- **Never runs model commands unconfined silently (`SBX-1..5`):** commands run
-  in macOS Seatbelt or Linux `bubblewrap` by default (workspace-only writes,
-  `.git`/`.gravity` read-only, `~/.ssh`/`~/.aws`/keychains unreadable, OS network
-  off). Without a sandbox, commands fail closed unless `--host-is-sandboxed` or
-  `--no-sandbox` is explicitly passed.
-- **Never swaps backends silently (`AUTH-11`):** subscription refusals never
-  silently cross onto a metered API key; failover follows only an explicit
-  user-configured chain (`gty auth failover`).
-- **Never phones home (`SEC-4`):** telemetry is off by default.
+- **Never touches git unasked (`GIT-1..4`):** read-only git inspection is allowed; commits happen only when explicitly asked or via `/commit`; force-push, hard reset, branch deletion, and rebase always require approval (`POL-4`).
+- **Never leaks secrets (`WS-6`, `SEC-1`, `SEC-2`, `CFG-5`):** secret-shaped values are refused in config files and redacted across `.env` reads, `grep`, shell output (with post-command workspace rescan), session logs, diagnostic logs, and `gty doctor --bundle`.
+- **Never runs commands unconfined silently (`SBX-1..6`):** shell commands, stdio MCP servers, plugin hooks, and LSP servers run inside Seatbelt or `bubblewrap` by default. Without a working sandbox, commands fail closed unless `--no-sandbox` or `--host-is-sandboxed` is passed explicitly.
+- **Never trusts repo-supplied MCP servers or loosens user policies (`POL-1`):** `.gravity/mcp.json` is ignored automatically; repo policies can only narrow user policies; negative repo budget overrides cannot disable positive user spend ceilings.
+- **Never swaps backends silently (`AUTH-11`):** subscription refusals never cross quietly onto a metered API key; failover follows only an explicit user-declared chain (`gty auth failover`).
+- **Never phones home (`SEC-4`):** telemetry is strictly off by default. See [`docs/privacy.md`](docs/privacy.md).
 
-## Performance budgets (§19, empirically verified)
+---
 
-| Measure | Budget | Measured (macOS arm64) |
-|---|---|---|
-| `gty --version` (`PERF-1`) | ≤ 15 ms / ≤ 15 MiB peak RSS | **6.0 ms / 13.7 MiB** |
-| Launch to first interactive frame (`PERF-2`) | ≤ 100 ms | **26.3 ms** |
-| Idle TUI (`PERF-3`) | 1 proc, ≤ 40 MiB RSS | **1 proc, 17.5 MiB** |
-| 100-turn active session (`PERF-4`) | ≤ 150 MiB RSS | **11.5 MiB heap** |
-| Streaming keystroke latency (`PERF-6`) | ≤ 50 ms p95 | **0.67 ms p95** |
-| Stripped binary size (`PERF-7`) | ≤ 60 MiB | **10 MiB** |
+## Documentation & interactive visuals
 
-## Documentation
+| Document | What it covers |
+|---|---|
+| **[`docs/architecture.md`](docs/architecture.md)** | Single-process Go design, agent loop, context masking/compaction, edit engine, session durability, Mermaid flows |
+| **[`docs/comparisons.md`](docs/comparisons.md)** | Measured comparisons vs `agy`, Claude Code, Codex, Grok Build, Cursor Agent & Gemini CLI + 28 Nov 2026 API test plan |
+| **[`docs/security-model.md`](docs/security-model.md)** | Kernel sandboxing (Seatbelt/bwrap), loopback allowlist proxy, `.env` redaction, policy engine, injection provenance |
+| **[`docs/gravity-vs-agy-improvements.md`](docs/gravity-vs-agy-improvements.md)** | 28 prioritized, AI-effort-sized improvements over `agy` |
+| **[`docs/privacy.md`](docs/privacy.md)** | Every network destination, local state file/permission, and full purge instructions |
+| **[`docs/protocol.md`](docs/protocol.md)** | Frozen `json`, `stream-json`, ACP, and lifecycle hook schemas |
+| **[`docs/config.md`](docs/config.md)** & **[`docs/errors.md`](docs/errors.md)** | Settings precedence, named configurations, and CI-audited AIP-193 error catalogue |
+| **[`docs/credits.md`](docs/credits.md)** | Gemini API billing, AI Pro/Ultra monthly credits, and quota visibility |
+| **[`docs/prd.md`](docs/prd.md)** & **[`docs/traceability.md`](docs/traceability.md)** | Full technical PRD and 211/211 requirement-to-test traceability |
+| **[`docs/visualizations/`](docs/visualizations/)** | Single-file editorial HTML/SVG charts: [Idle Memory](docs/visualizations/cli-idle-memory.html) · [Binary & Startup](docs/visualizations/cli-binary-startup.html) · [Architecture](docs/visualizations/gravity-architecture.html) |
+| **[`SECURITY.md`](SECURITY.md)** & **[`CONTRIBUTING.md`](CONTRIBUTING.md)** | Vulnerability reporting and contributor verification gates (`go test -race`, `staticcheck`, `perf-check.sh`) |
 
-- [`docs/config.md`](docs/config.md) — settings precedence, named configurations, repo-narrows-user rules
-- [`docs/credits.md`](docs/credits.md) — Google AI plan credits, API keys, and billing setup
-- [`docs/errors.md`](docs/errors.md) — AIP-193 error reason catalogue
-- [`docs/privacy.md`](docs/privacy.md) — what leaves the machine, local storage, and purge instructions
-- [`docs/protocol.md`](docs/protocol.md) — `json`, `stream-json`, ACP, and hook wire schemas
-- [`SECURITY.md`](SECURITY.md) & [`CONTRIBUTING.md`](CONTRIBUTING.md)
+---
 
-## Licence and non-affiliation
+## Licence & non-affiliation
 
-Gravity is licensed under the Apache License 2.0 (see `LICENSE`), copyright Luke
-Rhodes. It is an independent, personal project. It is **not** affiliated with,
-endorsed by, or sponsored by Google. "Gemini", "Antigravity", "Google" and
-related marks belong to Google LLC; Gravity uses them only to describe
-interoperation. Gravity ships no Google credential and no Google code.
+Licensed under the **Apache License 2.0** (see [`LICENSE`](LICENSE)), copyright Luke Rhodes.
+
+Gravity is an independent open-source project. It is **not** affiliated with, endorsed by, or sponsored by Google LLC. "Gemini", "Antigravity", and "Google" are trademarks of Google LLC and are used strictly to describe interoperation. Gravity ships no Google credentials and no Google source code or prompts.
+
+[GitHub](https://github.com/lprhodes) · [X](https://x.com/lp_rhodes) · [LinkedIn](https://www.linkedin.com/in/lukerhodes/)

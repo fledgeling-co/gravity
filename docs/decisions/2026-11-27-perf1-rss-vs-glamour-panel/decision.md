@@ -6,9 +6,9 @@
 Measuring `gty --version` on the stripped macOS arm64 binary (`48dc0b1`, 17 MiB) gave 11.78 ms median latency (within the 15 ms budget) and 24,559,616 bytes (23.4 MiB) peak RSS, exceeding `PERF-1`'s 15 MiB (+10% = 16.5 MiB) budget. `internal/tui/markdown.go` is the ONLY file in the repository importing `github.com/charmbracelet/glamour`. `GODEBUG=inittrace=1` showed that `glamour` transitively registers ~250 `chroma/v2/lexers` and styles plus `bluemonday` HTML sanitization during package `init()`, before `main()` even runs `gty --version`. Meanwhile, `PERF-2` (launch to first frame) already measures 33.0 ms (budget 100 ms), `PERF-3` (idle TUI) measures 25.0 MiB / 1 proc (budget 40 MiB / 1 proc), and `PERF-7` (binary size) measures 17 MiB (budget 60 MiB).
 
 ## Constraints
-- `PERF-1`: `gty --version` ≤ 15 ms median, ≤ 15 MiB peak RSS (`/Users/lukerhodes/Dev/gravity/docs/prd.md:609`, `/Users/lukerhodes/Dev/gravity/internal/perf/perf.go:15-16`).
-- `PERF-9`: CI measures `PERF-1`, `PERF-3`, and `PERF-7` on every merge to `main` and fails on >10% regression (`/Users/lukerhodes/Dev/gravity/docs/prd.md:618`, `/Users/lukerhodes/Dev/gravity/scripts/perf-check.sh`).
-- `TUI-5`: "Built on Bubble Tea, Lip Gloss and Glamour, the charmbracelet stack `agy` uses [L1], with one render loop." (`/Users/lukerhodes/Dev/gravity/docs/prd.md:534`, `/Users/lukerhodes/Dev/gravity/internal/tui/markdown.go:1-90`).
+- `PERF-1`: `gty --version` ≤ 15 ms median, ≤ 15 MiB peak RSS (`docs/prd.md:609`, `internal/perf/perf.go:15-16`).
+- `PERF-9`: CI measures `PERF-1`, `PERF-3`, and `PERF-7` on every merge to `main` and fails on >10% regression (`docs/prd.md:618`, `scripts/perf-check.sh`).
+- `TUI-5`: "Built on Bubble Tea, Lip Gloss and Glamour, the charmbracelet stack `agy` uses [L1], with one render loop." (`docs/prd.md:534`, `internal/tui/markdown.go:1-90`).
 - `TUI-2` & `TUI-4`: Palette-derived styling for markdown, code blocks, and diffs; single Go binary, 1 process (`PERF-3`, `docs/decisions/2026-11-23-go-vs-rust.html`).
 - All 40/40 interactive PTY TUI scenarios (`scripts/tui-shots/run.sh`) must continue passing.
 
@@ -19,8 +19,8 @@ Measuring `gty --version` on the stripped macOS arm64 binary (`48dc0b1`, 17 MiB)
 - **D. Keep `glamour` and leave `PERF-1` peak RSS unmeasured in `scripts/perf-check.sh`:** Avoids editing either code or PRD budget, leaving `PERF-1` RSS unenforced.
 
 ## Files to read
-- `/Users/lukerhodes/Dev/gravity/internal/tui/markdown.go`
-- `/Users/lukerhodes/Dev/gravity/internal/perf/perf.go`
-- `/Users/lukerhodes/Dev/gravity/scripts/perf-check.sh`
-- `/Users/lukerhodes/Dev/gravity/go.mod`
-- `/Users/lukerhodes/Dev/gravity/docs/prd.md` (TUI-5 line 534, §19 lines 603-619)
+- `internal/tui/markdown.go`
+- `internal/perf/perf.go`
+- `scripts/perf-check.sh`
+- `go.mod`
+- `docs/prd.md` (TUI-5 line 534, §19 lines 603-619)

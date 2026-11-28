@@ -2,7 +2,7 @@
 
 - **slug:** gravity-prd
 - **armed:** 2026-11-23
-- **project:** /Users/lukerhodes/Dev/gravity
+- **project:** .
 - **bound:** 600 turns / 2026-12-14 / stuck after 4 identical failures
 
 ## Objective

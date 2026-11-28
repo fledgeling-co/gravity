@@ -15,7 +15,7 @@ Options:
 - B. Subscription is the DEFAULT backend whenever an agy token exists, api-key only when no agy token is present. Same AUTH-11 refusal handling (interactive one-key offer, never silent, never auto-crossing to metered api-key). Matches "present as agy on the owner's subscription" as the primary intent, but routes to the banned account first today, so every run 403s until the owner switches or appeals.
 - C. Keep the subscription backend library-only: do not wire it into the binary at all until a non-banned agy account exists. Most conservative; the binary stays api-key-only and the subscription code ships unreachable.
 
-Read before answering, in full: /Users/lukerhodes/Dev/gravity/docs/wiring-status.md ; /Users/lukerhodes/Dev/gravity/docs/prd.md (AUTH-11 near line 236) ; /Users/lukerhodes/Dev/gravity/internal/runtime/transport_build.go ; /Users/lukerhodes/Dev/gravity/internal/agyauth/bootstrap.go ; /Users/lukerhodes/Dev/gravity/cmd/gty/main.go
+Read before answering, in full: docs/wiring-status.md ; docs/prd.md (AUTH-11 near line 236) ; internal/runtime/transport_build.go ; internal/agyauth/bootstrap.go ; cmd/gty/main.go
 
 Answer in exactly this shape:
 VERDICT: <A, B, C, or N if you propose a new option below and choose it>

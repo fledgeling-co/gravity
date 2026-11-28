@@ -15,7 +15,7 @@ Options:
 - B. Subscription is the DEFAULT backend whenever an agy token exists, api-key only when no agy token is present. Same AUTH-11 refusal handling (interactive one-key offer, never silent, never auto-crossing to metered api-key). Matches "present as agy on the owner's subscription" as the primary intent, but routes to the banned account first today, so every run 403s until the owner switches or appeals.
 - A. Subscription selectable, api-key stays default: gty auth login --import-agy registers a subscription account; a --backend subscription flag or an active subscription account selects it. On a 403/UNSUPPORTED_CLIENT the run ends with the named reason and (interactively) AUTH-11's one-key offer of the next account/backend, never a silent swap. PRD-complete = protocol-verified + wired + fakes-tested; a live generation is owner-gated on a non-banned account.
 
-Read before answering, in full: /Users/lukerhodes/Dev/gravity/docs/wiring-status.md ; /Users/lukerhodes/Dev/gravity/docs/prd.md (AUTH-11 near line 236) ; /Users/lukerhodes/Dev/gravity/internal/runtime/transport_build.go ; /Users/lukerhodes/Dev/gravity/internal/agyauth/bootstrap.go ; /Users/lukerhodes/Dev/gravity/cmd/gty/main.go
+Read before answering, in full: docs/wiring-status.md ; docs/prd.md (AUTH-11 near line 236) ; internal/runtime/transport_build.go ; internal/agyauth/bootstrap.go ; cmd/gty/main.go
 
 Answer in exactly this shape:
 VERDICT: <A, B, C, or N if you propose a new option below and choose it>

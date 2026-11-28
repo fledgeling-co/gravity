@@ -1,5 +1,0 @@
-FAIL  astra         0 bytes  rc=1  (read /tmp/claude-501/-Users-lukerhodes-Dev-dAIolog/447d4fda-346f-491e-8810-1751d0e0d200/scratchpad/decision-panel/deps-edit7-sess4/r1/astra.log; a lane failure, not a verdict)
-FAIL  carbon         0 bytes  rc=3  (read /tmp/claude-501/-Users-lukerhodes-Dev-dAIolog/447d4fda-346f-491e-8810-1751d0e0d200/scratchpad/decision-panel/deps-edit7-sess4/r1/carbon.log; a lane failure, not a verdict)
-ok    fable      3152 bytes  rc=0  model=claude-fable-5-2
-FAIL  argon         0 bytes  rc=3  (read /tmp/claude-501/-Users-lukerhodes-Dev-dAIolog/447d4fda-346f-491e-8810-1751d0e0d200/scratchpad/decision-panel/deps-edit7-sess4/r1/argon.log; a lane failure, not a verdict)
-ok    wonder-full      3342 bytes  rc=0  model=muse-wonder-full-1.0

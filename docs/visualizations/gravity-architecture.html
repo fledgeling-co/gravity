@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gravity single-process architecture</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:  #f5f5f5;
+      --color-ink:    #2d3142;
+      --color-muted:  #4f5d75;
+      --color-accent: #2e5aa8;
+      --font-sans:    'Geist', system-ui, sans-serif;
+      --font-serif:   'Instrument Serif', serif;
+      --font-mono:    'Geist Mono', ui-monospace, monospace;
+    }
+    body { font-family: var(--font-sans); background: var(--color-paper); color: var(--color-ink); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 3rem 2rem; }
+    .frame { max-width: 1120px; width: 100%; }
+    .eyebrow { font-family: var(--font-mono); font-size: 0.72rem; font-weight: 500; letter-spacing: 0.16em; text-transform: uppercase; color: var(--color-muted); margin-bottom: 0.5rem; }
+    h1 { font-family: var(--font-serif); font-size: clamp(1.6rem, 2.4vw + 0.75rem, 2.2rem); font-weight: 400; letter-spacing: -0.02em; line-height: 1.15; margin-bottom: 0.5rem; }
+    .subtitle { font-size: 0.92rem; color: var(--color-muted); margin-bottom: 1.5rem; max-width: 78ch; line-height: 1.5; }
+    svg { width: 100%; min-width: 820px; display: block; }
+    .footnote { margin-top: 1.25rem; font-size: 0.8rem; color: var(--color-muted); line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Architecture · Single-Process Go Runtime</p>
+    <h1>Gravity runtime &amp; confinement boundaries</h1>
+    <p class="subtitle">Three renderers share one single-writer agent loop, one fail-closed policy and redaction gate, and one OS sandbox boundary.</p>
+
+    <svg viewBox="0 0 1000 500" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="gty-arch-title gty-arch-desc">
+      <title id="gty-arch-title">Gravity runtime and confinement boundaries</title>
+      <desc id="gty-arch-desc">Architecture diagram with three horizontal tiers: entry surfaces (Inline TUI and Headless or ACP Server) feed the single-process core (Agent Loop, Policy and Edit Gate, and Durable Session and Context), which dispatches outward to confined execution (OS Sandbox with loopback allowlist proxy, Lazy MCP and goroutine subagents) and model backends (Gemini API, OpenAI-compatible gateway, or optional agy ACP).</desc>
+      <defs>
+        <marker id="gty-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+        <marker id="gty-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+      </defs>
+
+      <rect width="1000" height="500" fill="#f5f5f5"/>
+
+      <!-- Zones (drawn before arrows and nodes) -->
+      <!-- Zone 1: Entry Surfaces -->
+      <rect x="28" y="40" width="212" height="368" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.12)" stroke-width="0.8"/>
+      <rect x="80" y="44" width="108" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="134" y="53" fill="rgba(45,49,66,0.50)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.14em">SURFACES</text>
+
+      <!-- Zone 2: Single-Process Core -->
+      <rect x="288" y="40" width="376" height="368" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.12)" stroke-width="0.8"/>
+      <rect x="404" y="44" width="144" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="476" y="53" fill="rgba(45,49,66,0.50)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.14em">SINGLE-PROCESS CORE</text>
+
+      <!-- Zone 3: Confined Execution & Backends -->
+      <rect x="712" y="40" width="260" height="368" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.12)" stroke-width="0.8"/>
+      <rect x="768" y="44" width="148" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="842" y="53" fill="rgba(45,49,66,0.50)" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.14em">EXECUTION &amp; MODELS</text>
+
+      <!-- Arrows (drawn before boxes, all orthogonal with r=8 bends) -->
+      <!-- TUI (220,148) -> Agent Loop (308,148) -->
+      <line x1="220" y1="148" x2="308" y2="148" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#gty-arrow-accent)"/>
+      <!-- Headless/ACP (220,312) -> Agent Loop bottom-left via elbow (264) into (308,172) -->
+      <path d="M 220,312 H 256 Q 264,312 264,304 V 180 Q 264,172 272,172 H 308" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#gty-arrow)"/>
+
+      <!-- Agent Loop (484,148) -> Policy & Edit Gate (484,284)? Let's route cleanly: -->
+      <!-- Agent Loop is (308,120, 176x76) -> center x=396; Context & Session is (308,284, 176x76); Policy & Edit Gate is (516,204, 132x76)? -->
+      <!-- Better grid: 2 columns inside Zone 2? No, stacked cleanly:
+           Agent Loop: x=316, y=104, w=168, h=76 (center x=400, right=484)
+           Policy & Edit Gate: x=508, y=204, w=140, h=76? Better yet, clean 3-node layout inside Zone 2:
+           Agent Loop: x=308, y=124, w=164, h=68  (x: 308..472, y: 124..192)
+           Context & Session: x=308, y=288, w=164, h=68 (x: 308..472, y: 288..356)
+           Policy & Edit Gate: x=508, y=208, w=140, h=68 (x: 508..648, y: 208..276)
+      -->
+      <!-- Agent Loop bottom (392,192) -> Context & Session top (392,288) -->
+      <line x1="392" y1="192" x2="392" y2="288" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#gty-arrow)"/>
+      <!-- Context & Session top (372,288) -> Agent Loop bottom (372,192) dashed return -->
+      <line x1="372" y1="288" x2="372" y2="192" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#gty-arrow)"/>
+
+      <!-- Agent Loop right (472,168) -> Policy & Edit Gate top (576,208) -->
+      <path d="M 472,168 H 568 Q 576,168 576,176 V 208" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#gty-arrow-accent)"/>
+
+      <!-- Agent Loop right (472,144) -> Model Backends left (732,108) via x=680 -->
+      <path d="M 472,144 H 672 Q 680,144 680,136 V 116 Q 680,108 688,108 H 732" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#gty-arrow-accent)"/>
+
+      <!-- Policy & Edit Gate right (648,232) -> OS Sandbox left (732,232) -->
+      <line x1="648" y1="232" x2="732" y2="232" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#gty-arrow-accent)"/>
+
+      <!-- Policy & Edit Gate right (648,256) -> Lazy MCP & Subagents left (732,336) via x=688 -->
+      <path d="M 648,256 H 680 Q 688,256 688,264 V 328 Q 688,336 696,336 H 732" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#gty-arrow)"/>
+
+      <!-- Arrow Labels (placed cleanly on paper masks with >=8px clearance from all nodes) -->
+      <rect x="236" y="132" width="56" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="264" y="141" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">EVENTS</text>
+
+      <rect x="396" y="232" width="52" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="422" y="241" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">APPEND</text>
+
+      <rect x="524" y="152" width="60" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="554" y="161" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">DISPATCH</text>
+
+      <rect x="644" y="92" width="72" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="680" y="101" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">STREAM SSE</text>
+
+      <rect x="656" y="216" width="68" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="690" y="225" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">CONFINED</text>
+
+      <rect x="656" y="344" width="64" height="12" rx="2" fill="#f5f5f5"/>
+      <text x="688" y="353" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">ON DEMAND</text>
+
+      <!-- Nodes: Zone 1 -->
+      <!-- Node: Inline TUI -->
+      <rect x="48" y="116" width="172" height="68" rx="6" fill="#f5f5f5"/>
+      <rect x="48" y="116" width="172" height="68" rx="6" fill="rgba(79,93,117,0.10)" stroke="#7a8399" stroke-width="1"/>
+      <text x="134" y="144" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Inline TUI</text>
+      <text x="134" y="164" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Bubble Tea · WCAG-AA</text>
+
+      <!-- Node: Headless & ACP -->
+      <rect x="48" y="280" width="172" height="68" rx="6" fill="#f5f5f5"/>
+      <rect x="48" y="280" width="172" height="68" rx="6" fill="rgba(79,93,117,0.10)" stroke="#7a8399" stroke-width="1"/>
+      <text x="134" y="308" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Headless &amp; ACP</text>
+      <text x="134" y="328" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">gty -p · gty acp</text>
+
+      <!-- Nodes: Zone 2 -->
+      <!-- Node: Agent Loop (FOCAL) -->
+      <rect x="308" y="124" width="164" height="68" rx="6" fill="#f5f5f5"/>
+      <rect x="308" y="124" width="164" height="68" rx="6" fill="rgba(46,90,168,0.10)" stroke="#2e5aa8" stroke-width="1.2"/>
+      <text x="390" y="152" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Agent Loop</text>
+      <text x="390" y="172" fill="#2e5aa8" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Budgets · Verify Gate</text>
+
+      <!-- Node: Context & Session -->
+      <rect x="308" y="288" width="164" height="68" rx="6" fill="#f5f5f5"/>
+      <rect x="308" y="288" width="164" height="68" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+      <text x="390" y="316" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Session &amp; Context</text>
+      <text x="390" y="336" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">JSONL · Mask · 128k</text>
+
+      <!-- Node: Policy & Edit Gate -->
+      <rect x="508" y="208" width="140" height="68" rx="6" fill="#f5f5f5"/>
+      <rect x="508" y="208" width="140" height="68" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="578" y="236" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Policy &amp; Edit Gate</text>
+      <text x="578" y="256" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">POL-1..6 · Redact</text>
+
+      <!-- Nodes: Zone 3 -->
+      <!-- Node: Model Backends -->
+      <rect x="732" y="76" width="220" height="68" rx="6" fill="#f5f5f5"/>
+      <rect x="732" y="76" width="220" height="68" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.35)" stroke-width="1"/>
+      <text x="842" y="104" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Model Backends</text>
+      <text x="842" y="124" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Gemini API · Gateway · agy</text>
+
+      <!-- Node: OS Sandbox + Proxy -->
+      <rect x="732" y="196" width="220" height="68" rx="6" fill="#f5f5f5"/>
+      <rect x="732" y="196" width="220" height="68" rx="6" fill="rgba(46,90,168,0.06)" stroke="#2e5aa8" stroke-width="1" stroke-dasharray="4,3"/>
+      <text x="842" y="224" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">OS Sandbox &amp; Proxy</text>
+      <text x="842" y="244" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Seatbelt · bwrap · Allowlist</text>
+
+      <!-- Node: Lazy MCP & Subagents -->
+      <rect x="732" y="304" width="220" height="68" rx="6" fill="#f5f5f5"/>
+      <rect x="732" y="304" width="220" height="68" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="842" y="332" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Lazy MCP &amp; Subagents</text>
+      <text x="842" y="352" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">Deferred tools · Goroutines</text>
+
+      <!-- Legend strip -->
+      <line x1="28" y1="432" x2="972" y2="432" stroke="rgba(45,49,66,0.12)" stroke-width="0.8"/>
+      <rect x="28" y="452" width="14" height="10" rx="2" fill="rgba(46,90,168,0.10)" stroke="#2e5aa8" stroke-width="1.2"/>
+      <text x="50" y="461" fill="#2d3142" font-size="9" font-family="'Geist', sans-serif">Focal orchestrator</text>
+
+      <rect x="196" y="452" width="14" height="10" rx="2" fill="rgba(46,90,168,0.06)" stroke="#2e5aa8" stroke-width="1" stroke-dasharray="3,2"/>
+      <text x="218" y="461" fill="#4f5d75" font-size="9" font-family="'Geist', sans-serif">Kernel confinement boundary</text>
+
+      <rect x="416" y="452" width="14" height="10" rx="2" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+      <text x="438" y="461" fill="#4f5d75" font-size="9" font-family="'Geist', sans-serif">In-process component</text>
+
+      <rect x="596" y="452" width="14" height="10" rx="2" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.35)" stroke-width="1"/>
+      <text x="618" y="461" fill="#4f5d75" font-size="9" font-family="'Geist', sans-serif">External API / transport</text>
+    </svg>
+    <p class="footnote">Gravity stays a single OS process at idle (17.3 MB RSS). Child processes spawn only on demand for sandboxed shell commands, lazy stdio MCP servers, hooks, or optional <code>agy</code> ACP drive. Font stack uses Google Fonts with system fallbacks.</p>
+  </div>
+</body>
+</html>

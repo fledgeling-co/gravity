@@ -1,8 +1,0 @@
-error: This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.
-AGY_ERROR: {"short_error":"PERMISSION_DENIED (code 403): This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.","status":"PERMISSION_DENIED","error_code":403,"code_kind":"http","retryable":false,"error_id":"4079b901-7a1f-40a2-b655-bb2cd8e80720-1"}
-argon unavailable (model=gemini-4-argon-medium rc=3, 0 bytes); falling back to gemini-4-neon-xhigh
-error: This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.
-AGY_ERROR: {"short_error":"PERMISSION_DENIED (code 403): This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.","status":"PERMISSION_DENIED","error_code":403,"code_kind":"http","retryable":false,"error_id":"670358bb-5b72-485d-a2d6-90df5c2e35e0-1"}
-model=gemini-4-neon-xhigh
-effort=medium
-rc=3

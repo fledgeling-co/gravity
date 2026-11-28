@@ -15,7 +15,7 @@ Options:
 - B. Full lazy-start with cached manifests: persist each stdio server's tool list to disk on first successful dial, so later runs declare from the cache WITHOUT dialing at launch; dial a stdio server only on its first actual tool call, and idle-stop it after. Fully meets EXT-2 but adds a manifest cache and a cold-start path (first-ever run of a server still dials at launch to learn its tools).
 - A. Idle-stop only: keep dialing stdio servers at assembly to get their tool lists (needed for declaration/tool_search), but add a background idle sweep that closes a stdio server unused for 10 min and reopens it on the next call. Meets the idle-stop half of EXT-2 and most of the 2.3 GB saving on long runs; start-on-first-use is partially met (dialed once at start, then closed when idle).
 
-Read before answering, in full: /Users/lukerhodes/Dev/gravity/docs/prd.md (EXT-2 line 436, EXT-1..4 §15.1) ; /Users/lukerhodes/Dev/gravity/internal/runtime/mcp.go ; /Users/lukerhodes/Dev/gravity/internal/mcp/mcp.go ; /Users/lukerhodes/Dev/gravity/docs/wiring-status.md ; /Users/lukerhodes/Dev/gravity/docs/goals/requirements.tsv
+Read before answering, in full: docs/prd.md (EXT-2 line 436, EXT-1..4 §15.1) ; internal/runtime/mcp.go ; internal/mcp/mcp.go ; docs/wiring-status.md ; docs/goals/requirements.tsv
 
 Answer in exactly this shape:
 VERDICT: <A, B, C, or N if you propose a new option below and choose it>

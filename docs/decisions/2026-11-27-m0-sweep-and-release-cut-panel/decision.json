@@ -20,7 +20,7 @@
       "needs_confirmation": false
     },
     {
-      "action": "Verify the temporary session-created clone /Users/lukerhodes/Dev/diolog-swe-bench-gravity-adapter has a clean git status and no unmerged work missing from /Volumes/LLMs/Dev/diolog-swe-bench, then remove it while leaving unrelated dirty files in diolog-swe-bench untouched; commit Gravity changes locally on main (never push) and sync STATUS.html / ARMADA.md labeled 'local RC finalized; M0/1.0 acceptance pending'.",
+      "action": "Verify the temporary session-created clone ~/Dev/diolog-swe-bench-gravity-adapter has a clean git status and no unmerged work missing from /Volumes/LLMs/Dev/diolog-swe-bench, then remove it while leaving unrelated dirty files in diolog-swe-bench untouched; commit Gravity changes locally on main (never push) and sync STATUS.html / ARMADA.md labeled 'local RC finalized; M0/1.0 acceptance pending'.",
       "needs_confirmation": false
     },
     {
@@ -93,11 +93,11 @@
     "/Volumes/LLMs/Dev/diolog-swe-bench/packages/harness/src/db.ts:69-72",
     "/Volumes/LLMs/Dev/diolog-swe-bench/packages/harness/src/run.ts:2282-2292,2324,2334",
     "/Volumes/LLMs/Dev/diolog-swe-bench/packages/harness/src/adapters/gravity.ts:218,258-291",
-    "/Users/lukerhodes/Dev/gravity/internal/runtime/headless.go:67-95",
-    "/Users/lukerhodes/Dev/gravity/cmd/gty/eval_cmd.go:256-305",
-    "/Users/lukerhodes/Dev/gravity/docs/decisions/2026-11-27-release-dmg-and-m0-path-panel/decision.json:14-25",
-    "/Users/lukerhodes/Dev/gravity/docs/prd.md:189,575-601,626,653,664",
-    "/Users/lukerhodes/Dev/gravity/docs/wiring-status.md:16,39-48,64-69,102-108,149"
+    "internal/runtime/headless.go:67-95",
+    "cmd/gty/eval_cmd.go:256-305",
+    "docs/decisions/2026-11-27-release-dmg-and-m0-path-panel/decision.json:14-25",
+    "docs/prd.md:189,575-601,626,653,664",
+    "docs/wiring-status.md:16,39-48,64-69,102-108,149"
   ],
   "made": [
     "Round one ran all four model families with swapped option order (Fable/Argon A-B-C, Astra/Grok C-B-A) and split 2 A (Argon, Grok), 1 B (Fable), 1 N (Astra).",

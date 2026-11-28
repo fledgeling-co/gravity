@@ -1,6 +1,0 @@
-Error: Internal error: {
-  "message": "API error (status 402 Payment Required): Grok Build usage balance exhausted",
-  "http_status": 402
-}
-model=grok-4.7
-rc=1

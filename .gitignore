@@ -20,3 +20,7 @@
 
 # local-only private backups & scratch (never committed; e.g. .local/agyident-backup/)
 /.local/
+
+# python
+__pycache__/
+*.pyc

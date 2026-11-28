@@ -7,9 +7,9 @@ In `docs/status/2026-11-24-whats-left/questions.json`, cutting a signed `.dmg` w
 
 ## Constraints
 - Never push publicly or spend metered money without owner confirmation (decision-panel policy; owner, in conversation).
-- `SEC-5` requires `spctl --assess` + `xcrun stapler validate` on a signed/notarized `.dmg`, plus `checksums.txt` and `*.sbom.spdx.json` for `scripts/release-check.sh` (`/Users/lukerhodes/Dev/gravity/scripts/release-check.sh:34-78`, `/Users/lukerhodes/Dev/gravity/scripts/make-macos-dmg.sh:51-73`).
-- `EVAL-3` names a `gravity` provider adapter in `diolog-swe-bench` `packages/harness/src/adapters/` (`/Users/lukerhodes/Dev/gravity/docs/prd.md:573`), but `/Volumes/LLMs/Dev/diolog-swe-bench` is a separate repo currently dirty on branch `disclosure-desk-judging`.
-- PRD §18.4 gates public 1.0 on held-out paired `diolog-swe-bench` runs (≥80 tasks, pass^3) (`/Users/lukerhodes/Dev/gravity/docs/prd.md:592-601`).
+- `SEC-5` requires `spctl --assess` + `xcrun stapler validate` on a signed/notarized `.dmg`, plus `checksums.txt` and `*.sbom.spdx.json` for `scripts/release-check.sh` (`scripts/release-check.sh:34-78`, `scripts/make-macos-dmg.sh:51-73`).
+- `EVAL-3` names a `gravity` provider adapter in `diolog-swe-bench` `packages/harness/src/adapters/` (`docs/prd.md:573`), but `/Volumes/LLMs/Dev/diolog-swe-bench` is a separate repo currently dirty on branch `disclosure-desk-judging`.
+- PRD §18.4 gates public 1.0 on held-out paired `diolog-swe-bench` runs (≥80 tasks, pass^3) (`docs/prd.md:592-601`).
 - The owner said: "continue and keep going until everything is complete. use /decision-panel for any open questions" (owner, in conversation).
 
 ## Options
@@ -19,8 +19,8 @@ In `docs/status/2026-11-24-whats-left/questions.json`, cutting a signed `.dmg` w
 - **D. Hold both the local DMG and the `diolog-swe-bench` adapter until the owner enables Gemini API billing, installs Harbor, and confirms the public name:** Produces no signed artifact or adapter code now.
 
 ## Files to read
-- `/Users/lukerhodes/Dev/gravity/scripts/make-macos-dmg.sh`
-- `/Users/lukerhodes/Dev/gravity/scripts/release-check.sh`
-- `/Users/lukerhodes/Dev/gravity/docs/wiring-status.md`
-- `/Users/lukerhodes/Dev/gravity/docs/prd.md` (§18 Evaluation lines 565-602, §20 SEC-5 line 626, §23 Milestones lines 660-670)
-- `/Users/lukerhodes/Dev/gravity/docs/status/2026-11-24-whats-left/questions.json`
+- `scripts/make-macos-dmg.sh`
+- `scripts/release-check.sh`
+- `docs/wiring-status.md`
+- `docs/prd.md` (§18 Evaluation lines 565-602, §20 SEC-5 line 626, §23 Milestones lines 660-670)
+- `docs/status/2026-11-24-whats-left/questions.json`

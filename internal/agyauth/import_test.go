@@ -14,17 +14,17 @@ import (
 func TestImportAgyLogin(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "google_accounts.json"),
-		[]byte(`{"active":"me@diolog.com.au","old":["old@x"]}`), 0o600)
+		[]byte(`{"active":"user@example.com","old":["old@x"]}`), 0o600)
 
 	kr := keyring.NewMemory()
 	ctx := context.Background()
-	kr.Set(ctx, AgyKeyringService, "me@diolog.com.au", "agy-token-xyz")
+	kr.Set(ctx, AgyKeyringService, "user@example.com", "agy-token-xyz")
 
 	got, err := ImportAgyLogin(ctx, kr, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Account != "me@diolog.com.au" || got.Token != "agy-token-xyz" {
+	if got.Account != "user@example.com" || got.Token != "agy-token-xyz" {
 		t.Fatalf("imported = %+v", got)
 	}
 

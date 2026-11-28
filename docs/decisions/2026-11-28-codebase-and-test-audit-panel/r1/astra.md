@@ -10,7 +10,7 @@ D — Shipping unchanged leaves the concrete failures below unresolved (`interna
 
 ### Concrete findings (file:line)
 
-All paths are relative to `/Users/lukerhodes/Dev/gravity`.
+All paths are relative to `.`.
 
 - **high — Search escapes the workspace through file symlinks.** `internal/runtime/executor.go:413` resolves only the search root; `:433` subsequently reads every non-directory entry without resolving its target or checking credential-path restrictions. A benignly named symlink can expose private text outside the workspace. Missing regression: search a workspace containing an external-file symlink and assert its contents never reach the model; the existing redaction integration test uses an ordinary `.env` (`internal/runtime/safety_e2e_test.go:32`).
 

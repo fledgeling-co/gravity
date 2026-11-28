@@ -4,7 +4,7 @@
 
 ## Context
 
-Gravity (`gty`, `/Users/lukerhodes/Dev/gravity`, branch `main`, local-only) has all 211/211 PRD requirements built and tested, all 7/7 §19 performance budgets empirically verified (`PERF-1` 7.21 ms / 13.94 MiB peak RSS; `PERF-2` 27.0 ms; `PERF-3` 17.3 MiB / 1 proc; `PERF-4` 11.53 MiB heap; `PERF-5` 0.00 MiB / 0 procs; `PERF-6` 0.67 ms p95; `PERF-7` 10 MiB stripped binary), and 40/40 PTY TUI scenarios passing.
+Gravity (`gty`, `.`, branch `main`, local-only) has all 211/211 PRD requirements built and tested, all 7/7 §19 performance budgets empirically verified (`PERF-1` 7.21 ms / 13.94 MiB peak RSS; `PERF-2` 27.0 ms; `PERF-3` 17.3 MiB / 1 proc; `PERF-4` 11.53 MiB heap; `PERF-5` 0.00 MiB / 0 procs; `PERF-6` 0.67 ms p95; `PERF-7` 10 MiB stripped binary), and 40/40 PTY TUI scenarios passing.
 
 Both backends are live-verified on 27 Nov 2026:
 - Subscription (`MODEL-9` drive-agy on `agy` 1.5.18): headless, interactive PTY TUI, approvals, `/rewind`, `/resume`, `gty acp`, `gty --attempts=2`, and a live `diolog-swe-bench` `gravityAdapter.run(...)` smoke check (`ok: true`, `providerStatus: "done"`, `steps: 1`, `model: "gemini-4-argon"`).
@@ -21,7 +21,7 @@ The `gravity` adapter is merged into `/Volumes/LLMs/Dev/diolog-swe-bench` (`pack
 - `docs/prd.md:592-601,664`: M0/1.0 release gates require ≥ 80 shared tasks on `diolog-swe-bench` with Gemini 4 Argon across thinking levels (pass^3, paired 95% CI vs mini-swe-agent and `agy`) and held-out split discipline (`EVAL-8`).
 - `docs/prd.md:653`: Gemini 4 API pricing doubles on 1 December 2026.
 - Decision-panel skill rule: *"actions that are destructive, irreversible, outward-facing or cost money still wait for their confirmation."*
-- Git / workspace hygiene: Local commits only on `/Users/lukerhodes/Dev/gravity` `main` (never push); never commit or revert unrelated dirty files in `/Volumes/LLMs/Dev/diolog-swe-bench`.
+- Git / workspace hygiene: Local commits only on `.` `main` (never push); never commit or revert unrelated dirty files in `/Volumes/LLMs/Dev/diolog-swe-bench`.
 
 ## Options
 
@@ -31,8 +31,8 @@ The `gravity` adapter is merged into `/Volumes/LLMs/Dev/diolog-swe-bench` (`pack
 
 ## Files to read
 
-- `/Users/lukerhodes/Dev/gravity/docs/prd.md` (lines 575-680)
-- `/Users/lukerhodes/Dev/gravity/docs/wiring-status.md`
-- `/Users/lukerhodes/Dev/gravity/docs/decisions/2026-11-27-release-dmg-and-m0-path-panel/decision.json`
-- `/Users/lukerhodes/Dev/gravity/eval/harbor/gravity-acp.json`
+- `docs/prd.md` (lines 575-680)
+- `docs/wiring-status.md`
+- `docs/decisions/2026-11-27-release-dmg-and-m0-path-panel/decision.json`
+- `eval/harbor/gravity-acp.json`
 - `/Volumes/LLMs/Dev/diolog-swe-bench/packages/harness/src/adapters/gravity.ts`
