@@ -17,3 +17,6 @@
 .claude/settings.local.json.bak.*
 /gty-notarize.zip
 /*.dmg
+
+# local-only private backups & scratch (never committed; e.g. .local/agyident-backup/)
+/.local/
