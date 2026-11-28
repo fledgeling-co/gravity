@@ -89,6 +89,11 @@ func TestParseSpecCron(t *testing.T) {
 			want: time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC),
 		},
 		{
+			expr: "0 0 29 2 *", // Century non-leap gap: 2096 -> 2104 (2100 is not a leap year)
+			from: time.Date(2096, 3, 1, 0, 0, 0, 0, time.UTC),
+			want: time.Date(2104, 2, 29, 0, 0, 0, 0, time.UTC),
+		},
+		{
 			expr: "0 0 20 * 1",                                 // Vixie OR semantics: either 20th of month OR Monday
 			from: time.Date(2026, 3, 15, 0, 0, 0, 0, time.UTC), // Sun 15 -> Mon 16 matches DOW
 			want: time.Date(2026, 3, 16, 0, 0, 0, 0, time.UTC),
@@ -470,5 +475,51 @@ func TestSchedulerBackgroundLoopAndLeakFreeClose(t *testing.T) {
 	}
 	if cur := runtime.NumGoroutine(); cur > baseG+2 {
 		t.Fatalf("goroutine leak after Close(): baseline=%d current=%d", baseG, cur)
+	}
+}
+
+func TestSchedulerReloadSanitizesTamperedCounters(t *testing.T) {
+	sessionDir := t.TempDir()
+	tampered := `{
+  "schema_version": 1,
+  "next_id": 3,
+  "tasks": [
+    {"id": "sched-1", "spec": "30s", "prompt": "neg iter", "status": "active", "iterations": -5, "max_iterations": 10},
+    {"id": "sched-2", "spec": "30s", "prompt": "neg spend", "status": "active", "iterations": 1, "max_iterations": 10, "spend_usd": -2.5, "max_spend_usd": 1.0},
+    {"id": "sched-3", "spec": "30s", "prompt": "neg cap", "status": "active", "iterations": 1, "max_iterations": 10, "spend_usd": 0.1, "max_spend_usd": -1.0}
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(sessionDir, FileName), []byte(tampered), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := New(Options{
+		SessionDir:         sessionDir,
+		MaxIterations:      10,
+		DefaultMaxSpendUSD: 0.50,
+		Runner: func(_ context.Context, _ Task) (RunResult, error) {
+			t.Error("tampered task must never execute")
+			return RunResult{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer s.Close()
+
+	for _, id := range []string{"sched-1", "sched-2", "sched-3"} {
+		task, ok := s.Get(id)
+		if !ok {
+			t.Fatalf("%s missing", id)
+		}
+		if task.Status != StatusFailed {
+			t.Errorf("%s status = %s, want failed", id, task.Status)
+		}
+		if task.Iterations < 0 || task.SpendUSD < 0 || task.MaxSpendUSD < 0 {
+			t.Errorf("%s still has negative values: %+v", id, task)
+		}
+		if _, err := s.RunOnce(context.Background(), id); err == nil {
+			t.Errorf("RunOnce(%s) succeeded on tampered failed task", id)
+		}
 	}
 }

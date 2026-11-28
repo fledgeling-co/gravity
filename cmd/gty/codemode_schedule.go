@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -199,7 +200,7 @@ func ParseScheduleAddArgs(raw string) (schedule.AddOptions, error) {
 			case strings.HasPrefix(tok, "--max-usd="):
 				val := strings.TrimPrefix(tok, "--max-usd=")
 				f, err := strconv.ParseFloat(val, 64)
-				if err != nil || f <= 0 {
+				if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
 					return schedule.AddOptions{}, fmt.Errorf("invalid --max-usd value %q", val)
 				}
 				opts.MaxSpendUSD = f
@@ -210,7 +211,7 @@ func ParseScheduleAddArgs(raw string) (schedule.AddOptions, error) {
 				}
 				i++
 				f, err := strconv.ParseFloat(tokens[i], 64)
-				if err != nil || f <= 0 {
+				if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
 					return schedule.AddOptions{}, fmt.Errorf("invalid --max-usd value %q", tokens[i])
 				}
 				opts.MaxSpendUSD = f

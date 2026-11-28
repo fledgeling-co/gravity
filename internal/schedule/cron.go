@@ -215,8 +215,10 @@ func (c *cronExpr) dayMatches(t time.Time) bool {
 func (c *cronExpr) next(after time.Time) (time.Time, error) {
 	loc := after.Location()
 	// Start at the next whole minute strictly after `after`.
+	// Search up to 8 years so leap-day schedules cross century non-leap gaps
+	// (e.g. 2096 -> 2104).
 	t := time.Date(after.Year(), after.Month(), after.Day(), after.Hour(), after.Minute(), 0, 0, loc).Add(time.Minute)
-	limit := after.AddDate(5, 0, 0)
+	limit := after.AddDate(8, 0, 0)
 
 	for !t.After(limit) {
 		if !c.month[int(t.Month())] {
@@ -249,5 +251,5 @@ func (c *cronExpr) next(after time.Time) (time.Time, error) {
 		}
 		return t, nil
 	}
-	return time.Time{}, fmt.Errorf("cron expression has no matching time within 5 years")
+	return time.Time{}, fmt.Errorf("cron expression has no matching time within 8 years")
 }

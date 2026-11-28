@@ -184,8 +184,21 @@ func TestHandleScheduleCommand(t *testing.T) {
 		t.Fatalf("expected SCHEDULE_LIMIT_EXCEEDED, got %v", err)
 	}
 
-	// Error cases.
-	for _, bad := range []string{"add", "add 5s too fast", "add --bogus 1m hi", "pause", "resume", "stop", "bogus"} {
+	// Error cases (including +Inf / -Inf / NaN rejection on --max-usd).
+	for _, bad := range []string{
+		"add",
+		"add 5s too fast",
+		"add --bogus 1m hi",
+		"add 1m --max-usd=+Inf hi",
+		"add 1m --max-usd=-Inf hi",
+		"add 1m --max-usd=NaN hi",
+		"add 1m --max-usd +Inf hi",
+		"add 1m --max-usd NaN hi",
+		"pause",
+		"resume",
+		"stop",
+		"bogus",
+	} {
 		if _, err := HandleScheduleCommand(sched, bad); err == nil {
 			t.Errorf("HandleScheduleCommand(%q) succeeded, expected error", bad)
 		}

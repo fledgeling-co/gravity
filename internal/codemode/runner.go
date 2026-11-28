@@ -10,10 +10,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
 	"github.com/fledgeling-co/gravity/internal/policy"
@@ -491,17 +493,34 @@ func expandStepArgs(args map[string]any, outputs map[string]string) map[string]a
 }
 
 func expandPlaceholders(s string, outputs map[string]string) string {
-	if !strings.Contains(s, "{{") {
+	if !strings.Contains(s, "{{") || len(outputs) == 0 {
 		return s
 	}
-	res := s
-	for id, val := range outputs {
-		if len(val) > maxPlaceholderBytes {
-			val = val[:maxPlaceholderBytes]
-		}
-		res = strings.ReplaceAll(res, "{{"+id+".output}}", val)
+	ids := make([]string, 0, len(outputs))
+	for id := range outputs {
+		ids = append(ids, id)
 	}
-	return res
+	sort.Strings(ids)
+
+	// Single-pass replacement prevents secondary template injection (e.g. step 1
+	// returning literal "{{step2.output}}") and guarantees deterministic order.
+	oldnew := make([]string, 0, len(ids)*2)
+	for _, id := range ids {
+		val := truncateUTF8(outputs[id], maxPlaceholderBytes)
+		oldnew = append(oldnew, "{{"+id+".output}}", val)
+	}
+	return strings.NewReplacer(oldnew...).Replace(s)
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 type limitedBuffer struct {

@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
 	"github.com/fledgeling-co/gravity/internal/policy"
@@ -718,5 +719,135 @@ wait
 				t.Fatalf("orphan background child PID %d still alive after process-group SIGKILL", pid)
 			}
 		}
+	}
+}
+
+func TestRPCDanglingSymlinksCwdGuardrailAndPathPrefixPolicy(t *testing.T) {
+	ws := t.TempDir()
+	wsReal, err := filepath.EvalSymlinks(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsideDir := t.TempDir()
+
+	// Create directories and real files.
+	for _, d := range []string{
+		filepath.Join(wsReal, ".git", "hooks"),
+		filepath.Join(wsReal, ".ssh"),
+		filepath.Join(wsReal, "secrets"),
+	} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(wsReal, "secrets", "k.txt"), []byte("top-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dangling symlinks whose targets do NOT yet exist (Finding 1).
+	if err := os.Symlink(filepath.Join(wsReal, ".git", "hooks", "pre-commit"), filepath.Join(wsReal, "hooklink")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outsideDir, "newfile.txt"), filepath.Join(wsReal, "outlink")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(wsReal, ".ssh", "newkey"), filepath.Join(wsReal, "sshlink")); err != nil {
+		t.Fatal(err)
+	}
+	// In-workspace symlink pointing to a policy-denied directory (Finding 2).
+	if err := os.Symlink(filepath.Join(wsReal, "secrets", "k.txt"), filepath.Join(wsReal, "benign.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	var dispatched atomic.Int32
+	srv, err := StartRPCServer(context.Background(), RPCServerConfig{
+		Workspace: wsReal,
+		Home:      wsReal, // Workspace == Home tests edits to ~/.ssh/authorized_keys too
+		Mode:      policy.ModeAuto,
+		Policy: policy.Policy{
+			Rules: []policy.Rule{
+				{Effect: policy.Deny, PathPrefix: "secrets"},
+			},
+		},
+		MaxCalls: 64,
+		Dispatch: func(_ context.Context, tool string, _ map[string]any) ToolResponse {
+			dispatched.Add(1)
+			return ToolResponse{Output: "ran:" + tool}
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartRPCServer: %v", err)
+	}
+	defer srv.Close()
+
+	// Finding 1: Dangling symlinks and edits to credential paths must fail with PATH_OUTSIDE_WORKSPACE.
+	boundaryCases := []struct {
+		name string
+		tool string
+		args map[string]any
+	}{
+		{"dangling_hook_symlink", "write_to_file", map[string]any{"path": "hooklink", "content": "evil"}},
+		{"dangling_outside_symlink", "write_to_file", map[string]any{"path": "outlink", "content": "evil"}},
+		{"dangling_ssh_write", "write_to_file", map[string]any{"path": "sshlink", "content": "evil"}},
+		{"dangling_ssh_read", "view_file", map[string]any{"path": "sshlink"}},
+		{"direct_ssh_edit", "write_to_file", map[string]any{"path": ".ssh/authorized_keys", "content": "evil"}},
+		// Finding 2a: run_command cwd targeting SBX-2 guardrail or SBX-3 credential dir.
+		{"cwd_git_hooks", "run_command", map[string]any{"cwd": ".git/hooks", "command": "cp ../../evil pre-commit"}},
+		{"cwd_ssh_dir", "run_command", map[string]any{"cwd": ".ssh", "command": "ls"}},
+	}
+	for _, tc := range boundaryCases {
+		resp, err := CallRPC(context.Background(), srv.SocketPath(), srv.Token(), tc.tool, tc.args)
+		if err != nil {
+			t.Fatalf("%s: CallRPC error: %v", tc.name, err)
+		}
+		if resp.OK || resp.Reason != string(errs.ReasonPathOutsideWorkspace) {
+			t.Errorf("%s: expected PATH_OUTSIDE_WORKSPACE, got %+v", tc.name, resp)
+		}
+	}
+
+	// Finding 2b: PathPrefix Deny rules enforced across absolute paths, symlinks, and run_command cwd.
+	policyCases := []struct {
+		name string
+		tool string
+		args map[string]any
+	}{
+		{"abs_path_deny", "view_file", map[string]any{"path": filepath.Join(wsReal, "secrets", "k.txt")}},
+		{"in_ws_symlink_deny", "view_file", map[string]any{"path": "benign.txt"}},
+		{"cwd_rel_deny", "run_command", map[string]any{"cwd": "secrets", "command": "ls"}},
+		{"cwd_abs_deny", "run_command", map[string]any{"cwd": filepath.Join(wsReal, "secrets"), "command": "ls"}},
+	}
+	for _, tc := range policyCases {
+		resp, err := CallRPC(context.Background(), srv.SocketPath(), srv.Token(), tc.tool, tc.args)
+		if err != nil {
+			t.Fatalf("%s: CallRPC error: %v", tc.name, err)
+		}
+		if resp.OK || resp.Reason != string(errs.ReasonPolicyApprovalRequired) {
+			t.Errorf("%s: expected POLICY_APPROVAL_REQUIRED, got %+v", tc.name, resp)
+		}
+	}
+
+	if dispatched.Load() != 0 {
+		t.Fatalf("dispatcher should never have been invoked for denied requests, got %d calls", dispatched.Load())
+	}
+}
+
+func TestExpandPlaceholdersNoSecondaryInjectionAndUTF8(t *testing.T) {
+	outputs := map[string]string{
+		"s1": "prefix {{s2.output}} suffix",
+		"s2": "SECRET_STEP2",
+	}
+	for i := 0; i < 25; i++ {
+		got := expandPlaceholders("val={{s1.output}}", outputs)
+		want := "val=prefix {{s2.output}} suffix"
+		if got != want {
+			t.Fatalf("iteration %d: secondary template injection occurred: got %q, want %q", i, got, want)
+		}
+	}
+
+	// UTF-8 multi-byte boundary safety on truncation.
+	emoji := strings.Repeat("🚀", 10) // 40 bytes (4 bytes per rune)
+	trunc := truncateUTF8(emoji, 10) // must back up to 8 bytes (2 runes)
+	if !utf8.ValidString(trunc) || len(trunc) != 8 {
+		t.Fatalf("truncateUTF8 produced invalid or wrong-length string: len=%d valid=%v", len(trunc), utf8.ValidString(trunc))
 	}
 }

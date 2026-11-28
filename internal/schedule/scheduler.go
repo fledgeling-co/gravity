@@ -138,6 +138,23 @@ func New(opts Options) (*Scheduler, error) {
 		} else {
 			s.specs[t.ID] = sp
 		}
+		// Sanitize persisted counters/spend so a tampered schedules.json cannot
+		// inflate iteration or spend caps (fail closed on corrupt values).
+		if t.Iterations < 0 {
+			t.Iterations = 0
+			t.Status = StatusFailed
+			t.LastError = "corrupted negative iteration count in schedule store"
+		}
+		if math.IsNaN(t.SpendUSD) || math.IsInf(t.SpendUSD, 0) || t.SpendUSD < 0 {
+			t.SpendUSD = 0
+			t.Status = StatusFailed
+			t.LastError = "corrupted spend_usd in schedule store"
+		}
+		if math.IsNaN(t.MaxSpendUSD) || math.IsInf(t.MaxSpendUSD, 0) || t.MaxSpendUSD < 0 {
+			t.MaxSpendUSD = s.defaultMaxSpendUSD
+			t.Status = StatusFailed
+			t.LastError = "corrupted max_spend_usd in schedule store"
+		}
 		// Enforce tightened config ceiling on reload.
 		if t.MaxIterations <= 0 || t.MaxIterations > s.maxIterations {
 			t.MaxIterations = s.maxIterations

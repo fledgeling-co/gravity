@@ -93,7 +93,7 @@ type RPCServerConfig struct {
 // tool calls over a short-lived per-run 0600 Unix domain socket.
 type RPCServer struct {
 	cfg       RPCServerConfig
-	ws        *workspace.Workspace
+	ws        *workspace.MultiWorkspace
 	home      string
 	redactor  *redact.Redactor
 	maxCalls  int
@@ -114,15 +114,21 @@ func StartRPCServer(parent context.Context, cfg RPCServerConfig) (*RPCServer, er
 	if cfg.Dispatch == nil {
 		return nil, fmt.Errorf("code mode RPC server requires a tool dispatcher")
 	}
-	ws, err := workspace.New(cfg.Workspace)
+	var (
+		ws  *workspace.MultiWorkspace
+		err error
+	)
+	if strings.TrimSpace(cfg.Home) != "" {
+		ws, err = workspace.NewMultiWithHome(cfg.Workspace, cfg.Home)
+	} else {
+		ws, err = workspace.NewMulti(cfg.Workspace)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("code mode workspace: %w", err)
 	}
-	home := cfg.Home
-	if home != "" {
-		if realHome, herr := filepath.EvalSymlinks(home); herr == nil {
-			home = realHome
-		}
+	home := ws.RealHome
+	if home == "" {
+		home = ws.Home
 	}
 	red := cfg.Redactor
 	if red == nil {
@@ -339,7 +345,8 @@ func (s *RPCServer) handleRequest(req RPCRequest) RPCResponse {
 		args = map[string]any{}
 	}
 
-	// 4. Workspace & SBX-2/SBX-3 boundary validation before policy/dispatch.
+	// 4. Workspace, broken-symlink, and SBX-2/SBX-3 boundary validation before policy/dispatch.
+	var policyPaths []string
 	rawPath, _ := args["path"].(string)
 	if rawPath != "" {
 		resolved, rerr := s.ws.Resolve(rawPath)
@@ -351,15 +358,16 @@ func (s *RPCServer) handleRequest(req RPCRequest) RPCResponse {
 				Error:   rerr.Error(),
 			}
 		}
-		if kind == policy.KindRead && s.home != "" && sandbox.ReadDenied(resolved, s.home) {
+		if s.isCredentialPath(resolved) {
 			return RPCResponse{
 				OK:      false,
 				IsError: true,
 				Reason:  string(errs.ReasonPathOutsideWorkspace),
-				Error:   fmt.Sprintf("read of credential path %q is denied (SBX-3)", rawPath),
+				Error:   fmt.Sprintf("access to credential path %q is denied (SBX-3)", rawPath),
 			}
 		}
-		if kind == policy.KindEdit && sandbox.WriteDenied(resolved) {
+		policyPaths = s.candidatePaths(rawPath, resolved)
+		if kind == policy.KindEdit && s.isWriteGuardrailPath(policyPaths) {
 			return RPCResponse{
 				OK:      false,
 				IsError: true,
@@ -370,7 +378,8 @@ func (s *RPCServer) handleRequest(req RPCRequest) RPCResponse {
 	}
 	if req.Tool == "run_command" {
 		if rawCwd, _ := args["cwd"].(string); strings.TrimSpace(rawCwd) != "" {
-			if _, cerr := s.ws.Resolve(rawCwd); cerr != nil {
+			resolvedCwd, cerr := s.ws.Resolve(rawCwd)
+			if cerr != nil {
 				return RPCResponse{
 					OK:      false,
 					IsError: true,
@@ -378,11 +387,30 @@ func (s *RPCServer) handleRequest(req RPCRequest) RPCResponse {
 					Error:   cerr.Error(),
 				}
 			}
+			if s.isCredentialPath(resolvedCwd) {
+				return RPCResponse{
+					OK:      false,
+					IsError: true,
+					Reason:  string(errs.ReasonPathOutsideWorkspace),
+					Error:   fmt.Sprintf("command cwd %q targets credential path (SBX-3)", rawCwd),
+				}
+			}
+			cwdPaths := s.candidatePaths(rawCwd, resolvedCwd)
+			if s.isWriteGuardrailPath(cwdPaths) {
+				return RPCResponse{
+					OK:      false,
+					IsError: true,
+					Reason:  string(errs.ReasonPathOutsideWorkspace),
+					Error:   fmt.Sprintf("command cwd %q targets guardrail path (SBX-2)", rawCwd),
+				}
+			}
+			policyPaths = append(policyPaths, cwdPaths...)
 		}
 	}
 
-	// 5. Full policy gate (POL-1..7), matching runtime.GateCall semantics.
-	if dec, reason, errMsg := evaluateNestedPolicy(s.cfg.Mode, s.cfg.Policy, req.Tool, kind, args); dec != policy.Allow {
+	// 5. Full policy gate (POL-1..7), matching runtime.GateCall semantics across
+	// raw, canonicalized, and workspace-relative paths.
+	if dec, reason, errMsg := evaluateNestedPolicy(s.cfg.Mode, s.cfg.Policy, req.Tool, kind, args, policyPaths); dec != policy.Allow {
 		return RPCResponse{
 			OK:      false,
 			IsError: true,
@@ -407,39 +435,95 @@ func (s *RPCServer) handleRequest(req RPCRequest) RPCResponse {
 	}
 }
 
-func evaluateNestedPolicy(mode policy.Mode, pol policy.Policy, tool string, kind policy.Kind, args map[string]any) (policy.Decision, string, string) {
+func (s *RPCServer) isCredentialPath(resolved string) bool {
+	if s.home != "" && sandbox.ReadDenied(resolved, s.home) {
+		return true
+	}
+	if s.ws != nil && s.ws.Home != "" && s.ws.Home != s.home && sandbox.ReadDenied(resolved, s.ws.Home) {
+		return true
+	}
+	return sandbox.ReadDenied(resolved, "")
+}
+
+func (s *RPCServer) candidatePaths(raw, resolved string) []string {
+	seen := make(map[string]bool, 3)
+	out := make([]string, 0, 3)
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	add(raw)
+	add(resolved)
+	if s.ws != nil && s.ws.Primary != nil && s.ws.Primary.Root != "" && resolved != "" {
+		if rel, err := filepath.Rel(s.ws.Primary.Root, resolved); err == nil &&
+			rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			add(filepath.ToSlash(rel))
+		}
+	}
+	return out
+}
+
+func (s *RPCServer) isWriteGuardrailPath(candidates []string) bool {
+	for _, p := range candidates {
+		if sandbox.WriteDenied(p) {
+			return true
+		}
+	}
+	return false
+}
+
+func evaluateNestedPolicy(mode policy.Mode, pol policy.Policy, tool string, kind policy.Kind, args map[string]any, candidatePaths []string) (policy.Decision, string, string) {
 	if !mode.Valid() {
 		mode = policy.ModeAsk
 	}
 	cmd, _ := args["command"].(string)
-	path, _ := args["path"].(string)
-	act := policy.Action{Tool: tool, Command: cmd, Path: path}
+	paths := candidatePaths
+	if len(paths) == 0 {
+		if raw, _ := args["path"].(string); raw != "" {
+			paths = []string{raw}
+		} else {
+			paths = []string{""}
+		}
+	}
 
 	if tool == "run_command" {
 		if strings.TrimSpace(cmd) == "" {
 			return policy.Deny, string(errs.ReasonPolicyApprovalRequired), "run_command requires a non-empty command"
 		}
-		dec := mode.PermitCommand(pol, act)
-		switch dec {
-		case policy.Allow:
-			return policy.Allow, "", ""
-		case policy.Deny:
-			return policy.Deny, string(errs.ReasonPolicyApprovalRequired), fmt.Sprintf("policy denied command in %s mode", mode)
-		default:
-			return policy.Ask, string(errs.ReasonPolicyApprovalRequired), fmt.Sprintf("command requires explicit approval in %s mode (POL-1/POL-4/POL-7)", mode)
+		anyAllow := false
+		for _, p := range paths {
+			dec := mode.PermitCommand(pol, policy.Action{Tool: tool, Command: cmd, Path: p})
+			if dec == policy.Deny {
+				return policy.Deny, string(errs.ReasonPolicyApprovalRequired), fmt.Sprintf("policy denied command in %s mode", mode)
+			}
+			if dec == policy.Allow {
+				anyAllow = true
+			}
 		}
+		if anyAllow {
+			return policy.Allow, "", ""
+		}
+		return policy.Ask, string(errs.ReasonPolicyApprovalRequired), fmt.Sprintf("command requires explicit approval in %s mode (POL-1/POL-4/POL-7)", mode)
 	}
 
 	base := mode.Permit(kind, false)
-	if dec, matched := pol.Evaluate(act); matched {
-		switch dec {
-		case policy.Deny:
-			return policy.Deny, string(errs.ReasonPolicyApprovalRequired), fmt.Sprintf("policy denied %s", tool)
-		case policy.Allow:
-			if base == policy.Ask {
-				base = policy.Allow
+	matchedAllow := false
+	for _, p := range paths {
+		if dec, matched := pol.Evaluate(policy.Action{Tool: tool, Command: cmd, Path: p}); matched {
+			switch dec {
+			case policy.Deny:
+				return policy.Deny, string(errs.ReasonPolicyApprovalRequired), fmt.Sprintf("policy denied %s", tool)
+			case policy.Allow:
+				matchedAllow = true
 			}
 		}
+	}
+	if matchedAllow && base == policy.Ask {
+		base = policy.Allow
 	}
 	if base != policy.Allow {
 		return base, string(errs.ReasonPolicyApprovalRequired), fmt.Sprintf("tool %s requires approval or is denied in %s mode", tool, mode)
