@@ -1,8 +1,9 @@
 name: ci
 
-# Continuous integration (ENG-1, ENG-3, ENG-6, ENG-7, PERF-9, SEC-3).
+# Continuous integration (ENG-1, ENG-3, ENG-6, ENG-7, ENG-8, PERF-9, SEC-3).
 # Runs format/vet/staticcheck, full race-checked unit + integration + injection
-# tests, PRD/doc traceability gates, and the §19 performance budget gate.
+# tests, PRD v1/v2 & ship-doc traceability gates, govulncheck, and the §19
+# performance budget gate.
 
 on:
   push:
@@ -46,7 +47,11 @@ jobs:
       - name: PRD & ship-docs gates
         run: |
           ./scripts/prd-gate.sh
+          ./scripts/prd-v2-gate.sh
           ./scripts/docs-check.sh
+
+      - name: Vulnerability scan (govulncheck)
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
       - name: Performance budget gate (PERF-1/2/3/7/9)
         if: runner.os == 'macOS'
