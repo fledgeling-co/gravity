@@ -253,3 +253,77 @@ func TestVimController_OperatorsPasteVisualAndUndoRedo(t *testing.T) {
 		t.Fatalf("after Vjd: %q, want 'line3'", ta.Value())
 	}
 }
+
+func TestVimController_WideRunesEmptyLineCWAndWrappedNavigation(t *testing.T) {
+	// 1. Wide emoji/CJK runes: taCursorRune must track rune offset (ColumnOffset), not cell width (CharOffset).
+	v := NewVimController(true)
+	v.SetMode(VimModeNormal)
+	ta := newTestVimTA("🚀 hello 世界")
+	// Move right 2 runes: '🚀'(0) -> ' '(1) -> 'h'(2), then x deletes 'h' (not 'e').
+	sendVimKeys(v, &ta, "llx")
+	if ta.Value() != "🚀 ello 世界" {
+		t.Fatalf("wide-rune llx = %q, want %q", ta.Value(), "🚀 ello 世界")
+	}
+	// Move to '世' via f世 and delete it cleanly.
+	sendVimKeys(v, &ta, "0f世x")
+	if ta.Value() != "🚀 ello 界" {
+		t.Fatalf("CJK f世x = %q, want %q", ta.Value(), "🚀 ello 界")
+	}
+
+	// 2. D / d$ / C / c$ on an empty line must NOT delete '\n' or merge lines.
+	taSetValueAndCursor(&ta, "a\n\nb", 2) // line 1 (empty)
+	sendVimKeys(v, &ta, "D")
+	if ta.Value() != "a\n\nb" {
+		t.Fatalf("D on empty line merged lines: %q", ta.Value())
+	}
+	sendVimKeys(v, &ta, "d$")
+	if ta.Value() != "a\n\nb" {
+		t.Fatalf("d$ on empty line merged lines: %q", ta.Value())
+	}
+	sendVimKeys(v, &ta, "Cmid")
+	v.HandleKey(tea.KeyMsg{Type: tea.KeyEsc}, &ta)
+	if ta.Value() != "a\nmid\nb" {
+		t.Fatalf("C on empty line = %q, want %q", ta.Value(), "a\nmid\nb")
+	}
+
+	// 3. cw on single-char words, word-end, and whitespace stays inside the target word.
+	taSetValueAndCursor(&ta, "a b c", 0)
+	sendVimKeys(v, &ta, "cwX")
+	v.HandleKey(tea.KeyMsg{Type: tea.KeyEsc}, &ta)
+	if ta.Value() != "X b c" {
+		t.Fatalf("cw on single-char word 'a b c' = %q, want %q", ta.Value(), "X b c")
+	}
+
+	taSetValueAndCursor(&ta, "foo bar", 2) // at 'o' (end of "foo")
+	sendVimKeys(v, &ta, "cwZ")
+	v.HandleKey(tea.KeyMsg{Type: tea.KeyEsc}, &ta)
+	if ta.Value() != "foZ bar" {
+		t.Fatalf("cw at word-end 'foo bar' = %q, want %q", ta.Value(), "foZ bar")
+	}
+
+	taSetValueAndCursor(&ta, "   word", 0) // leading spaces
+	sendVimKeys(v, &ta, "cw_")
+	v.HandleKey(tea.KeyMsg{Type: tea.KeyEsc}, &ta)
+	if ta.Value() != "_word" {
+		t.Fatalf("cw on whitespace '   word' = %q, want %q", ta.Value(), "_word")
+	}
+
+	// 4. Heavily soft-wrapped lines (>20 visual rows): gg and G still reach line 0 and last line.
+	narrowTA := newInput(theme.NewStylesForMode(theme.Caps{NoColor: true}, theme.ModeDark))
+	narrowTA.SetWidth(40)
+	narrowTA.SetHeight(8)
+	longPara := strings.Repeat("word ", 200) // ~1000 chars -> ~26 visual wrapped rows at width 40
+	wrappedText := "first\n" + longPara + "\nlast"
+	taSetValueAndCursor(&narrowTA, wrappedText, 0)
+	if narrowTA.Line() != 0 {
+		t.Fatalf("initial taSetValueAndCursor(0) on heavily wrapped text landed on line %d, want 0", narrowTA.Line())
+	}
+	sendVimKeys(v, &narrowTA, "G")
+	if narrowTA.Line() != 2 {
+		t.Fatalf("G on heavily wrapped text landed on line %d, want 2", narrowTA.Line())
+	}
+	sendVimKeys(v, &narrowTA, "gg")
+	if narrowTA.Line() != 0 {
+		t.Fatalf("gg on heavily wrapped text landed on line %d, want 0", narrowTA.Line())
+	}
+}

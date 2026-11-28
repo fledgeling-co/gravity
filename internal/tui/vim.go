@@ -808,18 +808,16 @@ func computeMotion(runes []rune, cur int, motion rune, isGG bool, count int, exp
 
 	case motion == '$':
 		if len(lines[row]) == 0 {
-			return rowColToPos(lines, row, 0), true, false
+			return rowColToPos(lines, row, 0), false, false
 		}
 		return rowColToPos(lines, row, len(lines[row])-1), true, false
 
 	case motion == 'w':
 		if op == 'c' {
-			// Vim special-case: cw operates like ce on non-whitespace words.
-			pos := cur
-			for i := 0; i < count; i++ {
-				pos = wordEndForward(runes, pos)
-			}
-			return pos, true, false
+			// Vim special-case: cw stays within the current word (or whitespace
+			// run) instead of eating trailing spaces or jumping into the next
+			// word when already at word-end / on a single-char word.
+			return changeWordEnd(runes, cur, count)
 		}
 		pos := cur
 		for i := 0; i < count; i++ {
@@ -1363,6 +1361,49 @@ func clampNormalCol(lineLen, col int) int {
 	return clampInt(col, 0, lineLen-1)
 }
 
+// changeWordEnd implements Vim's `cw` / `<N>cw` target computation: on an
+// empty line it is a zero-width change (preserving '\n'); on whitespace it
+// spans only horizontal whitespace without eating the following word; on a
+// word/punctuation rune it stops at the end of that word even for 1-char words
+// or when the cursor is already on the last rune of the word.
+func changeWordEnd(runes []rune, cur, count int) (target int, inclusive, linewise bool) {
+	n := len(runes)
+	if n == 0 || cur >= n || runes[cur] == '\n' {
+		return cur, false, false
+	}
+	pos := cur
+	for i := 0; i < count-1; i++ {
+		next := wordForward(runes, pos, true)
+		if next >= n {
+			return n - 1, true, false
+		}
+		if runes[next] == '\n' {
+			if next > cur {
+				return next - 1, true, false
+			}
+			return cur, false, false
+		}
+		pos = next
+	}
+	if runes[pos] == '\n' {
+		if pos > cur {
+			return pos - 1, true, false
+		}
+		return cur, false, false
+	}
+	c0 := classifyVimRune(runes[pos])
+	if c0 == vimClassSpace {
+		for pos+1 < n && runes[pos+1] != '\n' && classifyVimRune(runes[pos+1]) == vimClassSpace {
+			pos++
+		}
+		return pos, true, false
+	}
+	for pos+1 < n && classifyVimRune(runes[pos+1]) == c0 {
+		pos++
+	}
+	return pos, true, false
+}
+
 func taCursorRune(ta textarea.Model) int {
 	val := ta.Value()
 	if val == "" {
@@ -1371,7 +1412,9 @@ func taCursorRune(ta textarea.Model) int {
 	lines := strings.Split(val, "\n")
 	lineIdx := clampInt(ta.Line(), 0, len(lines)-1)
 	li := ta.LineInfo()
-	col := li.StartColumn + li.CharOffset
+	// LineInfo.ColumnOffset is the rune offset from StartColumn (CharOffset is
+	// display cell width and overcounts wide emoji/CJK runes).
+	col := li.StartColumn + li.ColumnOffset
 	offset := 0
 	for i := 0; i < lineIdx; i++ {
 		offset += len([]rune(lines[i])) + 1
@@ -1386,11 +1429,22 @@ func taSetValueAndCursor(ta *textarea.Model, v string, targetRune int) {
 
 	lines := strings.Split(v, "\n")
 	targetLine, targetCol := posToRowCol(runes, targetRune)
-	for steps := 0; steps < len(lines)*4+8 && ta.Line() > targetLine; steps++ {
+	maxSteps := len(runes) + len(lines) + 16
+	for steps := 0; steps < maxSteps && ta.Line() > targetLine; steps++ {
+		prevLine := ta.Line()
+		prevRowOff := ta.LineInfo().RowOffset
 		ta.CursorUp()
+		if ta.Line() == prevLine && ta.LineInfo().RowOffset == prevRowOff {
+			break
+		}
 	}
-	for steps := 0; steps < len(lines)*4+8 && ta.Line() < targetLine; steps++ {
+	for steps := 0; steps < maxSteps && ta.Line() < targetLine; steps++ {
+		prevLine := ta.Line()
+		prevRowOff := ta.LineInfo().RowOffset
 		ta.CursorDown()
+		if ta.Line() == prevLine && ta.LineInfo().RowOffset == prevRowOff {
+			break
+		}
 	}
 	ta.SetCursor(targetCol)
 }
