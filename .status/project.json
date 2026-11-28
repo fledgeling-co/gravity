@@ -1,13 +1,13 @@
 {
   "project": "gravity",
-  "updated": "2026-11-28T16:10:00+11:00",
+  "updated": "2026-11-28T16:12:00+11:00",
   "verdict": {
     "token": "done",
-    "number": "23 of 23",
-    "unit": "all local v1 / 0.1.0-rc1 work, 8 decision panels, history scrub, public README/visualizations/docs & repo cleanup complete (Gemini API testing starts 2026-11-28)",
-    "headline": "Public-ready local 0.1.0-rc1 — rich README with generated brand banner & pillar icons, 3 gate-verified visualizations (idle RSS, startup/binary, architecture), Mermaid flows, auxiliary docs (architecture, comparisons, security-model, gravity-vs-agy-improvements), and full repo hygiene cleanup (0 personal paths/logs). 43/43 race pkgs green, 0 staticcheck, 7/7 perf budgets green, re-notarized DMG (536b11d5); direct Gemini API testing begins 2026-11-28.",
-    "run_label": "local 0.1.0-rc1 public-ready & scrubbed (direct Gemini API testing starts 2026-11-28)",
-    "head_sha": "70d5d09"
+    "number": "24 of 24",
+    "unit": "published publicly at github.com/fledgeling-co/gravity (0.1.0-rc1; Gemini API testing starts 2026-11-28)",
+    "headline": "Published publicly at github.com/fledgeling-co/gravity — Go module path updated to github.com/fledgeling-co/gravity (43/43 pkgs green), rich README with generated banner & pillar icons, 3 verified visualizations, auxiliary docs, 0 personal paths/logs, history scrubbed, re-notarized DMG (536b11d5). Direct Gemini API testing starts 2026-11-28.",
+    "run_label": "published publicly at github.com/fledgeling-co/gravity (0.1.0-rc1)",
+    "head_sha": "c52dd3f"
   },
   "tasks": [
     {
@@ -216,6 +216,15 @@
       "outcome": "done",
       "version": "70d5d09",
       "note": "generated banner + 4 sculpted pillar icons via media-gen-pro, built 3 gate-verified HTML/SVG/PNG visualizations (0 self-check/geometry findings), wrote README.md + architecture/comparisons/security-model/gravity-vs-agy-improvements docs with policy/ban warning & 28 Nov Gemini API test note, purged raw panel logs/pyc/personal paths (0 /Users/lukerhodes matches in tracked files)"
+    },
+    {
+      "id": "GitHub publish",
+      "title": "Rename Go module path and publish publicly to fledgeling-co/gravity",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "c52dd3f",
+      "note": "updated module path and .goreleaser.yaml to github.com/fledgeling-co/gravity (43/43 test pkgs green), created public repo https://github.com/fledgeling-co/gravity with topics, pushed main"
     }
   ],
   "gates": [
@@ -237,12 +246,6 @@
     { "check": "A risky workspace is declined", "mutation": "always reported the workspace safe", "case_reddened": "the detection check failed", "red": 1, "green": 1, "sha": "f6670b5", "armed": true }
   ],
   "not_done": [
-    {
-      "action": "Public GitHub push of local main",
-      "reason": "Local-only policy on main; git history is now scrubbed of internal/agyident/ and ready whenever you want to publish",
-      "what_would_unblock": "Owner go-ahead to push main publicly",
-      "size": "owner decision"
-    },
     {
       "action": "Paired M0 & Harbor Terminal-Bench 2.1 benchmark sweeps (plus post-1.0 Vertex AI / inline multimodal attachments)",
       "reason": "Explicitly parked by owner (benchmarks/evals not needed yet); OWN-7 and MM-1 deferred post-1.0 by Panel #6",
@@ -270,8 +273,8 @@
   ],
   "git": {
     "branch": "main",
-    "commits_ahead": 191,
+    "commits_ahead": 0,
     "worktree_clean": false,
-    "pushed": false
+    "pushed": true
   }
 }
