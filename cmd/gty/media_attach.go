@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/base64"
 	"fmt"
+	"net/url"
+	"os"
 	"strconv"
 	"strings"
 
@@ -104,11 +106,32 @@ func NewVoiceServiceFromConfig(r *config.Resolver, apiKey, modelID string) *voic
 		Recorder: voice.NewRecorder(voice.RecorderConfig{}),
 		Backend: &voice.GeminiTranscriber{
 			APIKey:   apiKey,
+			BaseURL:  voiceBaseURL(),
 			Model:    modelID,
 			MaxBytes: maxBytes,
 			Redactor: redact.New(),
 		},
 	})
+}
+
+// voiceBaseURL honours GRAVITY_API_HOST when set (matching apiHost() in
+// auth.go), appending /v1beta when the override specifies only an origin or
+// unversioned prefix.
+func voiceBaseURL() string {
+	if strings.TrimSpace(os.Getenv("GRAVITY_API_HOST")) == "" {
+		return ""
+	}
+	host := strings.TrimRight(strings.TrimSpace(apiHost()), "/")
+	if host == "" {
+		return ""
+	}
+	if u, err := url.Parse(host); err == nil {
+		p := strings.TrimRight(u.Path, "/")
+		if strings.HasSuffix(p, "/v1beta") || strings.HasSuffix(p, "/v1") || strings.HasSuffix(p, "/v1alpha") {
+			return host
+		}
+	}
+	return host + "/v1beta"
 }
 
 // BuildMultimodalParts re-validates every MediaAttachment (SBX-3 credential

@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -205,5 +208,51 @@ func TestMediaAndVoiceConfigWiring(t *testing.T) {
 	enabledSvc := NewVoiceServiceFromConfig(r, "AIzaSyFakeKey1234567890123456789012345", "gemini-2.5-flash")
 	if !enabledSvc.Enabled() {
 		t.Fatal("expected enabled voice service after user opt-in")
+	}
+}
+
+func TestVoiceServiceHonoursGravityAPIHost(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"routed via custom host"}]}}]}`))
+	}))
+	defer srv.Close()
+
+	// Origin-only GRAVITY_API_HOST appends /v1beta.
+	t.Setenv("GRAVITY_API_HOST", srv.URL)
+	if got := voiceBaseURL(); got != srv.URL+"/v1beta" {
+		t.Fatalf("voiceBaseURL() = %q, want %q", got, srv.URL+"/v1beta")
+	}
+
+	r := config.New().WithEnv(func(string) string { return "" })
+	r.SetUser("voice.enabled", "true")
+	svc := NewVoiceServiceFromConfig(r, "AIzaSyFakeKey1234567890123456789012345", "gemini-2.5-flash")
+
+	wav := make([]byte, 48)
+	copy(wav[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(wav[4:8], 40)
+	copy(wav[8:12], "WAVE")
+	wavPath := filepath.Join(t.TempDir(), "sample.wav")
+	if err := os.WriteFile(wavPath, wav, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.Transcribe(context.Background(), wavPath)
+	if err != nil {
+		t.Fatalf("Transcribe via GRAVITY_API_HOST: %v", err)
+	}
+	if got != "routed via custom host" {
+		t.Fatalf("transcript = %q, want %q", got, "routed via custom host")
+	}
+	if gotPath != "/v1beta/models/gemini-2.5-flash:generateContent" {
+		t.Fatalf("request path = %q, want /v1beta/models/gemini-2.5-flash:generateContent", gotPath)
+	}
+
+	// Host already carrying /v1beta must not double-append.
+	t.Setenv("GRAVITY_API_HOST", srv.URL+"/v1beta")
+	if got := voiceBaseURL(); got != srv.URL+"/v1beta" {
+		t.Fatalf("voiceBaseURL() with /v1beta = %q, want %q", got, srv.URL+"/v1beta")
 	}
 }

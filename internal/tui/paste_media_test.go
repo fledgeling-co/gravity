@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 
@@ -532,5 +533,39 @@ func TestMediaChipsWCAGSanitizationNoColorAnd80x24(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestClipboardOversizeHelperProcess writes more than maxBytes + OS pipe buffer
+// to stdout so TestRunBoundedClipboardCmdOversizeNoDeadlock verifies fast
+// ReasonMediaTooLarge without blocking on pipe backpressure until timeout.
+func TestClipboardOversizeHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_CLIP_OVERSIZE_HELPER") != "1" {
+		return
+	}
+	chunk := bytes.Repeat([]byte("A"), 64*1024)
+	for i := 0; i < 8; i++ { // 512 KiB > macOS/Linux pipe buffer + 1 KiB limit
+		if _, err := os.Stdout.Write(chunk); err != nil {
+			os.Exit(0)
+		}
+	}
+	os.Exit(0)
+}
+
+func TestRunBoundedClipboardCmdOversizeNoDeadlock(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	t.Setenv("GO_WANT_CLIP_OVERSIZE_HELPER", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	_, err = runBoundedClipboardCmd(ctx, 1024, exe, "-test.run=^TestClipboardOversizeHelperProcess$")
+	elapsed := time.Since(start)
+	assertErrReason(t, err, errs.ReasonMediaTooLarge)
+	if elapsed > 2*time.Second {
+		t.Fatalf("oversize clipboard read took %v (possible pipe deadlock)", elapsed)
 	}
 }

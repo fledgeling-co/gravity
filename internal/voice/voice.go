@@ -19,6 +19,7 @@ import (
 	"sync"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/redact"
 )
 
 // Config configures the opt-in voice Service.
@@ -164,7 +165,7 @@ func (s *Service) StopAndTranscribe(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return sanitizeText(text), nil
+	return sanitizeText(redact.Redact(text)), nil
 }
 
 // Cancel stops any active push-to-talk recording and deletes temporary audio
@@ -204,7 +205,7 @@ func (s *Service) Transcribe(ctx context.Context, audioPath string) (string, err
 	if err != nil {
 		return "", err
 	}
-	return sanitizeText(text), nil
+	return sanitizeText(redact.Redact(text)), nil
 }
 
 func voiceDisabledErr() *errs.Error {

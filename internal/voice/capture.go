@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/redact"
 )
 
 const (
@@ -199,7 +200,7 @@ func (r *Recorder) Start(ctx context.Context) error {
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(tempDir)
 		return errs.New(errs.ReasonVoiceUnavailable,
-			fmt.Sprintf("failed to start audio recorder: %s", sanitizeText(err.Error())),
+			fmt.Sprintf("failed to start audio recorder: %s", sanitizeText(redact.Redact(err.Error()))),
 			map[string]string{"cause": "spawn_failed"})
 	}
 
@@ -302,7 +303,7 @@ func (r *Recorder) Stop() (wavPath string, cleanup func(), err error) {
 	info, serr := os.Stat(rec.wavPath)
 	if serr != nil || info.Size() < minWAVSizeBytes || !hasWAVHeader(rec.wavPath) {
 		_ = os.RemoveAll(rec.tempDir)
-		detail := strings.TrimSpace(sanitizeText(rec.stderr.String()))
+		detail := strings.TrimSpace(sanitizeText(redact.Redact(rec.stderr.String())))
 		if detail != "" {
 			return "", nil, errs.New(errs.ReasonVoiceUnavailable,
 				fmt.Sprintf("voice recording produced no valid audio (%s)", detail),
@@ -341,6 +342,14 @@ func (r *Recorder) Cancel() {
 
 func (a *activeRecording) terminate(grace time.Duration) {
 	a.termOnce.Do(func() {
+		// Guard against signalling a process group that already exited and was
+		// reaped by the cmd.Wait() goroutine.
+		select {
+		case err := <-a.waitCh:
+			a.termErr = err
+			return
+		default:
+		}
 		if a.pid <= 0 {
 			return
 		}

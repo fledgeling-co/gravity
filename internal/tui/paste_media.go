@@ -15,6 +15,7 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -942,20 +943,49 @@ func runBoundedClipboardCmd(ctx context.Context, maxBytes int64, bin string, arg
 			fmt.Sprintf("clipboard command failed to start: %s", sanitizeMediaText(err.Error())), nil)
 	}
 
+	var (
+		reapMu sync.Mutex
+		reaped bool
+	)
+	killGroup := func() {
+		reapMu.Lock()
+		alreadyReaped := reaped
+		reapMu.Unlock()
+		if !alreadyReaped && cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+	}
+
 	done := make(chan struct{})
+	watchDone := make(chan struct{})
 	go func() {
+		defer close(watchDone)
 		select {
 		case <-ctx.Done():
-			if cmd.Process != nil {
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			}
+			killGroup()
 		case <-done:
 		}
 	}()
 
 	data, readErr := io.ReadAll(io.LimitReader(stdout, maxBytes+1))
+	if int64(len(data)) > maxBytes {
+		_ = stdout.Close()
+		killGroup()
+		close(done)
+		<-watchDone
+		_ = cmd.Wait()
+		reapMu.Lock()
+		reaped = true
+		reapMu.Unlock()
+		return nil, mediaTooLargeErr(int64(len(data)), maxBytes)
+	}
+
 	waitErr := cmd.Wait()
+	reapMu.Lock()
+	reaped = true
+	reapMu.Unlock()
 	close(done)
+	<-watchDone
 
 	if ctx.Err() != nil {
 		return nil, errs.New(errs.ReasonMediaUnsupported,

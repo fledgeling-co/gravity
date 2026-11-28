@@ -332,7 +332,7 @@ func DetectAudioMIME(data []byte) (string, error) {
 		return "audio/ogg", nil
 	case len(data) >= 3 && bytes.Equal(data[0:3], []byte("ID3")):
 		return "audio/mpeg", nil
-	case len(data) >= 2 && data[0] == 0xff && (data[1]&0xe0) == 0xe0:
+	case isValidMPEGFrameHeader(data):
 		return "audio/mpeg", nil
 	case len(data) >= 12 && bytes.Equal(data[4:8], []byte("ftyp")):
 		return "audio/mp4", nil
@@ -342,6 +342,40 @@ func DetectAudioMIME(data []byte) (string, error) {
 		return "", errs.New(errs.ReasonMediaUnsupported,
 			"unsupported audio format; expected WAV, FLAC, OGG, MP3, MP4, or WebM audio", nil)
 	}
+}
+
+// isValidMPEGFrameHeader validates a 4-byte raw MPEG audio frame sync header,
+// rejecting reserved version/layer/bitrate/sample-rate fields, 0xFF 0xFF
+// garbage, and UTF-16LE BOM (0xFF 0xFE) text files.
+func isValidMPEGFrameHeader(data []byte) bool {
+	if len(data) < 4 {
+		return false
+	}
+	b0, b1, b2 := data[0], data[1], data[2]
+	if b0 != 0xff || (b1&0xe0) != 0xe0 {
+		return false
+	}
+	// Reject UTF-16LE BOM (0xFF 0xFE) text files.
+	if b1 == 0xfe {
+		return false
+	}
+	// Version bits 01 (0x08) are reserved.
+	if (b1 & 0x18) == 0x08 {
+		return false
+	}
+	// Layer bits 00 (0x00) are reserved.
+	if (b1 & 0x06) == 0x00 {
+		return false
+	}
+	// Bitrate index 1111 (0xf0) is invalid/bad.
+	if (b2 & 0xf0) == 0xf0 {
+		return false
+	}
+	// Sampling rate index 11 (0x0c) is reserved.
+	if (b2 & 0x0c) == 0x0c {
+		return false
+	}
+	return true
 }
 
 // ReadValidatedAudioFile checks SBX-3 credential read-denies (including

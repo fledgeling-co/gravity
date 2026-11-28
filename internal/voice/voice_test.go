@@ -92,8 +92,13 @@ func TestVoiceRecorderHelperProcess(t *testing.T) {
 		os.Exit(0)
 
 	case "empty":
-		// Exits immediately without writing audio bytes.
-		fmt.Fprintln(os.Stderr, "audio device busy")
+		// Exits immediately without writing audio bytes, echoing a secret token
+		// to stderr to prove Recorder.Stop redacts stderr details and handles
+		// already-reaped children cleanly.
+		fmt.Fprintln(os.Stderr, "audio device busy AIzaSyStderrSecretLeakCheck1234567890123")
+		if readyFile != "" {
+			_ = os.WriteFile(readyFile, []byte("done"), 0o600)
+		}
 		os.Exit(1)
 
 	default:
@@ -385,18 +390,29 @@ func TestRecorderContextCancelAndEmptyRecordingCleanup(t *testing.T) {
 		t.Fatal("recorder did not clean up after context cancellation")
 	})
 
-	t.Run("empty recording fails closed and cleans temp dir", func(t *testing.T) {
+	t.Run("empty recording fails closed, redacts stderr, and cleans temp dir", func(t *testing.T) {
 		baseTmp := t.TempDir()
+		doneFile := filepath.Join(t.TempDir(), "empty-done")
 		rec := NewRecorder(RecorderConfig{
-			CommandBuilder: helperCommandBuilder(t, "empty", "", ""),
+			CommandBuilder: helperCommandBuilder(t, "empty", doneFile, ""),
 			BaseTempDir:    baseTmp,
 			StopGrace:      500 * time.Millisecond,
 		})
 		if err := rec.Start(context.Background()); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
+		waitForFile(t, doneFile, 5*time.Second)
+		// Let the helper exit and be reaped by cmd.Wait() to also exercise the
+		// already-reaped PID guard in activeRecording.terminate.
+		time.Sleep(50 * time.Millisecond)
 		_, _, err := rec.Stop()
 		assertVoiceErrReason(t, err, errs.ReasonVoiceUnavailable)
+		if strings.Contains(err.Error(), "AIzaSyStderrSecretLeakCheck") {
+			t.Fatalf("recorder stderr secret leaked in error: %v", err)
+		}
+		if !strings.Contains(err.Error(), redact.Mask) {
+			t.Fatalf("expected redacted mask in recorder error: %v", err)
+		}
 		entries, _ := os.ReadDir(baseTmp)
 		if len(entries) != 0 {
 			t.Fatalf("expected temp dir removed on empty recording, got %d", len(entries))
@@ -588,4 +604,94 @@ func TestVoiceServiceConcurrentRaceSafety(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestServiceRedactsCustomBackendTranscripts(t *testing.T) {
+	t.Parallel()
+
+	const tok = "ghp_1234567890abcdefghij1234567890"
+	readyFile := filepath.Join(t.TempDir(), "ready")
+	rec := NewRecorder(RecorderConfig{
+		CommandBuilder: helperCommandBuilder(t, "normal", readyFile, ""),
+		BaseTempDir:    t.TempDir(),
+	})
+	svc := NewService(Config{
+		Enabled:  true,
+		Recorder: rec,
+		Backend: TranscribeFunc(func(_ context.Context, _ string) (string, error) {
+			return "\x1b]0;pwn\x07deploy with " + tok, nil
+		}),
+	})
+
+	// Transcribe path
+	got, err := svc.Transcribe(context.Background(), "/tmp/unused.wav")
+	if err != nil {
+		t.Fatalf("Transcribe: %v", err)
+	}
+	if strings.Contains(got, tok) || strings.ContainsRune(got, '\x1b') || !strings.Contains(got, redact.Mask) {
+		t.Fatalf("Transcribe did not redact/sanitize custom backend output: %q", got)
+	}
+
+	// StopAndTranscribe path
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitForFile(t, readyFile, 5*time.Second)
+	got, err = svc.StopAndTranscribe(context.Background())
+	if err != nil {
+		t.Fatalf("StopAndTranscribe: %v", err)
+	}
+	if strings.Contains(got, tok) || strings.ContainsRune(got, '\x1b') || !strings.Contains(got, redact.Mask) {
+		t.Fatalf("StopAndTranscribe did not redact/sanitize custom backend output: %q", got)
+	}
+}
+
+func TestDetectAudioMIMEStrictMPEGAndFormats(t *testing.T) {
+	t.Parallel()
+
+	valid := []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"WAV", makeTestWAV(4), "audio/wav"},
+		{"FLAC", []byte("fLaC\x00\x00\x00\x22"), "audio/flac"},
+		{"OGG", []byte("OggS\x00\x02\x00\x00"), "audio/ogg"},
+		{"ID3 MP3", []byte("ID3\x03\x00\x00\x00"), "audio/mpeg"},
+		{"raw MPEG1 Layer III frame", []byte{0xff, 0xfb, 0x90, 0x00}, "audio/mpeg"},
+		{"raw MPEG2 Layer III frame", []byte{0xff, 0xf3, 0x84, 0x00}, "audio/mpeg"},
+		{"MP4 ftyp", []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'M', '4', 'A', ' '}, "audio/mp4"},
+		{"WebM EBML", []byte{0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42}, "audio/webm"},
+	}
+	for _, tc := range valid {
+		t.Run("accept_"+tc.name, func(t *testing.T) {
+			got, err := DetectAudioMIME(tc.data)
+			if err != nil || got != tc.want {
+				t.Fatalf("DetectAudioMIME(%s) = (%q, %v), want (%q, nil)", tc.name, got, err, tc.want)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name string
+		data []byte
+	}{
+		{"all 0xFF garbage", []byte{0xff, 0xff, 0xff, 0xff}},
+		{"reserved layer 0xFF 0xE0", []byte{0xff, 0xe0, 0x90, 0x00}},
+		{"reserved version 0xFF 0xE8", []byte{0xff, 0xe8, 0x90, 0x00}},
+		{"reserved version+layer 0xFF 0xEA", []byte{0xff, 0xea, 0x90, 0x00}},
+		{"UTF-16LE BOM text", []byte{0xff, 0xfe, 'h', 0x00, 'i', 0x00}},
+		{"invalid bitrate 0xF0", []byte{0xff, 0xfb, 0xf0, 0x00}},
+		{"reserved sample rate 0x0C", []byte{0xff, 0xfb, 0x9c, 0x00}},
+		{"truncated 2-byte sync", []byte{0xff, 0xfb}},
+	}
+	for _, tc := range invalid {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			got, err := DetectAudioMIME(tc.data)
+			if err == nil {
+				t.Fatalf("DetectAudioMIME(%s) accepted as %q; expected MEDIA_UNSUPPORTED", tc.name, got)
+			}
+			assertVoiceErrReason(t, err, errs.ReasonMediaUnsupported)
+		})
+	}
 }
