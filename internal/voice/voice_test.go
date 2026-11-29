@@ -695,3 +695,33 @@ func TestDetectAudioMIMEStrictMPEGAndFormats(t *testing.T) {
 		})
 	}
 }
+
+// b5-017: ReadValidatedAudioFile rejects FIFOs without hanging os.Open, and
+// sanitizeText strips Unicode bidi override / invisible format runes.
+func TestReadValidatedAudioFileRejectsFIFOAndSanitizeStripsBidi(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "audio.wav")
+	if err := syscall.Mkfifo(fifo, 0o600); err == nil {
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := ReadValidatedAudioFile(fifo, DefaultMaxAudioBytes, t.TempDir())
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			assertVoiceErrReason(t, err, errs.ReasonMediaUnsupported)
+		case <-time.After(2 * time.Second):
+			t.Fatal("ReadValidatedAudioFile hung on FIFO")
+		}
+	}
+
+	raw := "run \u202esafe\u202c \u2066iso\u2069 \u200fcmd\u200e\ufeff"
+	got := sanitizeText(raw)
+	for _, bad := range []rune{'\u202e', '\u202c', '\u2066', '\u2069', '\u200f', '\u200e', '\ufeff'} {
+		if strings.ContainsRune(got, bad) {
+			t.Fatalf("sanitizeText leaked bidi/format rune %U in %q", bad, got)
+		}
+	}
+	if got != "run safe iso cmd" {
+		t.Fatalf("sanitizeText = %q, want %q", got, "run safe iso cmd")
+	}
+}

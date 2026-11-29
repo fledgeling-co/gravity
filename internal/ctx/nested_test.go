@@ -5,8 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
+
+func syscallMkfifo(path string, mode uint32) error {
+	return syscall.Mkfifo(path, mode)
+}
 
 // CTX-10: discover nested GEMINI.md / AGENTS.md / CLAUDE.md files between
 // canonical workspace root and target subdir, deduplicate per session, format
@@ -222,5 +227,35 @@ func TestNestedInstructionTrackerConcurrent(t *testing.T) {
 	}
 	if total != 1 {
 		t.Fatalf("expected exactly 1 goroutine to receive the nested instruction, got total=%d", total)
+	}
+}
+
+// b5-017: FIFO nested instruction file is skipped without hanging os.Open.
+func TestNestedInstructionTrackerSkipsFIFO(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "pkg")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "main.go"), []byte("package pkg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(sub, "AGENTS.md")
+	if err := syscallMkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo unsupported: %v", err)
+	}
+	tr, err := NewNestedInstructionTracker(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := tr.Discover("pkg/main.go")
+	if err != nil {
+		t.Fatalf("Discover on FIFO dir returned error: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("expected 0 items for FIFO AGENTS.md, got %+v", items)
+	}
+	if _, err := readBoundedInstruction(fifo, 1024); err == nil {
+		t.Fatal("readBoundedInstruction must reject FIFO directly")
 	}
 }

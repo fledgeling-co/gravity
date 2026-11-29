@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +12,8 @@ import (
 
 // Fork copies a session's log (and saved conversation history, if present) up
 // to and including atTurn into a new session (SESS-2, SESS-10). When atTurn <= 0,
-// all turns are copied. The new session is an independent writer.
+// all turns are copied. The new session is an independent writer. Fork refuses
+// to overwrite an existing session directory.
 func Fork(root, srcID, dstID string, atTurn int) (*Session, error) {
 	if err := validSessionID(srcID); err != nil {
 		return nil, err
@@ -29,11 +31,18 @@ func Fork(root, srcID, dstID string, atTurn int) (*Session, error) {
 		return nil, err
 	}
 
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, err
+	}
 	dir := filepath.Join(root, dstID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		if os.IsExist(err) {
+			return nil, fmt.Errorf("session %q already exists: %w", dstID, os.ErrExist)
+		}
 		return nil, err
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 
@@ -50,23 +59,28 @@ func Fork(root, srcID, dstID string, atTurn int) (*Session, error) {
 	dst := &Session{ID: dstID, Dir: dir, meta: dstMeta, now: src.now}
 	locked, err := dst.acquireLock()
 	if err != nil {
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	if !locked {
+		_ = os.RemoveAll(dir)
 		return nil, errs.New(errs.ReasonSessionLocked, "fork target is locked", map[string]string{"session": dstID})
 	}
 	if err := writeMeta(dir, dstMeta); err != nil {
 		_ = dst.Close()
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	if wd := strings.TrimSpace(src.WorkDir()); wd != "" {
 		if err := dst.RecordWorkDir(wd); err != nil {
 			_ = dst.Close()
+			_ = os.RemoveAll(dir)
 			return nil, err
 		}
 	}
 	if err := dst.openLog(); err != nil {
 		_ = dst.Close()
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	for _, ev := range events {
@@ -76,6 +90,7 @@ func Fork(root, srcID, dstID string, atTurn int) (*Session, error) {
 		ev.Seq = 0 // re-sequenced on append
 		if err := dst.Append(ev); err != nil {
 			_ = dst.Close()
+			_ = os.RemoveAll(dir)
 			return nil, err
 		}
 	}
@@ -86,6 +101,7 @@ func Fork(root, srcID, dstID string, atTurn int) (*Session, error) {
 		if serr == nil && len(sliced) > 0 {
 			if err := dst.SaveHistory(sliced); err != nil {
 				_ = dst.Close()
+				_ = os.RemoveAll(dir)
 				return nil, err
 			}
 		}

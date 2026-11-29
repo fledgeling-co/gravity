@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fledgeling-co/gravity/internal/redact"
 )
@@ -714,35 +715,36 @@ func makeSnippet(src, term string) string {
 	if clean == "" {
 		return ""
 	}
-	lower := strings.ToLower(clean)
-	idx := strings.Index(lower, term)
 	const maxLen = 80
-	if len(clean) <= maxLen {
+	runes := []rune(clean)
+	if len(runes) <= maxLen {
 		return clean
 	}
-	if idx < 0 {
-		return string([]rune(clean)[:maxLen-1]) + "…"
+	lower := strings.ToLower(clean)
+	idx := -1
+	if term != "" {
+		idx = strings.Index(lower, term)
 	}
-	start := idx - 24
+	if idx < 0 {
+		return string(runes[:maxLen-1]) + "…"
+	}
+	runeIdx := utf8.RuneCountInString(lower[:idx])
+	if runeIdx > len(runes) {
+		runeIdx = len(runes)
+	}
+	start := runeIdx - 24
 	if start < 0 {
 		start = 0
 	}
 	end := start + maxLen
-	if end > len(clean) {
-		end = len(clean)
+	if end > len(runes) {
+		end = len(runes)
 	}
-	// Align to valid UTF-8 rune boundaries.
-	for start > 0 && (clean[start]&0xc0) == 0x80 {
-		start--
-	}
-	for end < len(clean) && (clean[end]&0xc0) == 0x80 {
-		end++
-	}
-	out := strings.TrimSpace(clean[start:end])
+	out := strings.TrimSpace(string(runes[start:end]))
 	if start > 0 {
 		out = "…" + out
 	}
-	if end < len(clean) {
+	if end < len(runes) {
 		out = out + "…"
 	}
 	return out

@@ -1,9 +1,11 @@
 package session
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 )
@@ -245,6 +247,31 @@ func AutoTitle(prompt string) string {
 	return strings.TrimSpace(string(runes[:cut])) + "…"
 }
 
+const maxGitHeadBytes = 4096
+
+func readSmallRegularFile(path string, maxBytes int64) ([]byte, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, os.ErrInvalid
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fstat, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fstat.Mode().IsRegular() {
+		return nil, os.ErrInvalid
+	}
+	return io.ReadAll(io.LimitReader(f, maxBytes))
+}
+
 // DetectGitBranch reads the active git branch for dir by walking up to `.git/HEAD`
 // without spawning a git subprocess (preserving PERF-1..3). Returns "" when dir
 // is not inside a git repository.
@@ -265,7 +292,7 @@ func DetectGitBranch(dir string) string {
 				headPath = filepath.Join(dotGit, "HEAD")
 			} else if fi.Mode().IsRegular() {
 				// Git worktree or submodule: `.git` is a file containing `gitdir: <path>`.
-				if raw, rerr := os.ReadFile(dotGit); rerr == nil {
+				if raw, rerr := readSmallRegularFile(dotGit, maxGitHeadBytes); rerr == nil {
 					line := strings.TrimSpace(string(raw))
 					if gd, ok := strings.CutPrefix(line, "gitdir:"); ok {
 						gd = strings.TrimSpace(gd)
@@ -277,7 +304,7 @@ func DetectGitBranch(dir string) string {
 				}
 			}
 			if headPath != "" {
-				if headBytes, herr := os.ReadFile(headPath); herr == nil {
+				if headBytes, herr := readSmallRegularFile(headPath, maxGitHeadBytes); herr == nil {
 					return parseGitHead(string(headBytes))
 				}
 			}

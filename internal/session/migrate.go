@@ -18,11 +18,22 @@ var migrations = map[int]migration{
 	1: migrateV1ToV2,
 }
 
+// importMigrations migrates untrusted imported archives without probing host
+// filesystem paths named inside the archive's workdir.
+var importMigrations = map[int]migration{
+	1: func(dir string) error { return migrateV1ToV2Opts(dir, false) },
+}
+
 // migrateV1ToV2 upgrades a schema v1 session directory to schema v2 (SESS-8).
 // It preserves existing metadata fields, derives a redacted/sanitized default
 // title from the first recorded user turn (or saved history) when none is set,
-// and backfills git_branch from the recorded workdir's `.git/HEAD` when available.
+// and backfills git_branch from the recorded workdir's `.git/HEAD` when
+// probeHostGit is true.
 func migrateV1ToV2(dir string) error {
+	return migrateV1ToV2Opts(dir, true)
+}
+
+func migrateV1ToV2Opts(dir string, probeHostGit bool) error {
 	m, err := readMeta(dir)
 	if err != nil {
 		return err
@@ -49,10 +60,12 @@ func migrateV1ToV2(dir string) error {
 		m.Title = SanitizeWindowTitle(redact.Redact(m.Title))
 	}
 	if m.GitBranch == "" {
-		if wdBytes, werr := os.ReadFile(filepath.Join(dir, workdirName)); werr == nil {
-			if wd := strings.TrimSpace(string(wdBytes)); wd != "" {
-				if br := DetectGitBranch(wd); br != "" {
-					m.GitBranch = br
+		if probeHostGit {
+			if wdBytes, werr := os.ReadFile(filepath.Join(dir, workdirName)); werr == nil {
+				if wd := strings.TrimSpace(string(wdBytes)); wd != "" {
+					if br := DetectGitBranch(wd); br != "" {
+						m.GitBranch = br
+					}
 				}
 			}
 		}

@@ -281,6 +281,25 @@ func AnalyzeRepo(root string) (RepoAnalysis, error) {
 	return a, nil
 }
 
+// sanitizeDraftCodeSpan removes backticks, control/newline/bidi characters,
+// and redacts secrets so untrusted repo/directory/script/module names cannot
+// break out of Markdown inline code spans or inject instructions into drafts.
+func sanitizeDraftCodeSpan(s string) string {
+	s = cleanHeaderField(redact.Redact(s))
+	s = strings.ReplaceAll(s, "`", "")
+	return strings.TrimSpace(s)
+}
+
+func sanitizeDraftSlice(xs []string) []string {
+	out := make([]string, 0, len(xs))
+	for _, x := range xs {
+		if cleaned := sanitizeDraftCodeSpan(x); cleaned != "" {
+			out = append(out, cleaned)
+		}
+	}
+	return out
+}
+
 // DraftInstructions renders a concise, grounded AGENTS.md (or GEMINI.md) draft
 // from analysis for user review before writing (MEM-2).
 func DraftInstructions(a RepoAnalysis, targetFile string) string {
@@ -289,73 +308,86 @@ func DraftInstructions(a RepoAnalysis, targetFile string) string {
 		target = "AGENTS.md"
 	}
 
+	repoName := sanitizeDraftCodeSpan(a.RepoName)
+	moduleName := sanitizeDraftCodeSpan(a.ModuleName)
+	goVersion := sanitizeDraftCodeSpan(a.GoVersion)
+	pkgMgr := sanitizeDraftCodeSpan(a.PackageManager)
+	languages := sanitizeDraftSlice(a.Languages)
+	manifests := sanitizeDraftSlice(a.BuildManifests)
+	topDirs := sanitizeDraftSlice(a.TopDirs)
+	scripts := sanitizeDraftSlice(a.Scripts)
+	existingInstr := sanitizeDraftSlice(a.ExistingInstructions)
+	buildCmds := sanitizeDraftSlice(a.BuildCommands)
+	lintCmds := sanitizeDraftSlice(a.LintCommands)
+	testCmds := sanitizeDraftSlice(a.TestCommands)
+
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n", target)
-	fmt.Fprintf(&b, "Guidance for coding agents working in `%s`.\n\n", a.RepoName)
+	fmt.Fprintf(&b, "Guidance for coding agents working in `%s`.\n\n", repoName)
 
 	b.WriteString("## Project overview\n\n")
-	if a.ModuleName != "" {
-		fmt.Fprintf(&b, "- **Module / package:** `%s`\n", a.ModuleName)
+	if moduleName != "" {
+		fmt.Fprintf(&b, "- **Module / package:** `%s`\n", moduleName)
 	}
-	if len(a.Languages) > 0 {
-		langLine := strings.Join(a.Languages, ", ")
-		if a.GoVersion != "" {
-			langLine += fmt.Sprintf(" (Go %s)", a.GoVersion)
+	if len(languages) > 0 {
+		langLine := strings.Join(languages, ", ")
+		if goVersion != "" {
+			langLine += fmt.Sprintf(" (Go %s)", goVersion)
 		}
 		fmt.Fprintf(&b, "- **Stack:** %s\n", langLine)
 	} else {
 		b.WriteString("- **Stack:** Not automatically detected (fill in primary language and toolchain)\n")
 	}
-	if a.PackageManager != "" {
-		fmt.Fprintf(&b, "- **Package manager / toolchain:** `%s`\n", a.PackageManager)
+	if pkgMgr != "" {
+		fmt.Fprintf(&b, "- **Package manager / toolchain:** `%s`\n", pkgMgr)
 	}
-	if len(a.BuildManifests) > 0 {
-		fmt.Fprintf(&b, "- **Build manifests:** `%s`\n", strings.Join(a.BuildManifests, "`, `"))
+	if len(manifests) > 0 {
+		fmt.Fprintf(&b, "- **Build manifests:** `%s`\n", strings.Join(manifests, "`, `"))
 	}
 
-	if len(a.TopDirs) > 0 {
+	if len(topDirs) > 0 {
 		b.WriteString("\n## Repository layout\n\n")
-		for _, d := range a.TopDirs {
+		for _, d := range topDirs {
 			fmt.Fprintf(&b, "- `%s`\n", d)
 		}
 	}
 
 	b.WriteString("\n## Build, test, and verification\n\n")
-	if len(a.BuildCommands) == 0 && len(a.TestCommands) == 0 && len(a.LintCommands) == 0 {
+	if len(buildCmds) == 0 && len(testCmds) == 0 && len(lintCmds) == 0 {
 		b.WriteString("Document the project's canonical build, test, and lint commands here.\n")
 	} else {
 		b.WriteString("```bash\n")
-		for _, c := range a.BuildCommands {
+		for _, c := range buildCmds {
 			b.WriteString(c + "\n")
 		}
-		for _, c := range a.LintCommands {
+		for _, c := range lintCmds {
 			b.WriteString(c + "\n")
 		}
-		for _, c := range a.TestCommands {
+		for _, c := range testCmds {
 			b.WriteString(c + "\n")
 		}
 		b.WriteString("```\n")
 	}
 
-	if len(a.Scripts) > 0 {
+	if len(scripts) > 0 {
 		b.WriteString("\n## Repository scripts\n\n")
-		maxScripts := len(a.Scripts)
+		maxScripts := len(scripts)
 		if maxScripts > 12 {
 			maxScripts = 12
 		}
-		for _, s := range a.Scripts[:maxScripts] {
+		for _, s := range scripts[:maxScripts] {
 			fmt.Fprintf(&b, "- `%s`\n", s)
 		}
-		if len(a.Scripts) > maxScripts {
-			fmt.Fprintf(&b, "- ... and %d more scripts under `scripts/`\n", len(a.Scripts)-maxScripts)
+		if len(scripts) > maxScripts {
+			fmt.Fprintf(&b, "- ... and %d more scripts under `scripts/`\n", len(scripts)-maxScripts)
 		}
 	}
 
 	b.WriteString("\n## Working conventions\n\n")
 	b.WriteString("- Keep changes focused, tested, and free of hardcoded secrets or personal paths.\n")
 	b.WriteString("- Run the verification commands above before finishing a task.\n")
-	if len(a.ExistingInstructions) > 0 {
-		fmt.Fprintf(&b, "- Existing instruction files detected: `%s`.\n", strings.Join(a.ExistingInstructions, "`, `"))
+	if len(existingInstr) > 0 {
+		fmt.Fprintf(&b, "- Existing instruction files detected: `%s`.\n", strings.Join(existingInstr, "`, `"))
 	}
 
 	return b.String()

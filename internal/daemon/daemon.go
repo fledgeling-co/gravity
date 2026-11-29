@@ -49,12 +49,17 @@ const (
 )
 
 const (
-	metaFileName   = "meta.json"
-	logFileName    = "output.log"
-	sockFileName   = "c.sock"
-	maxSockPathLen = 96 // stay safely below macOS sockaddr_un.sun_path (104 bytes)
-	rpcTimeout     = 5 * time.Second
-	maxRPCBytes    = 1 << 20 // 1 MiB max RPC line
+	metaFileName           = "meta.json"
+	logFileName            = "output.log"
+	sockFileName           = "c.sock"
+	lockFileName           = "lock"
+	maxSockPathLen         = 96 // stay safely below macOS sockaddr_un.sun_path (104 bytes)
+	rpcTimeout             = 5 * time.Second
+	maxRPCBytes            = 1 << 20 // 1 MiB max RPC line
+	maxLastLineReadBytes   = 64 * 1024
+	maxInitialLogReadBytes = 8 << 20   // 8 MiB initial log read ceiling
+	maxRPCLogBytes         = 512 << 10 // stay safely below maxRPCBytes after JSON encoding
+	metaFlushInterval      = time.Second
 )
 
 // Meta is the durable 0600 state record for one opt-in detached session.
@@ -172,7 +177,7 @@ func StartDetached(ctx context.Context, root string, opts StartOptions) (Meta, e
 		return Meta{}, err
 	}
 	// Refuse overwriting an already-live session with the same ID.
-	if existing, rerr := readMeta(sdir); rerr == nil && isActiveStatus(existing.Status) && processAlive(existing.PID) {
+	if existing, rerr := readMeta(sdir); rerr == nil && isActiveStatus(existing.Status) && supervisorOwnedAlive(sdir, existing) {
 		return Meta{}, fmt.Errorf("background session %q is already running (pid %d)", id, existing.PID)
 	}
 	_ = os.Remove(sockPath)
@@ -508,31 +513,40 @@ func Stop(ctx context.Context, root, id string) error {
 		return nil
 	}
 
+	// Verify supervisor identity before sending any OS signal so a recycled
+	// PID after an ungraceful crash can never be signaled.
+	lockHeld := supervisorLockHeld(sdir)
+	socketConfirmed := false
+
 	// 1. Try graceful socket stop first.
 	if m.SocketPath != "" {
 		stopCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		_, _ = sendRPC(stopCtx, m.SocketPath, rpcRequest{Op: "stop"})
+		if resp, rerr := sendRPC(stopCtx, m.SocketPath, rpcRequest{Op: "stop"}); rerr == nil && resp.OK && (resp.Meta.ID == "" || resp.Meta.ID == m.ID) {
+			socketConfirmed = true
+		}
 		cancel()
 	}
 
-	// 2. If PID is external to this process and still alive, wait briefly then
-	// escalate via process-group SIGTERM -> SIGKILL. For an in-process supervisor
-	// (m.PID == os.Getpid()), wait briefly for its shutdown handler to unlink the
-	// socket so we never race with Supervisor.shutdown writing meta.json.
+	// 2. Only escalate to OS signals if this session's kernel flock or control
+	// socket proved the PID belongs to our supervisor (eliminating PID-reuse
+	// kills). For an in-process supervisor (m.PID == os.Getpid()), wait briefly
+	// for its shutdown handler to finish flushing meta.json and releasing lock.
 	if m.PID > 0 && m.PID != os.Getpid() {
-		if !waitProcessExit(ctx, m.PID, 1500*time.Millisecond) {
-			pgid := m.PGID
-			if pgid <= 0 {
-				pgid = m.PID
-			}
-			signalProcessGroup(pgid, m.PID, syscall.SIGTERM)
+		if lockHeld || socketConfirmed {
 			if !waitProcessExit(ctx, m.PID, 1500*time.Millisecond) {
-				signalProcessGroup(pgid, m.PID, syscall.SIGKILL)
-				_ = waitProcessExit(ctx, m.PID, 1000*time.Millisecond)
+				pgid := m.PGID
+				if pgid <= 0 {
+					pgid = m.PID
+				}
+				signalProcessGroup(pgid, m.PID, syscall.SIGTERM)
+				if !waitProcessExit(ctx, m.PID, 1500*time.Millisecond) {
+					signalProcessGroup(pgid, m.PID, syscall.SIGKILL)
+					_ = waitProcessExit(ctx, m.PID, 1000*time.Millisecond)
+				}
 			}
 		}
-	} else if m.PID == os.Getpid() && m.SocketPath != "" {
-		waitSocketGone(ctx, m.SocketPath, 1500*time.Millisecond)
+	} else if m.PID == os.Getpid() {
+		waitInProcessShutdown(ctx, sdir, m.SocketPath, 1500*time.Millisecond)
 	}
 
 	cleanupSocketFile(sdir, m.SocketPath)
@@ -561,13 +575,14 @@ func Logs(ctx context.Context, root, id string, opts LogOptions, out io.Writer) 
 	if err := rejectSymlink(logPath); err != nil {
 		return err
 	}
-	data, err := os.ReadFile(logPath)
+	data, offset, err := readTailBounded(logPath, maxInitialLogReadBytes)
 	if err != nil {
 		if os.IsNotExist(err) {
 			if !opts.Follow {
 				return nil
 			}
 			data = nil
+			offset = 0
 		} else {
 			return err
 		}
@@ -583,7 +598,6 @@ func Logs(ctx context.Context, root, id string, opts LogOptions, out io.Writer) 
 		return nil
 	}
 
-	offset := int64(len(data))
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -743,40 +757,67 @@ func reconcileStalePID(sdir string, m Meta) Meta {
 	if !isActiveStatus(m.Status) {
 		return m
 	}
-	// If PID belongs to this process (e.g. in-process test supervisor), verify
-	// socket reachability once past the initial StatusStarting window.
-	if m.PID == os.Getpid() {
-		if m.Status == StatusStarting {
-			return m
-		}
-		if m.SocketPath == "" {
-			m.Status = StatusStopped
-			_ = writeMetaAtomic(sdir, m)
-			return m
-		}
-		if _, err := os.Stat(m.SocketPath); err != nil {
-			m.Status = StatusStopped
-			m.SocketPath = ""
-			_ = writeMetaAtomic(sdir, m)
-		}
+	if supervisorOwnedAlive(sdir, m) {
 		return m
 	}
-	if m.PID <= 0 || !processAlive(m.PID) {
-		cleanupSocketFile(sdir, m.SocketPath)
-		m.Status = StatusStopped
-		m.SocketPath = ""
-		m.UpdatedAt = time.Now().UTC()
-		_ = writeMetaAtomic(sdir, m)
-	}
+	cleanupSocketFile(sdir, m.SocketPath)
+	m.Status = StatusStopped
+	m.SocketPath = ""
+	m.UpdatedAt = time.Now().UTC()
+	_ = writeMetaAtomic(sdir, m)
 	return m
 }
 
+// supervisorOwnedAlive reports whether the recorded supervisor for sdir is
+// genuinely alive and owned by this session, using the per-session kernel flock
+// (immune to OS PID reuse) or socket ping verification rather than raw kill(0).
+func supervisorOwnedAlive(sdir string, m Meta) bool {
+	if m.PID <= 0 || !processAlive(m.PID) {
+		return false
+	}
+	lockPath := filepath.Join(sdir, lockFileName)
+	if _, err := os.Lstat(lockPath); err == nil {
+		return supervisorLockHeld(sdir)
+	}
+	// No lock file on disk yet (e.g. during StartDetached's brief startup window
+	// before Serve acquires the flock, or a legacy meta.json without a lockfile).
+	if m.Status == StatusStarting && time.Since(m.UpdatedAt) < 10*time.Second {
+		return true
+	}
+	if m.SocketPath == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	resp, err := sendRPC(ctx, m.SocketPath, rpcRequest{Op: "ping"})
+	return err == nil && resp.OK && (resp.Meta.ID == "" || resp.Meta.ID == m.ID)
+}
+
+func supervisorLockHeld(sdir string) bool {
+	lockPath := filepath.Join(sdir, lockFileName)
+	if err := rejectSymlink(lockPath); err != nil {
+		return false
+	}
+	f, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN)
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}
+
+// processAlive checks whether pid exists and is owned by the current user.
+// EPERM (another user's process) is treated as not-owned (false) to avoid
+// stalling or mistaking another user's recycled PID for our supervisor.
 func processAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return syscall.Kill(pid, 0) == nil
 }
 
 func waitProcessExit(ctx context.Context, pid int, d time.Duration) bool {
@@ -801,21 +842,26 @@ func waitProcessExit(ctx context.Context, pid int, d time.Duration) bool {
 	}
 }
 
-func waitSocketGone(ctx context.Context, sockPath string, d time.Duration) {
-	if sockPath == "" {
-		return
+func waitInProcessShutdown(ctx context.Context, sdir, sockPath string, d time.Duration) {
+	done := func() bool {
+		if supervisorLockHeld(sdir) {
+			return false
+		}
+		if sockPath != "" {
+			if _, err := os.Stat(sockPath); !os.IsNotExist(err) {
+				return false
+			}
+		}
+		return true
 	}
-	if _, err := os.Stat(sockPath); os.IsNotExist(err) {
+	if done() {
 		return
 	}
 	deadline := time.Now().Add(d)
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if _, err := os.Stat(sockPath); os.IsNotExist(err) {
-			return
-		}
-		if time.Now().After(deadline) {
+		if done() || time.Now().After(deadline) {
 			return
 		}
 		select {
@@ -923,14 +969,86 @@ func resolveSocketPath(sdir, id string) (string, error) {
 	return filepath.Join(shortRoot, hex.EncodeToString(sum[:8])+".s"), nil
 }
 
+// validateSocketPath verifies that sockPath resides directly inside either the
+// session's 0700 state directory (sdir) or the user-owned 0700 shortSocketRoot,
+// contains no NUL/control characters, and is not a symlink (preventing
+// GRAVITY_BG_SOCK from unlinking or binding arbitrary paths).
+func validateSocketPath(sdir, sockPath string) (string, error) {
+	p := strings.TrimSpace(sockPath)
+	if p == "" || strings.ContainsRune(p, '\x00') {
+		return "", fmt.Errorf("invalid socket path %q", sockPath)
+	}
+	for _, r := range p {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+			return "", fmt.Errorf("socket path %q contains control characters", sockPath)
+		}
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("resolve socket path: %w", err)
+	}
+	base := filepath.Base(abs)
+	if base == "" || base == "." || base == ".." {
+		return "", fmt.Errorf("invalid socket filename %q", sockPath)
+	}
+	parent := filepath.Dir(abs)
+	if err := rejectSymlink(parent); err != nil {
+		return "", fmt.Errorf("unsafe socket parent directory: %w", err)
+	}
+	if err := rejectSymlink(abs); err != nil {
+		return "", fmt.Errorf("unsafe socket path: %w", err)
+	}
+
+	canonDir := func(d string) string {
+		clean := filepath.Clean(d)
+		if r, err := filepath.EvalSymlinks(clean); err == nil {
+			return filepath.Clean(r)
+		}
+		return clean
+	}
+
+	parentCanon := canonDir(parent)
+	sdirCanon := canonDir(sdir)
+	shortRoot := shortSocketRoot()
+	shortCanon := canonDir(shortRoot)
+
+	if parentCanon == sdirCanon || filepath.Clean(parent) == filepath.Clean(sdir) {
+		return abs, nil
+	}
+	if parentCanon == shortCanon || filepath.Clean(parent) == filepath.Clean(shortRoot) {
+		if fi, err := os.Lstat(shortRoot); err == nil {
+			if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+				return "", fmt.Errorf("unsafe socket directory %q", shortRoot)
+			}
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
+				return "", fmt.Errorf("socket directory %q is not owned by current user", shortRoot)
+			}
+			if err := os.Chmod(shortRoot, 0o700); err != nil {
+				return "", err
+			}
+		} else if os.IsNotExist(err) {
+			if err := os.MkdirAll(shortRoot, 0o700); err != nil {
+				return "", err
+			}
+			if err := os.Chmod(shortRoot, 0o700); err != nil {
+				return "", err
+			}
+		} else {
+			return "", err
+		}
+		return abs, nil
+	}
+	return "", fmt.Errorf("socket path %q must reside under %q or %q", sockPath, sdir, shortRoot)
+}
+
 func cleanupSocketFile(sdir, sockPath string) {
 	if sockPath == "" {
 		return
 	}
-	// Only remove sockets inside the session dir or our user-owned short socket dir.
-	shortRoot := shortSocketRoot()
-	if filepath.Dir(sockPath) == sdir || filepath.Dir(sockPath) == shortRoot {
-		_ = os.Remove(sockPath)
+	// Only remove validated non-symlink sockets inside the session dir or our
+	// user-owned short socket dir.
+	if validated, err := validateSocketPath(sdir, sockPath); err == nil {
+		_ = os.Remove(validated)
 	}
 }
 
@@ -988,6 +1106,8 @@ func writeMetaAtomic(sdir string, m Meta) error {
 	return nil
 }
 
+var defaultRedactor = redact.New()
+
 func scrubWith(r *redact.Redactor, s string) string {
 	if s == "" {
 		return ""
@@ -995,7 +1115,7 @@ func scrubWith(r *redact.Redactor, s string) string {
 	if r != nil {
 		s = r.Redact(s)
 	}
-	return redact.Redact(s)
+	return defaultRedactor.Redact(s)
 }
 
 func selectTailLines(s string, tail int) string {
@@ -1016,7 +1136,7 @@ func selectTailLines(s string, tail int) string {
 }
 
 func readLastLogLine(logPath string) string {
-	data, err := os.ReadFile(logPath)
+	data, _, err := readTailBounded(logPath, maxLastLineReadBytes)
 	if err != nil || len(data) == 0 {
 		return ""
 	}
@@ -1030,8 +1150,54 @@ func readLastLogLine(logPath string) string {
 	return string(trimmed)
 }
 
+// readTailBounded reads at most the last maxBytes of a regular non-symlink file
+// and returns those bytes along with the file's total size at read time. When
+// the file is larger than maxBytes, any leading partial line is trimmed so
+// callers always receive clean newline-aligned lines.
+func readTailBounded(path string, maxBytes int64) ([]byte, int64, error) {
+	if err := rejectSymlink(path); err != nil {
+		return nil, 0, err
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, 0, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, 0, fmt.Errorf("%q is not a regular file", path)
+	}
+	size := fi.Size()
+	if size == 0 {
+		return nil, 0, nil
+	}
+	start := int64(0)
+	if size > maxBytes {
+		start = size - maxBytes
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return nil, 0, err
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil {
+		return nil, 0, err
+	}
+	if start > 0 {
+		if idx := bytes.IndexByte(data, '\n'); idx >= 0 && idx+1 < len(data) {
+			data = data[idx+1:]
+		}
+	}
+	return data, size, nil
+}
+
 func readFromOffset(path string, offset int64) ([]byte, int64, error) {
-	f, err := os.Open(path)
+	if err := rejectSymlink(path); err != nil {
+		return nil, offset, err
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, offset, err
 	}
@@ -1039,6 +1205,9 @@ func readFromOffset(path string, offset int64) ([]byte, int64, error) {
 	fi, err := f.Stat()
 	if err != nil {
 		return nil, offset, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, offset, fmt.Errorf("%q is not a regular file", path)
 	}
 	if fi.Size() <= offset {
 		return nil, offset, nil

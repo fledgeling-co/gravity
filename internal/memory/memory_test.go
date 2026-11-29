@@ -269,3 +269,34 @@ func TestStore_RecallRenderAndTools(t *testing.T) {
 		t.Fatalf("second Forget = (%v, %v), want (false, nil)", ok2, err)
 	}
 }
+
+// b5-015: ExecuteRecallTool clamps limit and bounds total output to DefaultMaxRenderBytes.
+func TestExecuteRecallToolBoundsLimitAndBytes(t *testing.T) {
+	store, err := NewStore(StoreOptions{
+		GlobalDir: t.TempDir(),
+		StateDir:  t.TempDir(),
+		RepoRoot:  t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Create 60 memories (> MaxRecallLimit = 50), each ~1 KiB (> DefaultMaxRenderBytes = 16 KiB total).
+	body := strings.Repeat("memory-fact-alpha ", 60)
+	for i := 0; i < 60; i++ {
+		slug := strings.ReplaceAll("entry-"+string(rune('a'+i/26))+string(rune('a'+i%26)), " ", "")
+		if _, err := store.Save(ScopeProject, slug, "Title "+slug, body, []string{"fact"}); err != nil {
+			t.Fatalf("Save %d: %v", i, err)
+		}
+	}
+	out, err := store.ExecuteRecallTool(map[string]any{"query": "memory-fact-alpha", "limit": 100000})
+	if err != nil {
+		t.Fatalf("ExecuteRecallTool: %v", err)
+	}
+	// Bounded near DefaultMaxRenderBytes (plus short omission notice).
+	if len(out) > DefaultMaxRenderBytes+256 {
+		t.Fatalf("ExecuteRecallTool output len=%d exceeded DefaultMaxRenderBytes (%d)", len(out), DefaultMaxRenderBytes)
+	}
+	if !strings.Contains(out, "omitted") {
+		t.Fatalf("expected omission notice in bounded recall output (len=%d)", len(out))
+	}
+}

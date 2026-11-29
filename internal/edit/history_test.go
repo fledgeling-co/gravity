@@ -3,6 +3,7 @@ package edit
 import (
 	"errors"
 	"os"
+	"sync"
 	"testing"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
@@ -84,4 +85,42 @@ func TestRewindKeepsUntouched(t *testing.T) {
 	if string(fs["a.txt"]) != "v1" {
 		t.Error("a file last edited at or before the target turn is left alone")
 	}
+}
+
+// b5-010: History refuses rewind when a tracked file disappeared or failed to
+// read, and is safe for concurrent use under -race.
+func TestRewindRefusesDisappearedOrUnreadableTrackedFileAndConcurrent(t *testing.T) {
+	fs, read, write, remove := memFS()
+	h := NewHistory()
+	h.Record("a.txt", 2, []byte("v1"), true)
+	h.NoteWrite("a.txt", []byte("v2"))
+	// Externally deleted (not present in fs).
+	err := h.Rewind(1, read, write, remove)
+	var ge *errs.Error
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonFileChangedOutside {
+		t.Fatalf("disappeared tracked file must refuse rewind: got %v", err)
+	}
+	if _, resurrected := fs["a.txt"]; resurrected {
+		t.Fatal("rewind resurrected externally deleted file")
+	}
+
+	// Non-NotExist read error (e.g. permission denied).
+	permErr := errors.New("permission denied")
+	err = h.Rewind(1, func(string) ([]byte, error) { return nil, permErr }, write, remove)
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonFileChangedOutside {
+		t.Fatalf("unreadable tracked file must refuse rewind: got %v", err)
+	}
+
+	// Concurrent Record/NoteWrite/Truncate under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(turn int) {
+			defer wg.Done()
+			h.Record("p.txt", turn, []byte("pre"), true)
+			h.NoteWrite("p.txt", []byte("post"))
+			h.Truncate(turn)
+		}(i)
+	}
+	wg.Wait()
 }

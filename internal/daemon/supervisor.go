@@ -48,15 +48,18 @@ type Supervisor struct {
 	sockPath string
 	logPath  string
 
-	mu       sync.Mutex
-	meta     Meta
-	queue    []string
-	wakeCh   chan struct{}
-	stopOnce sync.Once
-	cancel   context.CancelFunc
-	ln       net.Listener
-	logFile  *os.File
-	wg       sync.WaitGroup
+	mu            sync.Mutex
+	meta          Meta
+	lastMetaFlush time.Time
+	metaFlushes   int
+	queue         []string
+	wakeCh        chan struct{}
+	stopOnce      sync.Once
+	cancel        context.CancelFunc
+	ln            net.Listener
+	logFile       *os.File
+	lockFile      *os.File
+	wg            sync.WaitGroup
 }
 
 // NewSupervisor initializes a Supervisor's 0700 state dir, 0600 meta.json, and
@@ -79,12 +82,22 @@ func NewSupervisor(opts SupervisorOptions) (*Supervisor, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := rejectSymlink(filepath.Join(sdir, lockFileName)); err != nil {
+		return nil, err
+	}
+	if supervisorLockHeld(sdir) {
+		return nil, fmt.Errorf("background session %q is already held by a live supervisor", id)
+	}
 	sockPath := strings.TrimSpace(opts.SocketPath)
 	if sockPath == "" {
 		sockPath, err = resolveSocketPath(sdir, id)
 		if err != nil {
 			return nil, err
 		}
+	}
+	sockPath, err = validateSocketPath(sdir, sockPath)
+	if err != nil {
+		return nil, err
 	}
 
 	// Preserve existing metadata fields written by StartDetached when present.
@@ -177,11 +190,12 @@ func (s *Supervisor) SetSessionID(sessionID string) {
 	defer s.mu.Unlock()
 	s.meta.SessionID = sessionID
 	s.meta.UpdatedAt = time.Now().UTC()
-	_ = writeMetaAtomic(s.sdir, s.meta)
+	s.flushMetaLocked()
 }
 
-// WriteLog appends one redacted line to the session's 0600 output.log and
-// updates LastLine in meta.json.
+// WriteLog appends one redacted line to the session's 0600 output.log, updates
+// in-memory LastLine immediately, and throttles meta.json fsyncs to at most
+// once per metaFlushInterval (status transitions and shutdown always flush).
 func (s *Supervisor) WriteLog(line string) {
 	redacted := scrubWith(s.opts.Redactor, line)
 	if !strings.HasSuffix(redacted, "\n") {
@@ -194,10 +208,46 @@ func (s *Supervisor) WriteLog(line string) {
 	}
 	last := session.SanitizeWindowTitle(strings.TrimSpace(redacted))
 	if last != "" {
+		now := time.Now().UTC()
 		s.meta.LastLine = last
-		s.meta.UpdatedAt = time.Now().UTC()
-		_ = writeMetaAtomic(s.sdir, s.meta)
+		s.meta.UpdatedAt = now
+		if s.lastMetaFlush.IsZero() || now.Sub(s.lastMetaFlush) >= metaFlushInterval {
+			s.flushMetaLocked()
+		}
 	}
+}
+
+func (s *Supervisor) flushMetaLocked() {
+	if err := writeMetaAtomic(s.sdir, s.meta); err == nil {
+		s.lastMetaFlush = time.Now().UTC()
+		s.metaFlushes++
+	}
+}
+
+func (s *Supervisor) metaFlushCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.metaFlushes
+}
+
+func (s *Supervisor) acquireLock() (*os.File, error) {
+	lockPath := filepath.Join(s.sdir, lockFileName)
+	if err := rejectSymlink(lockPath); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("background session %q lock already held: %w", s.meta.ID, err)
+	}
+	return f, nil
 }
 
 // Serve binds the 0600 Unix domain control socket, runs the prompt queue worker,
@@ -205,15 +255,37 @@ func (s *Supervisor) WriteLog(line string) {
 // finishes (when KeepIdle is false). All sockets, goroutines, and file handles
 // are cleaned up before Serve returns.
 func (s *Supervisor) Serve(ctx context.Context) error {
+	if _, err := validateSocketPath(s.sdir, s.sockPath); err != nil {
+		_ = s.closeLog()
+		return err
+	}
+
+	lockFile, err := s.acquireLock()
+	if err != nil {
+		_ = s.closeLog()
+		return err
+	}
+	releaseLock := func() {
+		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+		_ = lockFile.Close()
+	}
+
+	if err := os.Chmod(filepath.Dir(s.sockPath), 0o700); err != nil {
+		releaseLock()
+		_ = s.closeLog()
+		return err
+	}
 	_ = os.Remove(s.sockPath)
 	ln, err := net.Listen("unix", s.sockPath)
 	if err != nil {
+		releaseLock()
 		_ = s.closeLog()
 		return err
 	}
 	if err := os.Chmod(s.sockPath, 0o600); err != nil {
 		_ = ln.Close()
 		_ = os.Remove(s.sockPath)
+		releaseLock()
 		_ = s.closeLog()
 		return err
 	}
@@ -222,6 +294,7 @@ func (s *Supervisor) Serve(ctx context.Context) error {
 	s.mu.Lock()
 	s.ln = ln
 	s.cancel = cancel
+	s.lockFile = lockFile
 	s.meta.SocketPath = s.sockPath
 	if len(s.queue) > 0 {
 		s.meta.Status = StatusRunning
@@ -229,7 +302,7 @@ func (s *Supervisor) Serve(ctx context.Context) error {
 		s.meta.Status = StatusIdle
 	}
 	s.meta.UpdatedAt = time.Now().UTC()
-	_ = writeMetaAtomic(s.sdir, s.meta)
+	s.flushMetaLocked()
 	s.mu.Unlock()
 
 	defer func() {
@@ -327,7 +400,6 @@ func (s *Supervisor) shutdown(finalStatus, errMsg string) {
 			_ = ln.Close()
 		}
 		s.wg.Wait()
-		cleanupSocketFile(s.sdir, s.sockPath)
 
 		s.mu.Lock()
 		s.meta.Status = finalStatus
@@ -337,13 +409,20 @@ func (s *Supervisor) shutdown(finalStatus, errMsg string) {
 		}
 		s.meta.QueuedCount = len(s.queue)
 		s.meta.UpdatedAt = time.Now().UTC()
-		_ = writeMetaAtomic(s.sdir, s.meta)
+		s.flushMetaLocked()
 		lf := s.logFile
 		s.logFile = nil
+		lockF := s.lockFile
+		s.lockFile = nil
 		s.mu.Unlock()
 
+		cleanupSocketFile(s.sdir, s.sockPath)
 		if lf != nil {
 			_ = lf.Close()
+		}
+		if lockF != nil {
+			_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
+			_ = lockF.Close()
 		}
 	})
 }
@@ -384,14 +463,14 @@ func (s *Supervisor) handleConn(conn net.Conn) {
 		s.queue = append(s.queue, p)
 		s.meta.QueuedCount = len(s.queue)
 		s.meta.UpdatedAt = time.Now().UTC()
-		_ = writeMetaAtomic(s.sdir, s.meta)
+		s.flushMetaLocked()
 		m := s.meta
 		qlen := len(s.queue)
 		s.mu.Unlock()
 		s.notifyWorker()
 		writeRPCResp(conn, rpcResponse{OK: true, Meta: m, Queued: qlen})
 	case "logs":
-		data, err := os.ReadFile(s.logPath)
+		data, _, err := readTailBounded(s.logPath, maxRPCLogBytes)
 		if err != nil && !os.IsNotExist(err) {
 			writeRPCResp(conn, rpcResponse{OK: false, Error: err.Error()})
 			return
@@ -401,12 +480,13 @@ func (s *Supervisor) handleConn(conn net.Conn) {
 		if trimmed := strings.TrimSuffix(tailed, "\n"); trimmed != "" {
 			lines = strings.Split(trimmed, "\n")
 		}
-		writeRPCResp(conn, rpcResponse{OK: true, Meta: s.Meta(), Lines: lines})
+		resp := rpcResponse{OK: true, Meta: s.Meta(), Lines: lines}
+		writeBoundedLogsRPCResp(conn, resp)
 	case "set_settled":
 		s.mu.Lock()
 		s.meta.Settled = req.Settled
 		s.meta.UpdatedAt = time.Now().UTC()
-		_ = writeMetaAtomic(s.sdir, s.meta)
+		s.flushMetaLocked()
 		m := s.meta
 		s.mu.Unlock()
 		writeRPCResp(conn, rpcResponse{OK: true, Meta: m})
@@ -418,7 +498,7 @@ func (s *Supervisor) handleConn(conn net.Conn) {
 			s.meta.SnoozedUntil = req.SnoozedUntil.UTC()
 		}
 		s.meta.UpdatedAt = time.Now().UTC()
-		_ = writeMetaAtomic(s.sdir, s.meta)
+		s.flushMetaLocked()
 		m := s.meta
 		s.mu.Unlock()
 		writeRPCResp(conn, rpcResponse{OK: true, Meta: m})
@@ -438,6 +518,51 @@ func writeRPCResp(w io.Writer, resp rpcResponse) {
 	_, _ = w.Write(append(b, '\n'))
 }
 
+// writeBoundedLogsRPCResp ensures the serialized JSON response for RPC "logs"
+// always stays safely below maxRPCBytes so clients using bufio.Scanner never
+// fail with "token too long" on verbose logs.
+func writeBoundedLogsRPCResp(w io.Writer, resp rpcResponse) {
+	const limit = maxRPCBytes - 1024
+	for {
+		b, err := json.Marshal(resp)
+		if err != nil {
+			return
+		}
+		if len(b)+1 <= limit || len(resp.Lines) == 0 {
+			if len(b)+1 > limit {
+				// Even a single line or Meta exceeded limit: truncate lines.
+				resp.Lines = nil
+				b, err = json.Marshal(resp)
+				if err != nil {
+					return
+				}
+			}
+			_, _ = w.Write(append(b, '\n'))
+			return
+		}
+		if len(resp.Lines) == 1 {
+			// Single very long line: truncate its tail/head to fit.
+			line := resp.Lines[0]
+			keep := len(line) / 2
+			if keep > limit/2 {
+				keep = limit / 2
+			}
+			if keep == 0 {
+				resp.Lines = nil
+			} else {
+				resp.Lines[0] = line[len(line)-keep:]
+			}
+			continue
+		}
+		// Drop the oldest half of lines to converge in O(log N) marshals.
+		drop := len(resp.Lines) / 2
+		if drop < 1 {
+			drop = 1
+		}
+		resp.Lines = resp.Lines[drop:]
+	}
+}
+
 func (s *Supervisor) notifyWorker() {
 	select {
 	case s.wakeCh <- struct{}{}:
@@ -455,7 +580,7 @@ func (s *Supervisor) popNext() (string, bool) {
 	s.queue = s.queue[1:]
 	s.meta.QueuedCount = len(s.queue)
 	s.meta.UpdatedAt = time.Now().UTC()
-	_ = writeMetaAtomic(s.sdir, s.meta)
+	s.flushMetaLocked()
 	return next, true
 }
 
@@ -471,5 +596,5 @@ func (s *Supervisor) setStatus(status, errMsg string) {
 	s.meta.Status = status
 	s.meta.Error = session.SanitizeWindowTitle(scrubWith(s.opts.Redactor, errMsg))
 	s.meta.UpdatedAt = time.Now().UTC()
-	_ = writeMetaAtomic(s.sdir, s.meta)
+	s.flushMetaLocked()
 }

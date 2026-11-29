@@ -62,9 +62,21 @@ func ApplyLineEdits(content string, edits []LineEdit) (string, error) {
 			}
 		}
 	}
-	// apply bottom-up so indices stay valid
+	// apply bottom-up so indices stay valid; reject overlapping ranges first so
+	// earlier replacements cannot shift or corrupt later ranges (or panic).
 	ordered := append([]LineEdit(nil), edits...)
 	sortByStartDesc(ordered)
+	for i := 1; i < len(ordered); i++ {
+		if ordered[i].EndLine >= ordered[i-1].StartLine {
+			return "", errs.New(errs.ReasonEditTargetNotUnique, "overlapping line edit ranges",
+				map[string]string{
+					"first_start":  strconv.Itoa(ordered[i].StartLine),
+					"first_end":    strconv.Itoa(ordered[i].EndLine),
+					"second_start": strconv.Itoa(ordered[i-1].StartLine),
+					"second_end":   strconv.Itoa(ordered[i-1].EndLine),
+				})
+		}
+	}
 	for _, e := range ordered {
 		repl := splitKeepTrailing(e.ReplacementContent)
 		if e.ReplacementContent == "" {

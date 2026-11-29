@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/tools"
@@ -44,10 +45,12 @@ const (
 )
 
 const (
-	// DefaultMaxRenderBytes caps the user-turn 0 memory block size.
+	// DefaultMaxRenderBytes caps the user-turn 0 memory block and recall_memory output size.
 	DefaultMaxRenderBytes = 16 << 10 // 16 KiB
 	// MaxEntryBytes bounds a single memory file on read or write.
 	MaxEntryBytes = 64 << 10 // 64 KiB
+	// MaxRecallLimit caps the number of entries recall_memory can return per call.
+	MaxRecallLimit = 50
 )
 
 // slugRe restricts memory filenames to safe, lowercase ASCII slugs (no dots,
@@ -641,7 +644,8 @@ func (s *Store) ExecuteSaveTool(args map[string]any) (string, error) {
 	return fmt.Sprintf("saved memory %s/%s (%s)", entry.Scope, entry.Slug, entry.Title), nil
 }
 
-// ExecuteRecallTool runs a recall_memory tool invocation against s.
+// ExecuteRecallTool runs a recall_memory tool invocation against s, clamping
+// limit to MaxRecallLimit and bounding rendered output to DefaultMaxRenderBytes.
 func (s *Store) ExecuteRecallTool(args map[string]any) (string, error) {
 	query, _ := args["query"].(string)
 	scopeStr, _ := args["scope"].(string)
@@ -656,6 +660,9 @@ func (s *Store) ExecuteRecallTool(args map[string]any) (string, error) {
 			limit = lv
 		}
 	}
+	if limit > MaxRecallLimit {
+		limit = MaxRecallLimit
+	}
 
 	scope := Scope(strings.ToLower(strings.TrimSpace(scopeStr)))
 	if scope == "" {
@@ -669,16 +676,42 @@ func (s *Store) ExecuteRecallTool(args map[string]any) (string, error) {
 		return "no matching memories found", nil
 	}
 	var b strings.Builder
+	included := 0
 	for i, e := range entries {
+		var sec strings.Builder
 		if i > 0 {
-			b.WriteString("\n---\n")
+			sec.WriteString("\n---\n")
 		}
-		fmt.Fprintf(&b, "[%s/%s] %s\n", e.Scope, e.Slug, e.Title)
+		fmt.Fprintf(&sec, "[%s/%s] %s\n", e.Scope, e.Slug, e.Title)
 		if len(e.Tags) > 0 {
-			fmt.Fprintf(&b, "tags: %s\n", strings.Join(e.Tags, ", "))
+			fmt.Fprintf(&sec, "tags: %s\n", strings.Join(e.Tags, ", "))
 		}
-		b.WriteString(e.Body)
-		b.WriteByte('\n')
+		sec.WriteString(e.Body)
+		sec.WriteByte('\n')
+		part := sec.String()
+
+		if b.Len()+len(part) > DefaultMaxRenderBytes {
+			if included == 0 {
+				// First entry alone exceeds the byte budget: truncate cleanly at a UTF-8 boundary.
+				cut := DefaultMaxRenderBytes
+				if cut > len(part) {
+					cut = len(part)
+				}
+				for cut > 0 && cut < len(part) && !utf8.RuneStart(part[cut]) {
+					cut--
+				}
+				b.WriteString(part[:cut])
+				b.WriteString("\n…(truncated to stay within byte budget)\n")
+				included = 1
+			}
+			remaining := len(entries) - included
+			if remaining > 0 {
+				fmt.Fprintf(&b, "\n…(%d additional memories omitted to stay within %d-byte budget)\n", remaining, DefaultMaxRenderBytes)
+			}
+			break
+		}
+		b.WriteString(part)
+		included++
 	}
 	return b.String(), nil
 }
@@ -813,8 +846,11 @@ func cleanHeaderField(s string) string {
 				b.WriteByte(' ')
 				lastSpace = true
 			}
-		case !unicode.IsPrint(r):
-			// strip control/format chars
+		case !unicode.IsPrint(r) ||
+			(r >= 0x202a && r <= 0x202e) ||
+			(r >= 0x2066 && r <= 0x2069) ||
+			r == 0x200e || r == 0x200f || r == 0xfeff:
+			// strip control/format/bidi chars
 		default:
 			b.WriteRune(r)
 			lastSpace = false
