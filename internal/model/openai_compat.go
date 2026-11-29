@@ -354,12 +354,12 @@ func (t *OpenAICompatTransport) Stream(ctx context.Context, r Request) (<-chan S
 		return req, nil
 	}
 
-	resp, status, data, err := doWithRetry(ctx, clientOrDefault(t.Client), policyOrDefault(t.Retry), newReq)
+	resp, status, hdr, data, err := doWithRetry(ctx, clientOrDefault(t.Client), policyOrDefault(t.Retry), newReq)
 	if err != nil {
 		return nil, err
 	}
 	if resp == nil {
-		return nil, classifyOpenAIHTTPError(status, data)
+		return nil, classifyOpenAIHTTPError(status, hdr, data)
 	}
 
 	out := make(chan StreamEvent)
@@ -421,6 +421,13 @@ type toolCallAccum struct {
 	args strings.Builder
 }
 
+// maxOpenAIToolArgsBytes bounds cumulative tool-call argument bytes across SSE
+// frames in one response so a misbehaving server cannot exhaust memory with
+// many small chunks. A var so tests can tighten it.
+var maxOpenAIToolArgsBytes = 8 * 1024 * 1024
+
+const maxOpenAIToolCalls = 256
+
 // DecodeOpenAICompatSSE decodes an OpenAI/OpenRouter `text/event-stream` body
 // into Gravity's canonical StreamEvents. It reassembles chunked `tool_calls`,
 // reports inline errors/refusals/prompt blocks, and fails loudly if the stream
@@ -433,6 +440,7 @@ func DecodeOpenAICompatSSE(ctx context.Context, body io.Reader) <-chan StreamEve
 		sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 
 		toolCalls := map[int]*toolCallAccum{}
+		totalToolArgsBytes := 0
 		sawDone := false
 		sawFinish := false
 		emittedTools := false
@@ -539,7 +547,17 @@ func DecodeOpenAICompatSSE(ctx context.Context, body io.Reader) <-chan StreamEve
 					u.CachedInputTokens = ch.Usage.PromptTokensDetails.CachedTokens
 				}
 				if ch.Usage.CompletionTokensDetails != nil {
+					// OpenAI/OpenRouter completion_tokens includes reasoning_tokens,
+					// whereas Gravity's Usage.OutputTokens holds non-thought output
+					// tokens (matching Gemini's disjoint candidatesTokenCount +
+					// thoughtsTokenCount semantics used by Usage.Cost and Usage.Total).
 					u.ThoughtTokens = ch.Usage.CompletionTokensDetails.ReasoningTokens
+					if u.ThoughtTokens > 0 {
+						u.OutputTokens -= u.ThoughtTokens
+						if u.OutputTokens < 0 {
+							u.OutputTokens = 0
+						}
+					}
 				}
 				pendingUsage = u
 			}
@@ -572,6 +590,10 @@ func DecodeOpenAICompatSSE(ctx context.Context, body io.Reader) <-chan StreamEve
 			for _, tc := range choice.Delta.ToolCalls {
 				acc, ok := toolCalls[tc.Index]
 				if !ok {
+					if len(toolCalls) >= maxOpenAIToolCalls {
+						send(ctx, out, StreamEvent{Err: fmt.Errorf("openai-compat tool call count exceeds %d cap", maxOpenAIToolCalls)})
+						return
+					}
 					acc = &toolCallAccum{}
 					toolCalls[tc.Index] = acc
 				}
@@ -579,10 +601,19 @@ func DecodeOpenAICompatSSE(ctx context.Context, body io.Reader) <-chan StreamEve
 					acc.id = tc.ID
 				}
 				if tc.Function.Name != "" {
+					if len(acc.name)+len(tc.Function.Name) > 1024 {
+						send(ctx, out, StreamEvent{Err: fmt.Errorf("openai-compat tool call name exceeds length cap")})
+						return
+					}
 					acc.name += tc.Function.Name
 				}
 				if tc.Function.Arguments != "" {
+					if totalToolArgsBytes+len(tc.Function.Arguments) > maxOpenAIToolArgsBytes {
+						send(ctx, out, StreamEvent{Err: fmt.Errorf("openai-compat tool call arguments exceed %d byte cap", maxOpenAIToolArgsBytes)})
+						return
+					}
 					acc.args.WriteString(tc.Function.Arguments)
+					totalToolArgsBytes += len(tc.Function.Arguments)
 				}
 			}
 
@@ -652,8 +683,11 @@ func mapOpenAIFinishReason(raw string) string {
 	}
 }
 
-func classifyOpenAIHTTPError(status int, data []byte) error {
+func classifyOpenAIHTTPError(status int, hdr http.Header, data []byte) error {
 	if aip := errs.ParseAIP(data); aip != nil && aip.Reason != errs.ReasonModelBackendError {
+		if status == http.StatusTooManyRequests || aip.Reason == errs.ReasonModelRateLimited {
+			attachRateLimitHeaders(aip, hdr)
+		}
 		return aip
 	}
 	msg := sanitizeForTerminal(extractOpenAIErrorMessage(data))
@@ -662,7 +696,9 @@ func classifyOpenAIHTTPError(status int, data []byte) error {
 	}
 	switch status {
 	case http.StatusTooManyRequests:
-		return errs.New(errs.ReasonModelRateLimited, msg, map[string]string{"httpStatus": "429"})
+		e := errs.New(errs.ReasonModelRateLimited, msg, map[string]string{"httpStatus": "429"})
+		attachRateLimitHeaders(e, hdr)
+		return e
 	case http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return errs.New(errs.ReasonModelUnavailable, msg, map[string]string{"httpStatus": fmt.Sprintf("%d", status)})
 	default:

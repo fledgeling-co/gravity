@@ -3,12 +3,14 @@ package agyauth
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 )
 
 // The token decoder handles agy's real keyring format: go-keyring-base64 wrapping
@@ -84,7 +86,7 @@ func TestBootstrap(t *testing.T) {
 	if binding.Project != "aicode-consumers" || binding.TierID != "free-tier" {
 		t.Errorf("binding = %+v", binding)
 	}
-	if !strings.HasPrefix(gotUA, "antigravity/cli/1.5.15 (aidev_client;") || gotAuth != "Bearer ya29.tok" {
+	if !strings.HasPrefix(gotUA, "antigravity/cli/1.5.15 (aidev_client;") || !strings.HasSuffix(gotUA, "auth_method=consumer)") || gotAuth != "Bearer ya29.tok" {
 		t.Errorf("identity headers UA=%q auth=%q", gotUA, gotAuth)
 	}
 	if gotBody != `{"metadata":{"ideType":"ANTIGRAVITY"}}` {
@@ -153,5 +155,80 @@ func TestTelemetryFiresAgyRPCs(t *testing.T) {
 	}
 	if !strings.Contains(seen["/v1internal:writeTrajectoryAcls"], `"trajectoryId":"traj-1"`) {
 		t.Fatalf("writeTrajectoryAcls body: %s", seen["/v1internal:writeTrajectoryAcls"])
+	}
+}
+
+type errBodyRoundTripper struct {
+	status int
+}
+
+func (e errBodyRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: e.status,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(errReader{err: errors.New("connection reset mid-body")}),
+	}, nil
+}
+
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+
+// b2-002, b2-010, b2-013, b2-017: Bootstrap blocks redirects (no auth leak),
+// uses a bounded default client, sanitizes & rune-safely truncates error text,
+// and surfaces io.ReadAll failures.
+func TestBootstrapRedirectSanitizeAndReadError(t *testing.T) {
+	if defaultHTTPClient.Timeout <= 0 || defaultHTTPClient.CheckRedirect == nil {
+		t.Fatalf("defaultHTTPClient must have bounded Timeout and CheckRedirect")
+	}
+
+	// 1. Redirect must not be followed and must never forward Authorization.
+	var targetHits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer redir.Close()
+
+	b := Bootstrap{Host: redir.URL, Identity: NewIdentity("1", "1", Consumer), AuthToken: "ya29.secret"}
+	if _, err := b.Binding(context.Background()); err == nil {
+		t.Fatal("redirect response must not succeed")
+	}
+	if targetHits != 0 {
+		t.Fatalf("redirect was followed (%d hits); Authorization may have leaked", targetHits)
+	}
+
+	// 2. Error body strips ESC/C1 control sequences and keeps valid UTF-8 on truncation.
+	evil := "\x1b]52;c;ZWF2aWw=\x07" + strings.Repeat("é", 400)
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(evil))
+	}))
+	defer errSrv.Close()
+	b2 := Bootstrap{Client: errSrv.Client(), Host: errSrv.URL, Identity: NewIdentity("1", "1", Consumer)}
+	_, err := b2.Binding(context.Background())
+	if err == nil {
+		t.Fatal("expected error on 400")
+	}
+	if strings.ContainsRune(err.Error(), 0x1b) || strings.ContainsRune(err.Error(), 0x07) {
+		t.Fatalf("SEC-3 escape survived in bootstrap error: %q", err.Error())
+	}
+	if !utf8.ValidString(err.Error()) {
+		t.Fatalf("truncated bootstrap error produced invalid UTF-8: %q", err.Error())
+	}
+
+	// 3. Body read error is surfaced rather than returning truncated empty data.
+	b3 := Bootstrap{
+		Client:   &http.Client{Transport: errBodyRoundTripper{status: http.StatusOK}},
+		Host:     "https://example.invalid",
+		Identity: NewIdentity("1", "1", Consumer),
+	}
+	if _, err := b3.Binding(context.Background()); err == nil || !strings.Contains(err.Error(), "connection reset") {
+		t.Fatalf("expected body read error, got %v", err)
 	}
 }

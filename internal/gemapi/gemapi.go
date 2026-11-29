@@ -5,7 +5,11 @@
 // (GAPI-2); generated media is written to the session directory (GAPI-5).
 package gemapi
 
-import "path/filepath"
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+)
 
 // Tool is a Gemini API tool.
 type Tool struct {
@@ -54,8 +58,52 @@ func BySlash(cmd string) (Tool, bool) {
 	return Tool{}, false
 }
 
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanMediaSegment(s, fallback string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || hasControlChar(s) {
+		return fallback
+	}
+	s = strings.ReplaceAll(s, "\\", "/")
+	s = filepath.Base(s)
+	if s == "" || s == "." || s == ".." || s == string(filepath.Separator) || strings.ContainsAny(s, "/\\") {
+		return fallback
+	}
+	return s
+}
+
+func validateMediaSegment(kind, s string) error {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "." || s == ".." || hasControlChar(s) || strings.ContainsAny(s, "/\\") {
+		return fmt.Errorf("invalid media %s %q", kind, s)
+	}
+	return nil
+}
+
+// SafeMediaOutputPath validates tool and name as single path segments and
+// returns a path strictly contained under <sessionDir>/media/<tool>/<name>.
+func SafeMediaOutputPath(sessionDir, tool, name string) (string, error) {
+	if err := validateMediaSegment("tool", tool); err != nil {
+		return "", err
+	}
+	if err := validateMediaSegment("name", name); err != nil {
+		return "", err
+	}
+	return filepath.Join(sessionDir, "media", strings.TrimSpace(tool), strings.TrimSpace(name)), nil
+}
+
 // MediaOutputPath is where a generated media file is written (GAPI-5): under the
-// session directory, so its path can be returned to the caller.
+// session directory, so its path can be returned to the caller. Both tool and
+// name are confined to single path segments so traversal inputs (like "..")
+// cannot escape <sessionDir>/media.
 func MediaOutputPath(sessionDir, tool, name string) string {
-	return filepath.Join(sessionDir, "media", tool, name)
+	return filepath.Join(sessionDir, "media", cleanMediaSegment(tool, "media"), cleanMediaSegment(name, "output"))
 }

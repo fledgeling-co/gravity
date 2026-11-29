@@ -38,10 +38,29 @@ func TestBySlash(t *testing.T) {
 	}
 }
 
-// GAPI-5: media output lands under the session directory.
+// GAPI-5 / b2-016: media output lands strictly under the session directory.
 func TestMediaOutputPath(t *testing.T) {
 	p := MediaOutputPath("/s/1", "image", "out.png")
-	if !strings.HasPrefix(p, "/s/1/") || !strings.HasSuffix(p, "out.png") {
+	if !strings.HasPrefix(p, "/s/1/media/image/") || !strings.HasSuffix(p, "out.png") {
 		t.Errorf("media path = %q", p)
+	}
+	for _, tc := range []struct{ tool, name string }{
+		{"image", ".."},
+		{"image", "."},
+		{"image", "../../etc/passwd"},
+		{"../../etc", "passwd"},
+		{"..", ".."},
+		{"image", "..\\..\\evil.png"},
+	} {
+		got := MediaOutputPath("/s/1", tc.tool, tc.name)
+		if !strings.HasPrefix(got, "/s/1/media/") || strings.Contains(got, "..") {
+			t.Errorf("MediaOutputPath(%q, %q) escaped media dir: %q", tc.tool, tc.name, got)
+		}
+		if _, err := SafeMediaOutputPath("/s/1", tc.tool, tc.name); err == nil {
+			t.Errorf("SafeMediaOutputPath(%q, %q) should fail on traversal", tc.tool, tc.name)
+		}
+	}
+	if safe, err := SafeMediaOutputPath("/s/1", "image", "ok.png"); err != nil || safe != "/s/1/media/image/ok.png" {
+		t.Errorf("SafeMediaOutputPath valid = %q err=%v", safe, err)
 	}
 }

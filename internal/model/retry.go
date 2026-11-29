@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // retryableStatuses are the HTTP statuses Gravity retries with backoff (MODEL-8).
@@ -97,21 +100,21 @@ func retryableTransportError(ctx context.Context, err error) bool {
 
 // doWithRetry sends the request newReq builds, retrying a retryable status or
 // transient network error with backoff (MODEL-8). It returns the response when
-// the status is 200, with the body unread; otherwise the final status and its
-// (bounded) body, already closed. A wait the server asks for (Retry-After, or
-// RetryInfo.retryDelay) is honoured when it fits under the policy's cap; when it
-// does not — a quota that resets in an hour — the call is not retried, since an
-// earlier retry cannot succeed.
-func doWithRetry(ctx context.Context, client *http.Client, pol RetryPolicy, newReq func() (*http.Request, error)) (*http.Response, int, []byte, error) {
+// the status is 200, with the body unread; otherwise the final status, headers,
+// and (bounded) body, already closed. A wait the server asks for (Retry-After,
+// or RetryInfo.retryDelay) is honoured when it fits under the policy's cap;
+// when it does not — a quota that resets in an hour — the call is not retried,
+// since an earlier retry cannot succeed.
+func doWithRetry(ctx context.Context, client *http.Client, pol RetryPolicy, newReq func() (*http.Request, error)) (*http.Response, int, http.Header, []byte, error) {
 	for attempt := 0; ; attempt++ {
 		req, err := newReq()
 		if err != nil {
-			return nil, 0, nil, err
+			return nil, 0, nil, nil, err
 		}
 		resp, err := client.Do(req)
 		if err != nil {
 			if !retryableTransportError(ctx, err) || attempt >= pol.MaxRetries {
-				return nil, 0, nil, err
+				return nil, 0, nil, nil, err
 			}
 			delay := Backoff(attempt, pol.Base, pol.Max, rand.Float64)
 			observeRetry(ctx, RetryEvent{Attempt: attempt + 1, Max: pol.MaxRetries, Status: 0,
@@ -120,23 +123,24 @@ func doWithRetry(ctx context.Context, client *http.Client, pol RetryPolicy, newR
 			select {
 			case <-ctx.Done():
 				t.Stop()
-				return nil, 0, nil, ctx.Err()
+				return nil, 0, nil, nil, ctx.Err()
 			case <-t.C:
 			}
 			continue
 		}
 		if resp.StatusCode == http.StatusOK {
-			return resp, http.StatusOK, nil, nil
+			return resp, http.StatusOK, nil, nil, nil
 		}
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		resp.Body.Close()
+		hdr := resp.Header.Clone()
 		if !Retryable(resp.StatusCode) || attempt >= pol.MaxRetries {
-			return nil, resp.StatusCode, data, nil
+			return nil, resp.StatusCode, hdr, data, nil
 		}
 		delay := Backoff(attempt, pol.Base, pol.Max, rand.Float64)
-		if asked, ok := serverDelay(resp.Header, data); ok {
+		if asked, ok := serverDelay(hdr, data); ok {
 			if asked > pol.Max {
-				return nil, resp.StatusCode, data, nil
+				return nil, resp.StatusCode, hdr, data, nil
 			}
 			if asked > delay {
 				delay = asked
@@ -148,19 +152,84 @@ func doWithRetry(ctx context.Context, client *http.Client, pol RetryPolicy, newR
 		select {
 		case <-ctx.Done():
 			t.Stop()
-			return nil, 0, nil, ctx.Err()
+			return nil, 0, nil, nil, ctx.Err()
 		case <-t.C:
 		}
 	}
 }
 
-// serverDelay reads the wait a backend asked for: a Retry-After header in
-// seconds, or a google.rpc.RetryInfo detail's retryDelay ("17s", "1.5s").
-func serverDelay(h http.Header, body []byte) (time.Duration, bool) {
-	if v := strings.TrimSpace(h.Get("Retry-After")); v != "" {
-		if s, err := strconv.Atoi(v); err == nil && s >= 0 {
-			return time.Duration(s) * time.Second, true
+// parseRetryAfter parses an HTTP Retry-After header (non-negative delta seconds
+// or RFC 9110 §10.2.3 HTTP-date) relative to now, clamping huge values to
+// math.MaxInt64 so time.Duration multiplication never overflows negative.
+func parseRetryAfter(raw string, now time.Time) (time.Duration, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return 0, false
+	}
+	if sec, err := strconv.ParseInt(v, 10, 64); err == nil {
+		if sec < 0 {
+			return 0, false
 		}
+		const maxSec = math.MaxInt64 / int64(time.Second)
+		if sec >= maxSec {
+			return time.Duration(math.MaxInt64), true
+		}
+		return time.Duration(sec) * time.Second, true
+	}
+	if sec, err := strconv.ParseFloat(v, 64); err == nil {
+		if math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 {
+			return 0, false
+		}
+		maxSec := float64(math.MaxInt64) / float64(time.Second)
+		if sec >= maxSec {
+			return time.Duration(math.MaxInt64), true
+		}
+		return time.Duration(sec * float64(time.Second)), true
+	}
+	for _, layout := range []string{http.TimeFormat, time.RFC1123, time.RFC1123Z, time.RFC850, time.ANSIC} {
+		if ts, err := time.Parse(layout, v); err == nil {
+			d := ts.Sub(now)
+			if d < 0 {
+				d = 0
+			}
+			return d, true
+		}
+	}
+	return 0, false
+}
+
+// attachRateLimitHeaders propagates sanitized Retry-After and X-RateLimit-Reset
+// headers onto a rate-limit errs.Error so account.WaitForReset (MODEL-14) can
+// honour the server's exact reset window.
+func attachRateLimitHeaders(e *errs.Error, h http.Header) {
+	if e == nil || len(h) == 0 {
+		return
+	}
+	ra := sanitizeForTerminal(strings.TrimSpace(h.Get("Retry-After")))
+	rlr := sanitizeForTerminal(strings.TrimSpace(h.Get("X-RateLimit-Reset")))
+	if rlr == "" {
+		rlr = sanitizeForTerminal(strings.TrimSpace(h.Get("RateLimit-Reset")))
+	}
+	if ra == "" && rlr == "" {
+		return
+	}
+	if e.Metadata == nil {
+		e.Metadata = map[string]string{}
+	}
+	if ra != "" && e.Metadata["retryAfter"] == "" {
+		e.Metadata["retryAfter"] = ra
+	}
+	if rlr != "" && e.Metadata["rateLimitReset"] == "" {
+		e.Metadata["rateLimitReset"] = rlr
+	}
+}
+
+// serverDelay reads the wait a backend asked for: a Retry-After header (delta
+// seconds or RFC 9110 HTTP-date), or a google.rpc.RetryInfo detail's retryDelay
+// ("17s", "1.5s").
+func serverDelay(h http.Header, body []byte) (time.Duration, bool) {
+	if d, ok := parseRetryAfter(h.Get("Retry-After"), time.Now()); ok {
+		return d, true
 	}
 	var env struct {
 		Error struct {

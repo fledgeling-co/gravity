@@ -26,7 +26,7 @@ func TestUserAgent(t *testing.T) {
 }
 
 func TestAuthMethod(t *testing.T) {
-	for _, m := range []AuthMethod{Business, Paygo, StandardTier, FreeTier} {
+	for _, m := range []AuthMethod{Business, Consumer, Paygo, StandardTier, FreeTier} {
 		if !m.Valid() {
 			t.Errorf("%s should be valid", m)
 		}
@@ -37,6 +37,14 @@ func TestAuthMethod(t *testing.T) {
 	// an invalid method falls back to the default
 	if got := NewIdentity("1", "2", AuthMethod("bogus")).AuthMethod; got != DefaultAuthMethod {
 		t.Errorf("invalid method = %s, want default %s", got, DefaultAuthMethod)
+	}
+	// b2-011: live "consumer" auth_method must survive NewIdentity and UserAgent.
+	cid := NewIdentity("1.5.15", "1027820220", Consumer)
+	if cid.AuthMethod != Consumer {
+		t.Errorf("consumer method overwritten to %q", cid.AuthMethod)
+	}
+	if !strings.HasSuffix(cid.UserAgent(), "auth_method=consumer)") {
+		t.Errorf("UserAgent lost consumer auth_method: %q", cid.UserAgent())
 	}
 }
 
@@ -89,10 +97,42 @@ func TestScanBinary(t *testing.T) {
 	if len(info.Creds) != 1 {
 		t.Fatalf("creds = %+v, want 1", info.Creds)
 	}
-	// second scan returns the same (cache path)
-	info2, _ := ScanBinary(path)
+	// second scan returns the same (cache path) and isolates slice mutations (b2-014).
+	info.Creds[0].ClientID = "mutated"
+	info2, err := ScanBinary(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if info2.Changelist != info.Changelist || len(info2.Creds) != len(info.Creds) {
 		t.Error("cached scan disagreed with the first")
+	}
+	if info2.Creds[0].ClientID == "mutated" {
+		t.Fatal("mutating returned Creds corrupted scanCache")
+	}
+	info2.Creds[0].ClientID = "mutated-again"
+	info3, err := ScanBinary(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info3.Creds[0].ClientID == "mutated-again" {
+		t.Fatal("mutating cache-hit Creds corrupted scanCache")
+	}
+
+	// b2-014: non-regular file (directory) must be rejected.
+	if _, err := ScanBinary(dir); err == nil {
+		t.Error("ScanBinary should reject non-regular file")
+	}
+
+	// b2-014: oversized file must be rejected without reading it all.
+	oldMax := maxScanBinaryBytes
+	maxScanBinaryBytes = 32
+	defer func() { maxScanBinaryBytes = oldMax }()
+	bigPath := filepath.Join(dir, "huge-agy")
+	if err := os.WriteFile(bigPath, []byte(strings.Repeat("x", 64)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ScanBinary(bigPath); err == nil {
+		t.Error("ScanBinary should reject file exceeding maxScanBinaryBytes")
 	}
 }
 

@@ -7,10 +7,40 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/fledgeling-co/gravity/internal/model"
 )
+
+// defaultHTTPTimeout bounds outbound OAuth/bootstrap requests when a caller
+// does not inject a custom client.
+const defaultHTTPTimeout = 30 * time.Second
+
+func noRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+// defaultHTTPClient is the package-level client used instead of
+// http.DefaultClient so requests always carry a bounded timeout and never
+// follow cross-origin or downgrade redirects with Authorization headers.
+var defaultHTTPClient = &http.Client{
+	Timeout:       defaultHTTPTimeout,
+	CheckRedirect: noRedirect,
+}
+
+func agyHTTPClient(c *http.Client) *http.Client {
+	if c == nil {
+		return defaultHTTPClient
+	}
+	if c.CheckRedirect != nil {
+		return c
+	}
+	cp := *c
+	cp.CheckRedirect = noRedirect
+	return &cp
+}
 
 // The Cloud Code Assist bootstrap (AUTH-10, P7), verified live on 2026-11-24.
 // Before any generation, agy calls loadCodeAssist to learn its project id and
@@ -151,25 +181,40 @@ func (b Bootstrap) post(ctx context.Context, url string, reqBody []byte) ([]byte
 	if b.AuthToken != "" {
 		req.Header.Set("Authorization", "Bearer "+b.AuthToken)
 	}
-	client := b.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client := agyHTTPClient(b.Client)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxBootstrapBytes))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBootstrapBytes))
+	if err != nil {
+		return nil, fmt.Errorf("read bootstrap %s response: %w", url, err)
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("bootstrap %s returned %d: %s", url, resp.StatusCode, truncate(string(data), 300))
+		return nil, fmt.Errorf("bootstrap %s returned %d: %s", url, resp.StatusCode, sanitizeRemoteText(string(data), 300))
 	}
 	return data, nil
 }
 
-func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n] + "…"
+// sanitizeRemoteText strips C0/C1 control characters (including ESC) and caps
+// the output by rune count so remote error bodies cannot inject terminal escape
+// sequences or split multi-byte UTF-8 sequences (SEC-3).
+func sanitizeRemoteText(s string, maxRunes int) string {
+	var b strings.Builder
+	count := 0
+	for _, r := range s {
+		if r == '\n' || r == '\t' {
+			r = ' '
+		} else if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+			continue
+		}
+		if maxRunes > 0 && count >= maxRunes {
+			b.WriteString("…")
+			break
+		}
+		b.WriteRune(r)
+		count++
 	}
-	return s
+	return strings.TrimSpace(b.String())
 }

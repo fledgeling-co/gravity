@@ -2,8 +2,11 @@ package model
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // MODEL-10: a request adapts to an OpenAI chat-completions body.
@@ -57,5 +60,27 @@ func TestGatewayBodyNoKeyInBody(t *testing.T) {
 	body, _ := BuildGatewayBody(Request{Model: "m", Contents: []Content{{Role: RoleUser, Parts: []Part{{Text: "x"}}}}}, true)
 	if !strings.Contains(string(body), `"stream":true`) {
 		t.Error("stream flag not set")
+	}
+}
+
+// b2-004: GatewayRequest refuses cleartext non-loopback HTTP and
+// BuildGatewayBody enforces Request.Validate() (no trailing model prefill).
+func TestGatewayRequestHTTPSAndBodyValidation(t *testing.T) {
+	if _, err := GatewayRequest("http://gateway.example.com/v1", "key-123", []byte(`{}`)); err == nil {
+		t.Fatal("GatewayRequest must refuse non-loopback cleartext HTTP")
+	}
+	if _, err := GatewayRequest("http://127.0.0.1:8080/v1", "key-123", []byte(`{}`)); err != nil {
+		t.Fatalf("GatewayRequest should allow loopback HTTP: %v", err)
+	}
+	_, err := BuildGatewayBody(Request{
+		Model: "gemini-4-pro",
+		Contents: []Content{
+			{Role: RoleUser, Parts: []Part{{Text: "hi"}}},
+			{Role: RoleModel, Parts: []Part{{Text: "prefill"}}},
+		},
+	}, true)
+	var ge *errs.Error
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonModelPrefillUnsupported {
+		t.Fatalf("BuildGatewayBody with trailing model turn = %v, want MODEL_PREFILL_UNSUPPORTED", err)
 	}
 }

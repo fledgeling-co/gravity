@@ -81,4 +81,13 @@ func TestAgentResources(t *testing.T) {
 	if _, err := AgentRequest("", "GET", ResourceWebhook, "", ""); err == nil {
 		t.Error("no api key should fail")
 	}
+	// b2-001: PollRequest and AgentRequest reject path traversal / injection.
+	for _, bad := range []string{"..", ".", "../credentials/1", "a/b", "a?b=1", "a#frag", "a\x1b"} {
+		if _, err := PollRequest("key", bad); err == nil {
+			t.Errorf("PollRequest accepted unsafe id %q", bad)
+		}
+		if _, err := AgentRequest("key", "GET", ResourceEnvironment, bad, ""); err == nil {
+			t.Errorf("AgentRequest accepted unsafe id %q", bad)
+		}
+	}
 }

@@ -5,6 +5,7 @@ package plan
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -34,7 +35,10 @@ type Item struct {
 	Status Status
 }
 
-// Plan is an ordered, concurrency-safe list of items.
+// Plan is an ordered, concurrency-safe list of items. Callers must read items
+// through Snapshot (or Get/OpenItems/Count/Complete) rather than accessing
+// Items directly; Items remains exported only until Wave B migrates remaining
+// runtime callbacks to Snapshot.
 type Plan struct {
 	mu    sync.RWMutex
 	Items []Item
@@ -50,17 +54,36 @@ func (p *Plan) Snapshot() []Item {
 	return out
 }
 
-// Replace atomically replaces all items in the plan without copying the mutex.
-func (p *Plan) Replace(items []Item) {
+// Replace atomically validates and replaces all items in the plan without
+// copying the mutex. Every item must carry a non-empty unique ID and a valid
+// Status; on validation failure the existing plan is left unchanged.
+func (p *Plan) Replace(items []Item) error {
+	seen := make(map[string]struct{}, len(items))
+	cp := make([]Item, len(items))
+	for i, it := range items {
+		if strings.TrimSpace(it.ID) == "" {
+			return fmt.Errorf("plan item at index %d has empty id", i)
+		}
+		if _, dup := seen[it.ID]; dup {
+			return fmt.Errorf("duplicate plan item id %q", it.ID)
+		}
+		if !ValidStatus(it.Status) {
+			return fmt.Errorf("invalid status %q for plan item %q", it.Status, it.ID)
+		}
+		seen[it.ID] = struct{}{}
+		cp[i] = it
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	cp := make([]Item, len(items))
-	copy(cp, items)
 	p.Items = cp
+	return nil
 }
 
-// Add appends a pending item. A duplicate id is rejected.
+// Add appends a pending item. An empty or duplicate id is rejected.
 func (p *Plan) Add(id, text string) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("plan item id must not be empty")
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, it := range p.Items {

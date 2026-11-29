@@ -71,3 +71,43 @@ func TestPlanConcurrentSnapshotAndReplace(t *testing.T) {
 	}
 	<-done
 }
+
+// b2-018: Plan.Replace validates non-empty unique IDs and valid statuses
+// atomically, leaving existing items unchanged on error.
+func TestPlanReplaceValidation(t *testing.T) {
+	var p Plan
+	if err := p.Replace([]Item{
+		{ID: "1", Text: "first", Status: Pending},
+		{ID: "2", Text: "second", Status: InProgress},
+	}); err != nil {
+		t.Fatalf("valid Replace failed: %v", err)
+	}
+	if err := p.Add("", "empty id"); err == nil {
+		t.Error("Add should reject empty id")
+	}
+	for _, tc := range []struct {
+		name  string
+		items []Item
+	}{
+		{"empty-id", []Item{{ID: " ", Text: "x", Status: Pending}}},
+		{"duplicate-id", []Item{{ID: "a", Text: "x", Status: Pending}, {ID: "a", Text: "y", Status: Done}}},
+		{"invalid-status", []Item{{ID: "a", Text: "x", Status: Status("bogus")}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := p.Replace(tc.items); err == nil {
+				t.Fatalf("Replace(%s) should fail validation", tc.name)
+			}
+			snap := p.Snapshot()
+			if len(snap) != 2 || snap[0].ID != "1" || snap[1].ID != "2" {
+				t.Fatalf("failed Replace mutated existing plan: %+v", snap)
+			}
+		})
+	}
+	// Replace(nil) cleanly clears the plan.
+	if err := p.Replace(nil); err != nil {
+		t.Fatalf("Replace(nil) err = %v", err)
+	}
+	if got := p.Snapshot(); len(got) != 0 {
+		t.Fatalf("Snapshot after Replace(nil) = %+v, want empty", got)
+	}
+}

@@ -33,25 +33,44 @@ type Client struct {
 	w   io.Writer
 	wmu sync.Mutex // serialises writes; the read loop and callers both write
 
-	mu      sync.Mutex
-	nextID  int
-	pending map[string]chan rpcReply
-	accum   *promptAccum // set while a Prompt is in flight; collects assistant text
+	mu       sync.Mutex
+	nextID   int
+	pending  map[string]chan rpcReply
+	accum    *promptAccum // set while a Prompt is in flight; collects assistant text
+	closed   bool
+	closeErr error
 
 	// OnUpdate receives each session/update notification (assistant text, tool
-	// calls, plan, usage). nil drops them.
+	// calls, plan, usage). nil drops them. Callers mutating this on a live
+	// client must use SetOnUpdate (or SpawnWithOptions before the reader runs).
 	OnUpdate func(Update)
 	// OnPermission answers the agent's session/request_permission. nil REJECTS
 	// (fail closed): an allow must be set explicitly by the caller, which does so
 	// only because gravity's own gate runs downstream in the tool server, making
 	// agy's permission layer redundant. A forgotten OnPermission denies rather
-	// than silently allowing.
+	// than silently allowing. Callers mutating this on a live client must use
+	// SetOnPermission (or SpawnWithOptions before the reader runs).
 	OnPermission func(params json.RawMessage) bool
 }
 
+// SetOnUpdate sets the session/update notification callback safely under c.mu.
+func (c *Client) SetOnUpdate(fn func(Update)) {
+	c.mu.Lock()
+	c.OnUpdate = fn
+	c.mu.Unlock()
+}
+
+// SetOnPermission sets the session/request_permission callback safely under c.mu.
+func (c *Client) SetOnPermission(fn func(params json.RawMessage) bool) {
+	c.mu.Lock()
+	c.OnPermission = fn
+	c.mu.Unlock()
+}
+
 type rpcReply struct {
-	result json.RawMessage
-	err    *RPCError
+	result   json.RawMessage
+	err      *RPCError
+	transErr error
 }
 
 // RPCError is a JSON-RPC error object.
@@ -116,8 +135,12 @@ type reader struct {
 
 // Run pumps the transport until EOF or context cancel, routing responses to
 // waiting callers and dispatching the agent's requests and notifications. It
-// returns the transport error, or nil on clean EOF.
-func (rd *reader) Run(ctx context.Context) error {
+// returns the transport error, or nil on clean EOF. Any pending or subsequent
+// client calls are unblocked with the transport error when Run exits.
+func (rd *reader) Run(ctx context.Context) (retErr error) {
+	defer func() {
+		rd.c.failPending(retErr)
+	}()
 	rd.br.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	for rd.br.Scan() {
 		if ctx.Err() != nil {
@@ -141,6 +164,26 @@ func (rd *reader) Run(ctx context.Context) error {
 		}
 	}
 	return rd.br.Err()
+}
+
+func (c *Client) failPending(err error) {
+	if err == nil {
+		err = io.ErrUnexpectedEOF
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
+	c.closeErr = err
+	pending := c.pending
+	c.pending = map[string]chan rpcReply{}
+	c.mu.Unlock()
+	wrapped := fmt.Errorf("agydrive: transport closed: %w", err)
+	for _, ch := range pending {
+		ch <- rpcReply{transErr: wrapped}
+	}
 }
 
 func (c *Client) deliver(key string, reply rpcReply) {
@@ -180,9 +223,12 @@ func (c *Client) handleNotification(m wireMsg) {
 func (c *Client) handleAgentRequest(m wireMsg) {
 	id := append(json.RawMessage(nil), bytes.TrimSpace(m.ID)...)
 	if m.Method == "session/request_permission" {
+		c.mu.Lock()
+		onPerm := c.OnPermission
+		c.mu.Unlock()
 		allow := false // fail closed: a nil OnPermission denies
-		if c.OnPermission != nil {
-			allow = c.OnPermission(m.Params)
+		if onPerm != nil {
+			allow = onPerm(m.Params)
 		}
 		opt := selectPermissionOption(m.Params, allow)
 		go c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": opt}}, nil)
@@ -335,6 +381,11 @@ func extractToolOutput(raw json.RawMessage) string {
 // call sends a request and waits for its response.
 func (c *Client) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	c.mu.Lock()
+	if c.closed {
+		err := c.closeErr
+		c.mu.Unlock()
+		return nil, fmt.Errorf("agydrive: transport closed: %w", err)
+	}
 	c.nextID++
 	idNum := c.nextID
 	key := strconv.Itoa(idNum)
@@ -355,6 +406,9 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 		c.mu.Unlock()
 		return nil, ctx.Err()
 	case reply := <-ch:
+		if reply.transErr != nil {
+			return nil, reply.transErr
+		}
 		if reply.err != nil {
 			return nil, reply.err
 		}

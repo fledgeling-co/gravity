@@ -174,10 +174,19 @@ func (c *Client) PromptFull(ctx context.Context, sessionID, text string) (Prompt
 
 // Session is a running agy ACP subprocess with its client and read loop wired.
 type Session struct {
-	Client *Client
-	cmd    *exec.Cmd
-	cancel context.CancelFunc
-	rderr  chan error
+	Client    *Client
+	cmd       *exec.Cmd
+	cancel    context.CancelFunc
+	rderr     chan error
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// SpawnOptions installs callbacks on the ACP client before the reader goroutine
+// starts, avoiding any race between Spawn returning and early incoming messages.
+type SpawnOptions struct {
+	OnUpdate     func(Update)
+	OnPermission func(params json.RawMessage) bool
 }
 
 // Spawn launches `agy acp --stdio` as a child and wires an ACP client to it.
@@ -196,6 +205,12 @@ type Session struct {
 // approval even on the real config. The read loop runs until the child exits;
 // Close stops it.
 func Spawn(ctx context.Context, agyPath, geminiDir string, skipPermissions bool) (*Session, error) {
+	return SpawnWithOptions(ctx, agyPath, geminiDir, skipPermissions, SpawnOptions{})
+}
+
+// SpawnWithOptions launches `agy acp --stdio` and installs opts callbacks on
+// the client before starting the reader goroutine.
+func SpawnWithOptions(ctx context.Context, agyPath, geminiDir string, skipPermissions bool, opts SpawnOptions) (*Session, error) {
 	if skipPermissions && geminiDir == "" {
 		return nil, fmt.Errorf("agydrive: refusing to skip permissions without an isolated --gemini-dir: agy's own tools would run auto-approved, bypassing gravity's gate")
 	}
@@ -223,16 +238,36 @@ func Spawn(ctx context.Context, agyPath, geminiDir string, skipPermissions bool)
 		return nil, fmt.Errorf("agydrive: start agy acp: %w", err)
 	}
 	client, rd := New(stdout, stdin)
+	if opts.OnUpdate != nil {
+		client.SetOnUpdate(opts.OnUpdate)
+	}
+	if opts.OnPermission != nil {
+		client.SetOnPermission(opts.OnPermission)
+	}
 	rderr := make(chan error, 1)
 	go func() { rderr <- rd.Run(runCtx) }()
 	return &Session{Client: client, cmd: cmd, cancel: cancel, rderr: rderr}, nil
 }
 
-// Close stops the read loop and the agy child, and waits for it to exit.
+// Close stops the read loop and the agy child, and waits for it to exit. It is
+// idempotent and safe to call more than once.
 func (s *Session) Close() error {
-	s.cancel()
-	_ = s.cmd.Process.Kill()
-	err := s.cmd.Wait()
-	<-s.rderr
-	return err
+	if s == nil {
+		return nil
+	}
+	s.closeOnce.Do(func() {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		if s.cmd != nil && s.cmd.Process != nil {
+			_ = s.cmd.Process.Kill()
+		}
+		if s.cmd != nil {
+			s.closeErr = s.cmd.Wait()
+		}
+		if s.rderr != nil {
+			<-s.rderr
+		}
+	})
+	return s.closeErr
 }

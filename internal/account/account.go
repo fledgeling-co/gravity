@@ -164,12 +164,15 @@ func (s *Store) AdvanceFailover() (Account, bool) {
 	if cur == -1 {
 		next = 0
 	}
-	if next >= len(s.failover) {
-		return Account{}, false
+	for next < len(s.failover) {
+		a, ok := s.get(s.failover[next])
+		if ok && !a.TOSDisabled {
+			s.activeID = a.ID
+			return a, true
+		}
+		next++
 	}
-	s.activeID = s.failover[next]
-	a, _ := s.get(s.activeID)
-	return a, true
+	return Account{}, false
 }
 
 // SetCeiling sets a spend ceiling for an account (AUTH-14).

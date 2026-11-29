@@ -8,6 +8,7 @@ import (
 	"github.com/fledgeling-co/gravity/internal/ext"
 	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/runtime"
 	"github.com/fledgeling-co/gravity/internal/tools"
 )
@@ -111,21 +112,40 @@ func (h *GatedHost) Call(ctx context.Context, name string, args map[string]any) 
 		}
 	}
 	// pre_tool hook (EXT-9): a blocking hook skips the call and tells the model why.
+	// Respect SBX-5: when CommandRefusal is set (no OS sandbox available), refuse
+	// rather than spawning unsandboxed hook processes.
 	if h.Hooks != nil && h.Hooks.Any() {
+		if h.Exec != nil && h.Exec.CommandRefusal != nil {
+			return fmt.Sprintf("refused: pre_tool hook cannot run: %v", h.Exec.CommandRefusal), true
+		}
 		argsJSON, _ := json.Marshal(args)
 		d := h.Hooks.Run(ctx, ext.PreTool, ext.HookInput{Event: ext.PreTool, Tool: name, Args: argsJSON})
 		if d.Blocked {
-			return "blocked by a pre_tool hook: " + d.Output, true
+			return "blocked by a pre_tool hook: " + h.scrubHookOutput(d.Output), true
 		}
 	}
 	r := h.Exec.Execute(ctx, call)
 	// post_tool hook (EXT-9): observe the result; a block is surfaced to the model.
 	if h.Hooks != nil && h.Hooks.Any() {
+		if h.Exec != nil && h.Exec.CommandRefusal != nil {
+			return fmt.Sprintf("refused: post_tool hook cannot run: %v", h.Exec.CommandRefusal), true
+		}
 		if d := h.Hooks.Run(ctx, ext.PostTool, ext.HookInput{Event: ext.PostTool, Tool: name}); d.Blocked {
-			return "flagged by a post_tool hook: " + d.Output, true
+			return "flagged by a post_tool hook: " + h.scrubHookOutput(d.Output), true
 		}
 	}
 	return r.Output, r.IsError
+}
+
+// scrubHookOutput applies SEC-2 secret redaction and TOOL-4 output capping
+// before hook diagnostics are returned to the driven model.
+func (h *GatedHost) scrubHookOutput(out string) string {
+	if h.Exec != nil && h.Exec.Redactor != nil {
+		out = h.Exec.Redactor.Redact(out)
+	} else {
+		out = redact.Redact(out)
+	}
+	return tools.CapOutput(out, tools.DefaultOutputCap).Shown
 }
 
 // isDeclared reports whether name is an offered tool. When the host was built with

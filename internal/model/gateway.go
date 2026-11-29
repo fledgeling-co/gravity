@@ -45,6 +45,9 @@ func gatewayRole(r Role) string {
 // parts are joined into one message. Tool parts are not sent on this path — the
 // gateway backend is for benchmark parity, where the harness drives tools.
 func BuildGatewayBody(r Request, stream bool) ([]byte, error) {
+	if err := r.Validate(); err != nil {
+		return nil, err
+	}
 	r = r.WithDefaults()
 	msgs := make([]gatewayMessage, 0, len(r.Contents)+1)
 	if strings.TrimSpace(r.System) != "" {
@@ -73,13 +76,18 @@ func BuildGatewayBody(r Request, stream bool) ([]byte, error) {
 }
 
 // GatewayRequest builds the HTTP request for a gateway call (MODEL-10): the
-// chat-completions endpoint under baseURL, Bearer auth, JSON content type. The
-// caller sends it with its own http.Client.
+// chat-completions endpoint under baseURL, Bearer auth, JSON content type. It
+// enforces HTTPS (or loopback HTTP) so bearer keys and workspace context are
+// never transmitted in cleartext over non-loopback HTTP.
 func GatewayRequest(baseURL, apiKey string, body []byte) (*http.Request, error) {
 	if strings.TrimSpace(apiKey) == "" {
 		return nil, fmt.Errorf("gateway backend needs an API key")
 	}
-	url := strings.TrimRight(baseURL, "/") + "/chat/completions"
+	ep, err := validateCatalogURL(baseURL, false)
+	if err != nil {
+		return nil, err
+	}
+	url := strings.TrimRight(ep, "/") + "/chat/completions"
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -109,6 +117,11 @@ type gatewayChunk struct {
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
+	Error *struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+		Code    any    `json:"code"`
+	} `json:"error"`
 	Usage *struct {
 		PromptTokens     int `json:"prompt_tokens"`
 		CompletionTokens int `json:"completion_tokens"`
@@ -128,12 +141,27 @@ func (t *GatewayTransport) Stream(ctx context.Context, r Request) (<-chan Stream
 		}
 		return req.WithContext(ctx), nil
 	}
-	resp, status, data, err := doWithRetry(ctx, clientOrDefault(t.Client), policyOrDefault(t.Retry), newReq)
+	resp, status, hdr, data, err := doWithRetry(ctx, clientOrDefault(t.Client), policyOrDefault(t.Retry), newReq)
 	if err != nil {
 		return nil, err
 	}
 	if resp == nil {
 		if e := errs.ParseAIP(data); e != nil {
+			if status == http.StatusTooManyRequests && e.Reason == errs.ReasonModelBackendError {
+				e = errs.New(errs.ReasonModelRateLimited, sanitizeForTerminal(e.Message), e.Metadata)
+			}
+			if status == http.StatusTooManyRequests || e.Reason == errs.ReasonModelRateLimited {
+				attachRateLimitHeaders(e, hdr)
+			}
+			return nil, e
+		}
+		if status == http.StatusTooManyRequests {
+			msg := sanitizeForTerminal(extractOpenAIErrorMessage(data))
+			if msg == "" {
+				msg = "gateway returned HTTP 429"
+			}
+			e := errs.New(errs.ReasonModelRateLimited, msg, map[string]string{"httpStatus": "429"})
+			attachRateLimitHeaders(e, hdr)
 			return nil, e
 		}
 		return nil, fmt.Errorf("gateway returned %d: %q", status, sanitizeForTerminal(string(data)))
@@ -144,18 +172,35 @@ func (t *GatewayTransport) Stream(ctx context.Context, r Request) (<-chan Stream
 		defer resp.Body.Close()
 		sc := bufio.NewScanner(resp.Body)
 		sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+		sawDone := false
+		sawFinish := false
 		for sc.Scan() {
 			line := sc.Text()
 			if !strings.HasPrefix(line, "data:") {
 				continue
 			}
 			payload := strings.TrimSpace(line[len("data:"):])
-			if payload == "" || payload == "[DONE]" {
+			if payload == "" {
 				continue
+			}
+			if payload == "[DONE]" {
+				sawDone = true
+				break
 			}
 			var ch gatewayChunk
 			if err := json.Unmarshal([]byte(payload), &ch); err != nil {
 				send(ctx, out, StreamEvent{Err: fmt.Errorf("decode gateway event: %w", err)})
+				return
+			}
+			if ch.Error != nil && (ch.Error.Message != "" || ch.Error.Type != "" || ch.Error.Code != nil) {
+				msg := sanitizeForTerminal(ch.Error.Message)
+				if msg == "" {
+					msg = sanitizeForTerminal(ch.Error.Type)
+				}
+				if msg == "" {
+					msg = "unknown gateway stream error"
+				}
+				send(ctx, out, StreamEvent{Err: fmt.Errorf("gateway stream error: %s", msg)})
 				return
 			}
 			ev := StreamEvent{}
@@ -164,6 +209,9 @@ func (t *GatewayTransport) Stream(ctx context.Context, r Request) (<-chan Stream
 					ev.Parts = []Part{{Text: c}}
 				}
 				ev.FinishReason = ch.Choices[0].FinishReason
+				if ev.FinishReason != "" {
+					sawFinish = true
+				}
 			}
 			if ch.Usage != nil {
 				ev.Usage = &Usage{InputTokens: ch.Usage.PromptTokens, OutputTokens: ch.Usage.CompletionTokens}
@@ -174,6 +222,13 @@ func (t *GatewayTransport) Stream(ctx context.Context, r Request) (<-chan Stream
 		}
 		if err := sc.Err(); err != nil {
 			send(ctx, out, StreamEvent{Err: err})
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if !sawDone && !sawFinish {
+			send(ctx, out, StreamEvent{Err: fmt.Errorf("gateway stream truncated before finish_reason or [DONE]")})
 		}
 	}()
 	return out, nil

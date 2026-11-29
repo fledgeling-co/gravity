@@ -1,8 +1,13 @@
 package account
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 func seed() *Store {
@@ -131,6 +136,115 @@ func TestLoadMissingIsEmpty(t *testing.T) {
 	s, err := Load(t.TempDir() + "/none.json")
 	if err != nil || len(s.List()) != 0 {
 		t.Errorf("missing file should load empty, got %d err=%v", len(s.List()), err)
+	}
+}
+
+// AUTH-13a / b2-009: AdvanceFailover must skip TOSDisabled accounts and return
+// false without switching activeID when no non-disabled candidate remains.
+func TestAdvanceFailoverSkipsTOSDisabled(t *testing.T) {
+	s := New()
+	_ = s.Add(Account{ID: "acctA", Mode: Subscription})
+	_ = s.Add(Account{ID: "acctB", Mode: Subscription})
+	_ = s.Add(Account{ID: "acctC", Mode: APIKey})
+	s.MarkTOSDisabled("acctB")
+	if err := s.SetFailover([]string{"acctA", "acctB", "acctC"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok := s.AdvanceFailover()
+	if !ok || got.ID != "acctC" {
+		t.Fatalf("AdvanceFailover = (%q, %v), want (acctC, true) skipping TOSDisabled acctB", got.ID, ok)
+	}
+	if a, _ := s.Active(); a.ID != "acctC" {
+		t.Fatalf("active = %q, want acctC", a.ID)
+	}
+
+	// Exhausted when only TOS-disabled accounts remain.
+	s2 := New()
+	_ = s2.Add(Account{ID: "acctA", Mode: Subscription})
+	_ = s2.Add(Account{ID: "acctB", Mode: Subscription})
+	s2.MarkTOSDisabled("acctB")
+	if err := s2.SetFailover([]string{"acctA", "acctB"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := s2.AdvanceFailover(); ok {
+		t.Fatalf("expected failover exhausted when remaining account is TOSDisabled, got %+v", got)
+	}
+	if a, _ := s2.Active(); a.ID != "acctA" {
+		t.Fatalf("active should remain acctA when failover exhausts, got %q", a.ID)
+	}
+
+	// Active outside chain: skip disabled head to reach first enabled account.
+	s3 := New()
+	_ = s3.Add(Account{ID: "outside", Mode: Subscription})
+	_ = s3.Add(Account{ID: "disabledHead", Mode: Subscription})
+	_ = s3.Add(Account{ID: "enabledTail", Mode: APIKey})
+	s3.MarkTOSDisabled("disabledHead")
+	if err := s3.SetFailover([]string{"disabledHead", "enabledTail"}); err != nil {
+		t.Fatal(err)
+	}
+	got, ok = s3.AdvanceFailover()
+	if !ok || got.ID != "enabledTail" {
+		t.Fatalf("AdvanceFailover from outside chain = (%q, %v), want (enabledTail, true)", got.ID, ok)
+	}
+}
+
+// SEC-1 / b2-003: Save refuses secret-shaped values with SECRET_IN_CONFIG and
+// writes atomically with 0600 permissions, leaving no leftover temp files.
+func TestSaveRefusesSecretsAndWritesAtomically0600(t *testing.T) {
+	fakeAPIKey := "AIza" + strings.Repeat("A", 35)
+	fakeOAuth := "ya29." + strings.Repeat("b", 24)
+	cases := []struct {
+		name string
+		acct Account
+	}{
+		{"api-key-in-keyring-ref", Account{ID: "a1", Mode: APIKey, KeyringRef: fakeAPIKey}},
+		{"oauth-token-in-keyring-ref", Account{ID: "a2", Mode: Subscription, KeyringRef: fakeOAuth}},
+		{"secret-in-email", Account{ID: "a3", Mode: APIKey, Email: fakeAPIKey}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "accounts.json")
+			s := New()
+			_ = s.Add(tc.acct)
+			err := s.Save(path)
+			var ge *errs.Error
+			if !errors.As(err, &ge) || ge.Reason != errs.ReasonSecretInConfig {
+				t.Fatalf("Save err = %v, want SECRET_IN_CONFIG", err)
+			}
+			if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+				t.Fatalf("refused Save must not create %s", path)
+			}
+		})
+	}
+
+	// Atomic 0600 overwrite of a pre-existing looser-permission file.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "accounts.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	_ = s.Add(Account{ID: "safe", Mode: APIKey, KeyringRef: "gemini-api-key"})
+	if err := s.Save(path); err != nil {
+		t.Fatalf("Save valid store: %v", err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("saved file mode = %o, want 0600", perm)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".accounts-") {
+			t.Fatalf("leftover temp file %q after Save", e.Name())
+		}
 	}
 }
 
