@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/fsutil"
 )
 
 // ConfigDir is the Gravity config root, honouring XDG_CONFIG_HOME (CLI-8).
@@ -202,35 +203,5 @@ func writeFileAtomic(path string, data []byte, dirPerm, filePerm os.FileMode) er
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".gravity-config-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(filePerm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return fsutil.WriteFileAtomic(path, data, filePerm)
 }

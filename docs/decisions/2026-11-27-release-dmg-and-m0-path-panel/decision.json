@@ -16,7 +16,7 @@
       "needs_confirmation": false
     },
     {
-      "action": "Clone /Volumes/LLMs/Dev/diolog-swe-bench at committed HEAD e1f4f4ad to an independent local directory, add and register gravity in packages/harness/src/types.ts, adapters/index.ts, adapters/gravity.ts, and adapters/gravity.test.ts (leaving routes.ts untouched), verify with tsgo --noEmit and the harness test runner, and reword EVAL-3 in docs/goals/requirements.tsv honestly.",
+      "action": "Clone <diolog-swe-bench> at committed HEAD e1f4f4ad to an independent local directory, add and register gravity in packages/harness/src/types.ts, adapters/index.ts, adapters/gravity.ts, and adapters/gravity.test.ts (leaving routes.ts untouched), verify with tsgo --noEmit and the harness test runner, and reword EVAL-3 in docs/goals/requirements.tsv honestly.",
       "needs_confirmation": false
     },
     {

@@ -394,12 +394,6 @@ func InspectComponents(root string) ComponentInventory {
 	return inv
 }
 
-// EstimateTokenCost returns the projected prompt token overhead of enabling a
-// plugin at root.
-func EstimateTokenCost(root string) int {
-	return InspectComponents(root).TokenCost
-}
-
 func estimateSkillListingTokens(name, mdPath string) int {
 	desc := readShortSkillDesc(mdPath)
 	// Matches FormatSkills line overhead: "- <name> — <desc> (<path>)\n" (~4 chars/token).

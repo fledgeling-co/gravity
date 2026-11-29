@@ -1,8 +1,10 @@
 package policy
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -119,5 +121,61 @@ func TestLoadFileWhitespaceUnknownEffectAskPrecedenceAndCaseSensitivity(t *testi
 	loaded, err := LoadFile(appendPath)
 	if err != nil || len(loaded.Rules) != 1 || loaded.Rules[0].CommandPrefix != "go test" {
 		t.Fatalf("AppendRule round-trip wrong: rules=%+v err=%v", loaded.Rules, err)
+	}
+}
+
+// TestAppendRuleConcurrentIsAtomicAndLossless: concurrent approvals appending
+// allow rules must all land, the file must always parse, and no temp file
+// (predictable path+".tmp" or otherwise) may be left in the directory (b8-012).
+func TestAppendRuleConcurrentIsAtomicAndLossless(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "policy.json")
+	const n = 24
+	var wg sync.WaitGroup
+	errc := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errc <- AppendRule(path, Rule{Effect: Allow, CommandPrefix: fmt.Sprintf("cmd-%02d", i)})
+		}(i)
+	}
+	wg.Wait()
+	close(errc)
+	for err := range errc {
+		if err != nil {
+			t.Fatalf("AppendRule: %v", err)
+		}
+	}
+	p, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("policy file corrupt after concurrent appends: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, r := range p.Rules {
+		seen[r.CommandPrefix] = true
+	}
+	for i := 0; i < n; i++ {
+		if want := fmt.Sprintf("cmd-%02d", i); !seen[want] {
+			t.Errorf("rule %q lost by a concurrent AppendRule", want)
+		}
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) != 1 || ents[0].Name() != "policy.json" {
+		names := make([]string, 0, len(ents))
+		for _, e := range ents {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("directory holds %v, want only policy.json (temp file leaked)", names)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("policy file perm = %v, want 0600", fi.Mode().Perm())
 	}
 }

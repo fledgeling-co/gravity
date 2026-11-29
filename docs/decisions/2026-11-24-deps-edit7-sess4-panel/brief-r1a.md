@@ -18,7 +18,7 @@ Options:
 - B. Add the dependencies to match the literal spec: a Tree-sitter CGo binding for a multi-language syntax gate (EDIT-7) and SQLite (CGo or pure-Go) for the FTS index (SESS-4). Matches the MUST literally and gives multi-language gating + indexed search, at the cost of CGo (harder cross-compilation and signed release) or a large pure-Go SQLite dep.
 - C. Middle path: for EDIT-7, add a dependency-free multi-language syntax gate by shelling out to a language's own compiler/linter when present (e.g. python -m py_compile, node --check, go/parser for Go), gated like run_command; keep JSONL search for SESS-4 (a should). No new library dependency; multi-language gating when the toolchain is present.
 
-Read before answering: /Users/lykerhodes/Dev/gravity/docs/prd.md (EDIT-7 line 348, SESS-4 line 489), internal/edit/lsp.go and the syntax gate in internal/edit, internal/session/fork.go (Search), go.mod.
+Read before answering: <repo>/docs/prd.md (EDIT-7 line 348, SESS-4 line 489), internal/edit/lsp.go and the syntax gate in internal/edit, internal/session/fork.go (Search), go.mod.
 
 Answer in exactly this shape:
 VERDICT: <A, B, C, or N for a new option you specify and choose>

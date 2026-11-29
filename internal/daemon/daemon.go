@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/fsutil"
 	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/session"
 )
@@ -1073,37 +1074,7 @@ func writeMetaAtomic(sdir string, m Meta) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(sdir, metaFileName)
-	tmp, err := os.CreateTemp(sdir, ".meta-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpName) }
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return err
-	}
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		cleanup()
-		return err
-	}
-	return nil
+	return fsutil.WriteFileAtomic(filepath.Join(sdir, metaFileName), b, 0o600)
 }
 
 var defaultRedactor = redact.New()

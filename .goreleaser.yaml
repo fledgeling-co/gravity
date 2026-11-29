@@ -1,9 +1,15 @@
-# GoReleaser config (ENG-5). Releases are signed and notarized macOS binaries, a
-# universal macOS archive, Linux binaries, a Homebrew tap, checksums and an SBOM.
+# GoReleaser config (ENG-5). Builds Linux binaries, a Developer ID-signed
+# universal macOS binary, archives, checksums, SBOMs and a Homebrew formula.
 # The signing identity and notarization credentials are supplied at release time
 # as CI secrets (see .github/workflows/release.yml); this file is the pipeline,
-# not the secrets. SEC-5's release check (scripts/release-check.sh) runs
-# spctl --assess and xcrun stapler validate on the signed artifacts afterwards.
+# not the secrets.
+#
+# Release ordering (SEC-5): the workflow runs `goreleaser release --skip=publish`
+# so nothing leaves the runner until the notarized .dmg has been built, added to
+# checksums.txt, and scripts/release-check.sh has passed (spctl --assess + xcrun
+# stapler validate on the .dmg, Developer ID + hardened runtime on every Mach-O
+# gty). Only then does the workflow create the draft GitHub release; the
+# Homebrew tap is updated after a maintainer publishes that draft.
 version: 2
 
 project_name: gravity
@@ -19,21 +25,25 @@ builds:
     ldflags:
       - -s -w
       - -X main.version={{.Version}}
-      - -X main.commit={{.ShortCommit}}
-      - -X main.date={{.Date}}
+    # Developer ID codesign hook (ENG-5): every darwin slice is signed with the
+    # hardened runtime as soon as it is built; Linux targets are a no-op. Runs
+    # before archiving, so the shipped archives contain signed binaries.
+    hooks:
+      post:
+        - cmd: scripts/codesign-macos.sh "{{ .Path }}" "{{ .Os }}"
 
 universal_binaries:
   - id: gty-macos
     ids: [gty]
     replace: true
     name_template: gty
+    hooks:
+      post:
+        - cmd: scripts/codesign-macos.sh "{{ .Path }}" darwin
 
 archives:
   - id: gty
     name_template: "gty_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    format_overrides:
-      - goos: windows
-        format: zip
 
 checksum:
   name_template: "checksums.txt"
@@ -45,29 +55,13 @@ sboms:
     documents:
       - "{{ .ArtifactName }}.sbom.spdx.json"
 
-# macOS signing + notarization (ENG-5, SEC-5). GoReleaser signs each macOS
-# binary with the Developer ID Application identity and a hardened runtime. The
-# stapleable, offline-verifiable artifact is a .dmg, because a notarization
-# ticket cannot be stapled to a bare Mach-O (stapler error 73): the release
-# workflow builds, notarizes and staples that .dmg with scripts/make-macos-dmg.sh
-# and verifies it with scripts/release-check.sh. Both steps run only when the
-# Developer ID identity is present; a release without it fails the check rather
-# than shipping an unsigned binary silently.
-signs:
-  - id: macos-codesign
-    ids: [gty-macos]
-    cmd: codesign
-    args:
-      - "--sign={{ .Env.APPLE_DEVELOPER_ID }}"
-      - "--timestamp"
-      - "--options=runtime"
-      - "--force"
-      - "${artifact}"
-    artifacts: binary
-
+# The formula is generated into dist/ and attached to the draft release; the
+# release workflow's homebrew-tap job pushes it to the tap only once the draft
+# has been published, so the tap never points at unpublished assets.
 brews:
   - name: gravity
     ids: [gty]
+    skip_upload: true
     repository:
       owner: fledgeling-co
       name: homebrew-tap

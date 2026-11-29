@@ -1,7 +1,5 @@
 package cli
 
-import "sort"
-
 // Command registry (CLI-4). Every 1.0 command and its purpose, so `gty help`, tab
 // completion and dispatch read one source. A group with no subcommands is a leaf
 // (e.g. `gty usage`); a group with subcommands requires one.
@@ -86,14 +84,4 @@ func KnownCommand(group, command string) bool {
 		}
 	}
 	return false
-}
-
-// Groups returns every command group, sorted (CLI-4).
-func Groups() []string {
-	out := make([]string, 0, len(Registry))
-	for _, c := range Registry {
-		out = append(out, c.Group)
-	}
-	sort.Strings(out)
-	return out
 }
