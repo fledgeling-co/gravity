@@ -139,20 +139,27 @@ func TestDaemonLogBoundsThrottledMetaAndLargeLogsRPC(t *testing.T) {
 	}
 
 	// 1. Write 220 lines totaling ~1.76 MiB (> maxRPCBytes = 1 MiB) in a tight
-	// burst and verify meta.json fsyncs are throttled (far fewer than 220 writes)
-	// while in-memory Meta().LastLine updates immediately.
+	// burst and verify meta.json fsyncs are throttled to at most ~1/metaFlushInterval
+	// (accounting for wall-clock elapsed time on slower -race CI runners) while
+	// in-memory Meta().LastLine updates immediately.
+	burstStart := time.Now()
 	flushesBefore := sup.metaFlushCount()
 	payload := strings.Repeat("x", 8000)
 	for i := 0; i < 220; i++ {
 		sup.WriteLog(payload)
 	}
 	sup.WriteLog("FINAL_MARKER_LINE")
+	elapsed := time.Since(burstStart)
 	flushesDelta := sup.metaFlushCount() - flushesBefore
 	if sup.Meta().LastLine != "FINAL_MARKER_LINE" {
 		t.Fatalf("in-memory LastLine = %q, want FINAL_MARKER_LINE", sup.Meta().LastLine)
 	}
-	if flushesDelta > 5 {
-		t.Fatalf("WriteLog burst triggered %d meta.json fsyncs for 221 lines (expected throttled <= 5)", flushesDelta)
+	maxExpected := int(elapsed/metaFlushInterval) + 2
+	if maxExpected > 49 {
+		maxExpected = 49
+	}
+	if flushesDelta > maxExpected {
+		t.Fatalf("WriteLog burst triggered %d meta.json fsyncs for 221 lines in %s (expected throttled <= %d)", flushesDelta, elapsed.Round(time.Millisecond), maxExpected)
 	}
 
 	// 2. RPC "logs" must succeed cleanly without overflowing maxRPCBytes scanner.
