@@ -7,7 +7,6 @@
 package shell
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -101,9 +100,11 @@ func (r *Runner) Run(ctx context.Context, command string, opts Options) Result {
 	}
 	cmd.WaitDelay = killGrace // SIGKILL if it has not exited within the grace (SHELL-6)
 
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	// Bounded capture (SHELL-5): a runaway producer keeps only its first and
+	// most recent MaxCaptureBytes/2 bytes in memory.
+	buf := newCaptureBuffer(MaxCaptureBytes)
+	cmd.Stdout = buf
+	cmd.Stderr = buf
 
 	start := time.Now()
 	err := cmd.Run()

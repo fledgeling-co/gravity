@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 
 	"github.com/fledgeling-co/gravity/internal/account"
+	"github.com/fledgeling-co/gravity/internal/codemode"
 	"github.com/fledgeling-co/gravity/internal/config"
 	gctx "github.com/fledgeling-co/gravity/internal/ctx"
 	"github.com/fledgeling-co/gravity/internal/diag"
@@ -27,6 +28,7 @@ import (
 	"github.com/fledgeling-co/gravity/internal/sandbox"
 	"github.com/fledgeling-co/gravity/internal/session"
 	"github.com/fledgeling-co/gravity/internal/shell"
+	"github.com/fledgeling-co/gravity/internal/tools"
 	"github.com/fledgeling-co/gravity/internal/untrusted"
 	"github.com/fledgeling-co/gravity/internal/workspace"
 )
@@ -187,13 +189,17 @@ type Result struct {
 func IsVerification(command string) bool { return isVerification(command) }
 
 func isVerification(command string) bool {
-	// Split simple compound commands on &&, ||, ;, |, newlines and inspect each
-	// segment's executable + subcommand tokens.
-	segments := strings.FieldsFunc(command, func(r rune) bool {
-		return r == ';' || r == '|' || r == '&' || r == '\n'
-	})
-	for _, seg := range segments {
-		if segmentIsVerification(strings.Fields(seg)) {
+	// Parse the command as a shell AST (the POL-7 walker) and inspect each real
+	// command invocation's unquoted executable + subcommand words, so a quoted
+	// argument such as `echo 'todo; go test ;'` is never mistaken for a
+	// verification segment. Unparseable input verifies nothing (fail closed:
+	// the completion gate stays open).
+	an := policy.AnalyzeCompound(command)
+	if !an.ParseOK {
+		return false
+	}
+	for _, sub := range an.Commands {
+		if segmentIsVerification(sub.RawArgv) || segmentIsVerification(sub.Argv) {
 			return true
 		}
 	}
@@ -279,6 +285,10 @@ func (l *Loop) Run(ctx context.Context, userPrompt string) (Result, error) {
 	l.started = time.Now()
 	l.spent = loop.Spent{}
 	l.corrections = 0
+	// Usage and loop-detection history are per run: a reused loop (TUI, steer
+	// hops) must not report the previous run's tokens again (b3-008).
+	l.usage = model.Usage{}
+	l.calls = nil
 	if l.Budget.MaxDollars > 0 && l.Price == nil {
 		// An unpriced model cannot be held to a dollar budget; running anyway would
 		// be an unenforced budget presented as an enforced one.
@@ -749,27 +759,20 @@ func (l *Loop) prepare(ctx context.Context, tr *toolRun) string {
 	// on any reviewer error.
 	verdict := l.gateCall(c)
 	reviewReason := ""
-	if verdict == Allow && l.effectiveMode() == ModeAuto && c.Name == "run_command" && l.Reviewer != nil {
-		cmd, _ := c.Args["command"].(string)
-		explicitAllow := false
-		if dec, ok := l.Policy.EvaluateCompound(policy.Action{Tool: c.Name, Command: cmd, Path: argString(c.Args, "path")}); ok && dec == policy.Allow {
-			explicitAllow = true
+	if verdict == Allow && l.effectiveMode() == ModeAuto && l.Reviewer != nil && l.needsAutoReview(c) {
+		rev, rerr := l.Reviewer(ctx, c)
+		dec := policy.FailClosed()
+		if rerr == nil {
+			dec = rev.Decide()
+			reviewReason = rev.Reasoning
+		} else {
+			reviewReason = "auto-mode reviewer unavailable: " + rerr.Error()
 		}
-		if !explicitAllow && ShouldReviewAutoCommand(l.Exec, l.ReviewAll, cmd) {
-			rev, rerr := l.Reviewer(ctx, c)
-			dec := policy.FailClosed()
-			if rerr == nil {
-				dec = rev.Decide()
-				reviewReason = rev.Reasoning
-			} else {
-				reviewReason = "auto-mode reviewer unavailable: " + rerr.Error()
-			}
-			switch dec {
-			case policy.Deny:
-				verdict = Deny
-			case policy.Ask:
-				verdict = NeedsApproval
-			}
+		switch dec {
+		case policy.Deny:
+			verdict = Deny
+		case policy.Ask:
+			verdict = NeedsApproval
 		}
 	}
 	switch verdict {
@@ -795,14 +798,155 @@ func (l *Loop) prepare(ctx context.Context, tr *toolRun) string {
 
 	// pre_tool hook (EXT-9): a blocking hook skips the call and tells the model why.
 	if l.Hooks != nil && l.Hooks.Any() {
+		if refusal := l.hookRefusal(); refusal != nil {
+			// SBX-5: hooks are executables too; with no sandbox (and none waived)
+			// they must not spawn unconfined, and a gate that cannot run fails closed.
+			tr.res, tr.done = ToolResult{Output: "pre_tool hooks cannot run: " + refusal.Error(), IsError: true}, true
+			return ""
+		}
 		argsJSON, _ := json.Marshal(c.Args)
 		d := l.Hooks.Run(ctx, ext.PreTool, ext.HookInput{
 			Event: ext.PreTool, SessionID: l.SessionID, Turn: l.spent.Turns, Tool: c.Name, Args: argsJSON})
 		if d.Blocked {
-			tr.res, tr.done = ToolResult{Output: "blocked by a pre_tool hook: " + d.Output, IsError: true}, true
+			tr.res, tr.done = l.sanitizeResult(c.Name, ToolResult{Output: "blocked by a pre_tool hook: " + d.Output, IsError: true}), true
 		}
 	}
 	return ""
+}
+
+// hookRefusal is the SBX-5 command refusal that also stops hook executables.
+func (l *Loop) hookRefusal() error {
+	if l.Exec != nil && l.Exec.CommandRefusal != nil {
+		return l.Exec.CommandRefusal
+	}
+	return nil
+}
+
+// sanitizeResult applies the executor's one redaction path (WS-6, SEC-2) and the
+// 32 KB output cap (TOOL-4) to a result produced outside Executor.Execute — hook
+// messages and delegate output — so neither reaches the model or UI raw.
+func (l *Loop) sanitizeResult(tool string, res ToolResult) ToolResult {
+	if l.Exec == nil {
+		c := tools.CapOutput(res.Output, tools.DefaultOutputCap)
+		res.Output = c.Shown
+		return res
+	}
+	if l.Exec.Redactor != nil {
+		res.Output = l.Exec.Redactor.Redact(res.Output)
+	}
+	return l.Exec.capResult(tool, res)
+}
+
+// needsAutoReview reports whether an auto-mode call that the gate allowed must
+// also pass the POL-3 reviewer: a run_command crossing (or running outside) the
+// sandbox, or a code_mode_exec whose shell script, pipeline run_command steps,
+// or (outside a full sandbox / with ReviewAll) script would. An explicit policy
+// Allow for the exact command skips review, as before.
+func (l *Loop) needsAutoReview(c model.FunctionCall) bool {
+	switch c.Name {
+	case "run_command":
+		cmd, _ := c.Args["command"].(string)
+		return l.commandNeedsReview(cmd, argString(c.Args, "path"))
+	case codemode.ToolName:
+		script, _ := c.Args["script"].(string)
+		mode, _ := c.Args["mode"].(string)
+		if strings.TrimSpace(script) != "" {
+			if mode == "" || mode == "shell" {
+				if l.commandNeedsReview(script, "") {
+					return true
+				}
+			} else if l.ReviewAll || l.Exec == nil || l.Exec.Sandbox != sandbox.StateBwrap || containsCrossingSubstring(script) {
+				return true
+			}
+		}
+		for _, st := range codeModeSteps(c.Args) {
+			if st.tool != "run_command" {
+				continue
+			}
+			cmd, _ := st.args["command"].(string)
+			if l.commandNeedsReview(cmd, argString(st.args, "path")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (l *Loop) commandNeedsReview(cmd, path string) bool {
+	if dec, ok := l.Policy.EvaluateCompound(policy.Action{Tool: "run_command", Command: cmd, Path: path}); ok && dec == policy.Allow {
+		return false
+	}
+	return ShouldReviewAutoCommand(l.Exec, l.ReviewAll, cmd)
+}
+
+type codeModeStep struct {
+	tool string
+	args map[string]any
+}
+
+// codeModeSteps decodes a code_mode_exec call's pipeline steps from either the
+// JSON-decoded ([]any) or the programmatic ([]map[string]any) shape.
+func codeModeSteps(args map[string]any) []codeModeStep {
+	var maps []map[string]any
+	switch s := args["steps"].(type) {
+	case []any:
+		for _, item := range s {
+			if m, ok := item.(map[string]any); ok {
+				maps = append(maps, m)
+			}
+		}
+	case []map[string]any:
+		maps = s
+	}
+	out := make([]codeModeStep, 0, len(maps))
+	for _, m := range maps {
+		name, _ := m["tool"].(string)
+		a, _ := m["args"].(map[string]any)
+		out = append(out, codeModeStep{tool: name, args: a})
+	}
+	return out
+}
+
+// attachCodeModeReviewer binds the POL-3 auto-mode reviewer into ctx for nested
+// run_command calls issued over the Code Mode RPC bridge (b3-003).
+func (l *Loop) attachCodeModeReviewer(ctx context.Context) context.Context {
+	if l.effectiveMode() != ModeAuto || l.Reviewer == nil {
+		return ctx
+	}
+	return codemode.WithCommandReviewer(ctx, func(rctx context.Context, command string) error {
+		if !l.commandNeedsReview(command, "") {
+			return nil
+		}
+		nestedCall := model.FunctionCall{
+			Name: "run_command",
+			Args: map[string]any{"command": command},
+		}
+		rev, rerr := l.Reviewer(rctx, nestedCall)
+		dec := policy.FailClosed()
+		if rerr == nil {
+			dec = rev.Decide()
+		}
+		switch dec {
+		case policy.Allow:
+			return nil
+		case policy.Deny:
+			if strings.TrimSpace(rev.Reasoning) != "" {
+				return fmt.Errorf("denied by POL-3 reviewer: %s", rev.Reasoning)
+			}
+			return errors.New("denied by POL-3 reviewer")
+		default: // policy.Ask
+			if l.Approve != nil && l.Approve(nestedCall) {
+				return nil
+			}
+			if rerr != nil {
+				return fmt.Errorf("auto-mode reviewer unavailable: %w", rerr)
+			}
+			if strings.TrimSpace(rev.Reasoning) != "" {
+				return fmt.Errorf("approval required by POL-3 reviewer: %s", rev.Reasoning)
+			}
+			return errors.New("approval required by POL-3 reviewer")
+		}
+	})
 }
 
 // execute runs the group's runnable calls: one alone, several (all read-only)
@@ -819,13 +963,17 @@ func (l *Loop) execute(ctx context.Context, group []*toolRun) {
 	}
 	run := func(tr *toolRun) {
 		started := time.Now()
+		callCtx := ctx
+		if tr.call.Name == codemode.ToolName {
+			callCtx = l.attachCodeModeReviewer(ctx)
+		}
 		switch {
 		case tr.call.Name == "delegate":
-			tr.res = l.runDelegate(ctx, tr.call.Args)
+			tr.res = l.sanitizeResult("delegate", l.runDelegate(callCtx, tr.call.Args))
 		case l.runTool != nil:
-			tr.res = l.runTool(ctx, tr.call)
+			tr.res = l.runTool(callCtx, tr.call)
 		default:
-			tr.res = l.Exec.Execute(ctx, tr.call)
+			tr.res = l.Exec.Execute(callCtx, tr.call)
 		}
 		tr.took = time.Since(started)
 	}
@@ -851,10 +999,14 @@ func (l *Loop) finish(ctx context.Context, tr *toolRun) model.Part {
 	if !tr.done {
 		// post_tool hook (EXT-9): observe the result; a block is surfaced to the model.
 		if l.Hooks != nil && l.Hooks.Any() {
-			d := l.Hooks.Run(ctx, ext.PostTool, ext.HookInput{
-				Event: ext.PostTool, SessionID: l.SessionID, Turn: l.spent.Turns, Tool: c.Name})
-			if d.Blocked {
-				tr.res = ToolResult{Output: "flagged by a post_tool hook: " + d.Output, IsError: true}
+			if refusal := l.hookRefusal(); refusal != nil {
+				tr.res = ToolResult{Output: "post_tool hooks cannot run: " + refusal.Error(), IsError: true}
+			} else {
+				d := l.Hooks.Run(ctx, ext.PostTool, ext.HookInput{
+					Event: ext.PostTool, SessionID: l.SessionID, Turn: l.spent.Turns, Tool: c.Name})
+				if d.Blocked {
+					tr.res = l.sanitizeResult(c.Name, ToolResult{Output: "flagged by a post_tool hook: " + d.Output, IsError: true})
+				}
 			}
 		}
 		l.noteGate(c, tr.res)
@@ -944,11 +1096,35 @@ func (l *Loop) noteGate(c model.FunctionCall, res ToolResult) {
 	switch c.Name {
 	case "edit", "write_to_file":
 		l.gate.RecordEdit()
+	case codemode.ToolName:
+		// Code Mode can edit over RPC (edit / write_to_file) or write files
+		// directly from its script, so a successful run needs verification unless
+		// it was a pipeline of read-only steps only.
+		if codeModeMayWrite(c.Args) {
+			l.gate.RecordEdit()
+		}
 	case "run_command":
 		if cmd, _ := c.Args["command"].(string); isVerification(cmd) {
 			l.gate.RecordVerification()
 		}
 	}
+}
+
+func codeModeMayWrite(args map[string]any) bool {
+	mode, _ := args["mode"].(string)
+	if mode != "pipeline" {
+		return true
+	}
+	steps := codeModeSteps(args)
+	if len(steps) == 0 {
+		return true
+	}
+	for _, st := range steps {
+		if !readOnlyTools[st.tool] {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *Loop) runDelegate(ctx context.Context, args map[string]any) ToolResult {

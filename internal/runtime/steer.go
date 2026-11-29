@@ -10,6 +10,7 @@ import (
 
 	"github.com/fledgeling-co/gravity/internal/errs"
 	"github.com/fledgeling-co/gravity/internal/model"
+	"github.com/fledgeling-co/gravity/internal/outcome"
 )
 
 // Mid-turn steering and FIFO follow-up prompt queueing (PRD v2 TUI-25).
@@ -473,26 +474,38 @@ func RunWithSteer(ctx context.Context, l *Loop, prompt string, steer *SteerContr
 	if steer == nil {
 		return l.Run(ctx, prompt)
 	}
-	origTransport := l.Transport
-	st := &SteeringTransport{Base: origTransport, Steer: steer}
+	// base is the account transport the steering wrapper delegates to. A
+	// failover inside l.Run (AUTH-11) replaces l.Transport with the next
+	// account's transport; that replacement must survive the steer hops and the
+	// final restore rather than being clobbered back to the exhausted account.
+	base := l.Transport
+	st := &SteeringTransport{Base: base, Steer: steer}
 	l.Transport = st
 	steer.SetActive(true)
 	defer func() {
 		// Reset drops any unconsumed steering messages on cancel/error so stale
 		// redirections never leak into a subsequent unrelated turn.
 		steer.Reset()
-		l.Transport = origTransport
+		l.Transport = base
 	}()
+	adoptFailover := func(wrapper *SteeringTransport) {
+		if l.Transport != model.Transport(wrapper) && l.Transport != nil {
+			base = unwrapSteering(l.Transport)
+		}
+	}
 
 	res, err := l.Run(ctx, prompt)
+	adoptFailover(st)
 	l.History = st.ApplyToHistory(l.History)
-	if err != nil || res.Err != nil || ctx.Err() != nil {
+	if err != nil || res.Err != nil || ctx.Err() != nil || !steerContinuable(res) {
 		return res, err
 	}
 
 	// If the user steered while the final text reply was streaming (no subsequent
 	// tool call occurred to trigger SteeringTransport), dispatch the pending steer
-	// as an immediate continuation step before finishing the turn.
+	// as an immediate continuation step before finishing the turn. Each l.Run
+	// reports only its own usage (Run resets the accumulator), so the hops sum
+	// exactly once.
 	totalUsage := res.Usage
 	totalTurns := res.Turns
 	for hops := 0; hops < maxPostTurnSteerHops && ctx.Err() == nil; hops++ {
@@ -500,18 +513,38 @@ func RunWithSteer(ctx context.Context, l *Loop, prompt string, steer *SteerContr
 		if len(msgs) == 0 {
 			break
 		}
-		hopTransport := &SteeringTransport{Base: origTransport, Steer: steer}
+		hopTransport := &SteeringTransport{Base: base, Steer: steer}
 		l.Transport = hopTransport
 		nextRes, nextErr := l.Run(ctx, FormatSteeringMessage(msgs))
+		adoptFailover(hopTransport)
 		l.History = hopTransport.ApplyToHistory(l.History)
 		totalUsage = totalUsage.Add(nextRes.Usage)
 		totalTurns += nextRes.Turns
 		nextRes.Usage = totalUsage
 		nextRes.Turns = totalTurns
 		res, err = nextRes, nextErr
-		if err != nil || res.Err != nil {
+		// A terminal outcome (needs approval, budget, blocked, stalled, error)
+		// ends the turn: re-entering Run would discard it and reset the budget.
+		if err != nil || res.Err != nil || !steerContinuable(res) {
 			break
 		}
 	}
 	return res, err
+}
+
+// steerContinuable reports whether a run finished cleanly enough for a pending
+// steer to continue it: only a done (verified or not) outcome may continue.
+func steerContinuable(res Result) bool {
+	return res.Outcome == outcome.Done || res.Outcome == outcome.DoneUnverified
+}
+
+// unwrapSteering returns the account transport beneath any steering wrappers.
+func unwrapSteering(t model.Transport) model.Transport {
+	for {
+		st, ok := t.(*SteeringTransport)
+		if !ok || st.Base == nil {
+			return t
+		}
+		t = st.Base
+	}
 }

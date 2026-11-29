@@ -5,12 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"sync"
-	"time"
 
 	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/outcome"
-	"github.com/fledgeling-co/gravity/internal/protocol"
 )
 
 // Headless runs (CLI-4 `gty -p`): one prompt, no TUI, output in one of three
@@ -88,8 +85,7 @@ func runJSON(ctx context.Context, l *Loop, prompt string, w io.Writer) int {
 	out.Usage.Output = res.Usage.OutputTokens
 	out.Usage.Cached = res.Usage.CachedInputTokens
 	out.Usage.Thought = res.Usage.ThoughtTokens
-	if m, ok := model.NewRegistry().Get(l.Model); ok && res.Usage.Total() > 0 {
-		c := res.Usage.Cost(m.Price)
+	if c, ok := l.usageCost(res.Usage); ok {
 		out.CostUSD = &c
 	}
 	if runErr != nil {
@@ -103,55 +99,29 @@ func runJSON(ctx context.Context, l *Loop, prompt string, w io.Writer) int {
 	return out.ExitCode
 }
 
-// runStreamJSON emits every event of the run as it happens (CLI-6): each turn's
-// start, streamed text, every tool call and its result, plan and topic updates,
-// each model call's usage, and the outcome.
+// usageCost computes the dollar cost of u using l.Price when configured,
+// falling back to the built-in model registry for l.Model so json,
+// structured json, and stream-json modes report consistent pricing.
+func (l *Loop) usageCost(u model.Usage) (float64, bool) {
+	if l == nil || u.Total() <= 0 {
+		return 0, false
+	}
+	if l.Price != nil {
+		return u.Cost(*l.Price), true
+	}
+	if m, ok := model.NewRegistry().Get(l.Model); ok {
+		return u.Cost(m.Price), true
+	}
+	return 0, false
+}
+
+// runStreamJSON emits every event of the run as it happens (CLI-6) via the
+// shared stream-json driver in stream_in.go so single-turn and multi-turn paths
+// cannot drift.
 func runStreamJSON(ctx context.Context, l *Loop, prompt string, w io.Writer) int {
-	pw := protocol.NewWriter(w)
-	var mu sync.Mutex // reads run concurrently (LOOP-2), so callbacks may overlap
-	turn := 0
-	cur := func() int { mu.Lock(); defer mu.Unlock(); return turn }
-	l.OnTurnStart = func(t int) {
-		mu.Lock()
-		turn = t
-		mu.Unlock()
-		_ = pw.TurnStart(t)
-	}
-	l.OnText = func(s string) { _ = pw.ModelDelta(cur(), s) }
-	l.OnToolCall = func(c model.FunctionCall) { _ = pw.ToolCall(cur(), c.Name, c.Args) }
-	l.OnToolResult = func(c model.FunctionCall, r ToolResult, _ time.Duration) {
-		t := cur()
-		_ = pw.ToolResult(t, c.Name, !r.IsError, len(r.Output), r.Artifact)
-		if r.IsError {
-			return
-		}
-		switch c.Name {
-		case "update_plan":
-			var items []map[string]any
-			if l.Exec != nil && l.Exec.Plan != nil {
-				for _, it := range l.Exec.Plan.Items {
-					items = append(items, map[string]any{"id": it.ID, "text": it.Text, "status": string(it.Status)})
-				}
-			}
-			_ = pw.PlanUpdate(t, items)
-		case "update_topic":
-			title, _ := c.Args["title"].(string)
-			summary, _ := c.Args["summary"].(string)
-			_ = pw.TopicUpdate(t, title, summary)
-		}
-	}
-	l.OnUsage = func(u model.Usage) {
-		dollars := 0.0
-		if l.Price != nil {
-			dollars = u.Cost(*l.Price)
-		}
-		_ = pw.Usage(cur(), u.InputTokens, u.CachedInputTokens, u.OutputTokens, u.ThoughtTokens, dollars)
-	}
-	res, runErr := l.Run(ctx, prompt)
-	o, reason := res.Outcome, res.Reason
+	res, runErr := runLoopStreamJSON(ctx, l, prompt, w, 0, nil)
 	if runErr != nil {
-		o, reason = outcome.Error, runErr.Error()
+		return outcome.ExitError
 	}
-	_ = pw.Outcome(cur(), string(o), o.ExitCode(), reason)
-	return o.ExitCode()
+	return res.Outcome.ExitCode()
 }

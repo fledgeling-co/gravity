@@ -55,22 +55,17 @@ func (e *Executor) runGemAPITool(ctx context.Context, name string, args map[stri
 		if path == "" {
 			return errResult("gemini_analyze needs a workspace-relative path")
 		}
-		abs, err := e.WS.Resolve(path)
+		// resolvePath applies WS-5/WS-7 containment and the SBX-3 credential
+		// read-deny across every authorized root before any byte leaves the box.
+		abs, err := e.resolvePath(path)
 		if err != nil {
 			return errResult("gemini_analyze: %v", err)
 		}
-		if workspace.IsSecretFile(filepath.Base(path)) || workspace.IsSecretFile(filepath.Base(abs)) {
+		if secret, _, _ := e.secretMeta(path); secret || workspace.IsSecretFile(filepath.Base(abs)) {
 			return errResult("gemini_analyze refuses secret-bearing file %q (WS-6)", path)
 		}
-		fi, err := os.Stat(abs)
-		if err != nil {
-			return errResult("gemini_analyze: %v", err)
-		}
 		const maxAnalyzeBytes = 10 << 20
-		if fi.Size() > maxAnalyzeBytes {
-			return errResult("gemini_analyze: %s is %d bytes (limit %d bytes)", path, fi.Size(), maxAnalyzeBytes)
-		}
-		data, err := os.ReadFile(abs)
+		data, err := readRegularBoundedLimit(abs, maxAnalyzeBytes)
 		if err != nil {
 			return errResult("gemini_analyze: %v", err)
 		}
@@ -85,8 +80,8 @@ func (e *Executor) runGemAPITool(ctx context.Context, name string, args map[stri
 		if err != nil {
 			return errResult("gemini_image: %v", err)
 		}
-		outName := filepath.Base(strings.TrimSpace(argString(args, "name")))
-		if outName == "" || outName == "." || outName == string(filepath.Separator) {
+		outName := strings.TrimSpace(argString(args, "name"))
+		if outName == "" {
 			ext := ".png"
 			if strings.Contains(mimeType, "jpeg") {
 				ext = ".jpg"
@@ -99,7 +94,10 @@ func (e *Executor) runGemAPITool(ctx context.Context, name string, args map[stri
 		if sessDir == "" {
 			sessDir = filepath.Join(os.TempDir(), "gravity-media")
 		}
-		dst := gemapi.MediaOutputPath(sessDir, "image", outName)
+		dst, err := gemapi.SafeMediaOutputPath(sessDir, "image", outName)
+		if err != nil {
+			return errResult("gemini_image: %v", err)
+		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			return errResult("gemini_image: create output dir: %v", err)
 		}
@@ -137,25 +135,7 @@ func (e *Executor) runGemAPITool(ctx context.Context, name string, args map[stri
 		}
 
 	case "gemini_tts", "gemini_music", "gemini_video", "gemini_transcribe":
-		tool := strings.TrimPrefix(name, "gemini_")
-		bin, _ := gemapi.CLIAvailable(e.GemAPIBin)
-		var cliArgs []string
-		if rawArgs, ok := args["args"].([]any); ok {
-			for _, a := range rawArgs {
-				if s, ok := a.(string); ok {
-					cliArgs = append(cliArgs, s)
-				}
-			}
-		}
-		cmd, err := gemapi.SpawnMedia(bin, tool, e.GemAPIKey, cliArgs)
-		if err != nil {
-			return errResult("%v", err)
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return errResult("gemini_%s failed: %v\n%s", tool, err, string(out))
-		}
-		return ToolResult{Output: string(out)}
+		return e.runGemAPIMedia(ctx, name, args)
 	}
 	return errResult("unknown gemini tool %q", name)
 }

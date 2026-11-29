@@ -51,13 +51,13 @@ func ForceCompact(contents []model.Content) ([]model.Content, int) {
 	head := contents[0]
 	rest := contents[1:]
 	replace, _ := ctx.CompactionSplit(len(rest), ctx.KeepRecentFraction)
-	replace = safeCompactionSplit(rest, replace)
+	replace = safeCompactionSplit(head, rest, replace)
 	if replace <= 0 {
 		return contents, 0
 	}
 	replaced, kept := rest[:replace], rest[replace:]
-	out := make([]model.Content, 0, 2+len(kept))
-	out = append(out, head, snapshotContent(head, replaced))
+	out := make([]model.Content, 0, 1+len(kept))
+	out = append(out, headWithSnapshot(head, snapshotContent(head, replaced)))
 	out = append(out, kept...)
 	return out, len(contents) - len(out)
 }
@@ -73,29 +73,58 @@ func compactIfNeeded(contents []model.Content, budget int) ([]model.Content, boo
 	head := contents[0]
 	rest := contents[1:]
 	replace, _ := ctx.CompactionSplit(len(rest), ctx.KeepRecentFraction)
-	replace = safeCompactionSplit(rest, replace)
+	replace = safeCompactionSplit(head, rest, replace)
 	if replace <= 0 {
 		return contents, false
 	}
 	replaced, kept := rest[:replace], rest[replace:]
-	snapshot := snapshotContent(head, replaced)
-	out := make([]model.Content, 0, 2+len(kept))
-	out = append(out, head, snapshot)
+	out := make([]model.Content, 0, 1+len(kept))
+	out = append(out, headWithSnapshot(head, snapshotContent(head, replaced)))
 	out = append(out, kept...)
 	return out, true
 }
 
-// safeCompactionSplit adjusts the split index so the kept tail never starts on
-// an orphaned functionResponse whose preceding model functionCall was compacted
-// away, keeping Gemini's call/response pairing invariant intact (CTX-5).
-func safeCompactionSplit(rest []model.Content, replace int) int {
+// headWithSnapshot attaches the <compacted_context> snapshot to the first turn
+// as an extra part instead of a separate turn, so the compacted view keeps
+// strict user/model alternation (MODEL-4). The head's parts are copied, never
+// mutated in place, because the caller's history still references them.
+func headWithSnapshot(head, snapshot model.Content) model.Content {
+	parts := make([]model.Part, 0, len(head.Parts)+len(snapshot.Parts))
+	parts = append(parts, head.Parts...)
+	parts = append(parts, snapshot.Parts...)
+	return model.Content{Role: head.Role, Parts: parts}
+}
+
+// safeCompactionSplit adjusts the split index so the kept tail (1) never starts
+// on an orphaned functionResponse whose preceding model functionCall was
+// compacted away (CTX-5), and (2) prefers starting on a turn whose role differs
+// from head.Role so head (carrying the snapshot) and the kept tail maintain
+// strict user/model alternation (MODEL-4). If the history is degenerate and has
+// no opposite-role turn anywhere after rest[0], it falls back to the nearest
+// non-functionResponse split so /compact can still shrink it.
+func safeCompactionSplit(head model.Content, rest []model.Content, replace int) int {
 	if replace <= 0 || replace >= len(rest) {
 		return 0
 	}
-	for replace > 0 && hasFunctionResponse(rest[replace]) {
-		replace--
+	// First choice: walk backward to a valid opposite-role boundary.
+	for r := replace; r > 0; r-- {
+		if !hasFunctionResponse(rest[r]) && rest[r].Role != head.Role {
+			return r
+		}
 	}
-	return replace
+	// Second choice: walk forward to a valid opposite-role boundary (keeping at least 1 turn).
+	for r := replace + 1; r < len(rest); r++ {
+		if !hasFunctionResponse(rest[r]) && rest[r].Role != head.Role {
+			return r
+		}
+	}
+	// Degenerate single-role history (e.g. synthetic test fixture): keep call/response safety only.
+	for r := replace; r > 0; r-- {
+		if !hasFunctionResponse(rest[r]) {
+			return r
+		}
+	}
+	return 0
 }
 
 func hasFunctionResponse(c model.Content) bool {
@@ -205,16 +234,27 @@ func maskOldObservations(contents []model.Content) int {
 	if n == 0 {
 		return 0
 	}
+	// contents is a shallow copy of the loop's history: its Parts slices and
+	// FunctionResponse pointers are shared with l.History (and any rollback
+	// snapshot). Copy-on-write each touched content's parts and response so
+	// masking never rewrites a turn some other holder still references.
+	copied := map[int]bool{}
 	for i, o := range obs {
 		if !o.Masked {
 			continue
 		}
 		r := refs[i]
-		part := &contents[r.ci].Parts[r.pi]
-		if part.FunctionResponse == nil {
+		if contents[r.ci].Parts[r.pi].FunctionResponse == nil {
 			continue
 		}
-		part.FunctionResponse.Response = map[string]any{"masked": o.Placeholder()}
+		if !copied[r.ci] {
+			contents[r.ci].Parts = append([]model.Part(nil), contents[r.ci].Parts...)
+			copied[r.ci] = true
+		}
+		part := &contents[r.ci].Parts[r.pi]
+		fr := *part.FunctionResponse
+		fr.Response = map[string]any{"masked": o.Placeholder()}
+		part.FunctionResponse = &fr
 	}
 	return n
 }

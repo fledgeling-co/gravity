@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -84,10 +85,14 @@ func BuildAPIKeyTransport(client *http.Client, host, modelID, apiKey string, web
 	if host == "" {
 		host = model.GeminiAPIHost
 	}
+	endpointURL, err := model.BuildAPIKeyStreamURL(host, modelID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid Gemini API stream URL for model %q: %w", modelID, err)
+	}
 	decls := surface.Declarations()
 	return &model.HTTPTransport{
 		Client:         client,
-		URL:            model.APIKeyStreamURL(host, modelID),
+		URL:            endpointURL,
 		UnwrapResponse: false,
 		Build: func(r model.Request) ([]byte, error) {
 			r = r.WithDefaults()
@@ -136,6 +141,7 @@ type SubscriptionConfig struct {
 	Host         string
 	UserAgent    string
 	Token        func() (string, error)
+	TokenContext func(context.Context) (string, error)
 	SessionID    string
 	CascadeID    string
 	TrajectoryID string
@@ -157,8 +163,24 @@ func BuildSubscriptionTransport(client *http.Client, cfg SubscriptionConfig) *mo
 	if host == "" {
 		host = model.CloudCodeHost
 	}
+	httpClient := client
+	if cfg.TokenContext != nil {
+		// Resolve the bearer token inside a RoundTripper so the request's
+		// context (cancellation / deadline) flows directly into TokenContext(ctx).
+		var cp http.Client
+		if client != nil {
+			cp = *client
+		} else {
+			cp = http.Client{Timeout: model.HTTPTimeout}
+		}
+		cp.Transport = &tokenContextRoundTripper{
+			base:  cp.Transport,
+			token: cfg.TokenContext,
+		}
+		httpClient = &cp
+	}
 	return &model.HTTPTransport{
-		Client:         client,
+		Client:         httpClient,
 		URL:            model.StreamGenerateContentURL(host),
 		UnwrapResponse: true,
 		Build: func(r model.Request) ([]byte, error) {
@@ -190,7 +212,9 @@ func BuildSubscriptionTransport(client *http.Client, cfg SubscriptionConfig) *mo
 			// Resolve the bearer first: if the token cannot be produced (a failed
 			// refresh), abort rather than send an unauthenticated request presenting
 			// as agy. The caller maps this to SUBSCRIPTION_AUTH_EXPIRED (AUTH-11).
-			if cfg.Token != nil {
+			// When TokenContext is configured, tokenContextRoundTripper attaches the
+			// bearer using req.Context() before the request hits the wire.
+			if cfg.TokenContext == nil && cfg.Token != nil {
 				tok, err := cfg.Token()
 				if err != nil {
 					return fmt.Errorf("subscription token unavailable (sign in again): %w", err)
@@ -204,6 +228,28 @@ func BuildSubscriptionTransport(client *http.Client, cfg SubscriptionConfig) *mo
 			return nil
 		},
 	}
+}
+
+type tokenContextRoundTripper struct {
+	base  http.RoundTripper
+	token func(context.Context) (string, error)
+}
+
+func (rt *tokenContextRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	tok, err := rt.token(req.Context())
+	if err != nil {
+		return nil, fmt.Errorf("subscription token unavailable (sign in again): %w", err)
+	}
+	if tok == "" {
+		return nil, fmt.Errorf("subscription token is empty (sign in again)")
+	}
+	r2 := req.Clone(req.Context())
+	r2.Header.Set("Authorization", "Bearer "+tok)
+	base := rt.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(r2)
 }
 
 // priorModelCalls counts the model turns already in the transcript, which agy

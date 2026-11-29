@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -49,13 +50,118 @@ type lazyConn struct {
 	lastUsed    time.Time
 	http        bool
 	revalidated bool
+	inFlight    int
+	dialing     chan struct{}
+	dialCancel  context.CancelFunc
+	closeGen    uint64
+	dialFn      func(context.Context) (mcp.Client, error) // optional test hook; nil uses default dial
 }
 
 func (lc *lazyConn) dial(ctx context.Context) (mcp.Client, error) {
+	if lc.dialFn != nil {
+		return lc.dialFn(ctx)
+	}
 	if lc.cfg.Scope == mcp.ScopeProject {
 		return mcp.DialProjectServer(ctx, lc.trust, lc.repoRoot, lc.cfg, lc.baseEnv, lc.dialOpts)
 	}
 	return mcp.DialServerWithOptions(ctx, lc.cfg, lc.baseEnv, lc.dialOpts)
+}
+
+// acquire returns a live client with an incremented inFlight reservation so
+// closeIfIdle cannot kill the child process mid-call (EXT-2). Blocking dial and
+// ListTools I/O execute without holding lc.mu so Close() and the idle-sweep
+// goroutine are never stalled by a slow or hung server startup.
+func (lc *lazyConn) acquire(ctx context.Context) (mcp.Client, error) {
+	for {
+		lc.mu.Lock()
+		if lc.cli != nil {
+			cli := lc.cli
+			lc.inFlight++
+			lc.lastUsed = time.Now()
+			lc.mu.Unlock()
+			return cli, nil
+		}
+		if lc.dialing != nil {
+			wait := lc.dialing
+			lc.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+
+		// We own the singleflight dial attempt.
+		done := make(chan struct{})
+		dialCtx, dialCancel := context.WithCancel(ctx)
+		lc.dialing = done
+		lc.dialCancel = dialCancel
+		gen := lc.closeGen
+		needRevalidate := !lc.http && !lc.revalidated && lc.manifestDir != ""
+		lc.mu.Unlock()
+
+		cli, err := lc.performDial(dialCtx, dialCancel, done, gen, needRevalidate)
+		if err != nil {
+			return nil, err
+		}
+		return cli, nil
+	}
+}
+
+func (lc *lazyConn) performDial(dialCtx context.Context, dialCancel context.CancelFunc, done chan struct{}, gen uint64, needRevalidate bool) (mcp.Client, error) {
+	finished := false
+	defer func() {
+		if !finished {
+			lc.mu.Lock()
+			lc.dialing = nil
+			lc.dialCancel = nil
+			close(done)
+			lc.mu.Unlock()
+		}
+		dialCancel()
+	}()
+
+	c, err := lc.dial(dialCtx)
+	if err == nil && needRevalidate {
+		if defs, lerr := c.ListTools(dialCtx); lerr == nil {
+			_ = mcp.SaveManifest(lc.manifestDir, lc.cfg, defs)
+		}
+	}
+
+	lc.mu.Lock()
+	lc.dialing = nil
+	lc.dialCancel = nil
+	close(done)
+	finished = true
+	if err != nil {
+		lc.mu.Unlock()
+		return nil, err
+	}
+	if lc.closeGen != gen {
+		// Close() ran while dial was in flight: dispose of the new client
+		// outside the lock so no child process is leaked.
+		lc.mu.Unlock()
+		c.Close()
+		return nil, errors.New("mcp connection closed during dial")
+	}
+	lc.cli = c
+	if needRevalidate {
+		lc.revalidated = true
+	}
+	lc.inFlight++
+	lc.lastUsed = time.Now()
+	lc.mu.Unlock()
+	return c, nil
+}
+
+func (lc *lazyConn) release() {
+	lc.mu.Lock()
+	if lc.inFlight > 0 {
+		lc.inFlight--
+	}
+	lc.lastUsed = time.Now()
+	lc.mu.Unlock()
 }
 
 // call dials the server if needed, marks it used, and runs the tool. On the first
@@ -63,47 +169,47 @@ func (lc *lazyConn) dial(ctx context.Context) (mcp.Client, error) {
 // change is picked up on the NEXT session's declarations (EXT-4 keeps this
 // session's declared list fixed).
 func (lc *lazyConn) call(ctx context.Context, remote string, args map[string]any) (string, bool, error) {
-	lc.mu.Lock()
-	if lc.cli == nil {
-		c, err := lc.dial(ctx)
-		if err != nil {
-			lc.mu.Unlock()
-			return "", false, err
-		}
-		lc.cli = c
-		if !lc.http && !lc.revalidated && lc.manifestDir != "" {
-			lc.revalidated = true
-			if defs, err := c.ListTools(ctx); err == nil {
-				_ = mcp.SaveManifest(lc.manifestDir, lc.cfg, defs)
-			}
-		}
+	cli, err := lc.acquire(ctx)
+	if err != nil {
+		return "", false, err
 	}
-	cli := lc.cli
-	lc.lastUsed = time.Now()
-	lc.mu.Unlock()
+	defer lc.release()
 	return cli.Call(ctx, remote, args)
 }
 
 // closeIfIdle stops a stdio server idle at least d (EXT-2); the next call re-dials.
+// Active in-flight calls and ongoing dials are never interrupted.
 func (lc *lazyConn) closeIfIdle(now time.Time, d time.Duration) {
 	lc.mu.Lock()
-	defer lc.mu.Unlock()
-	if lc.http || lc.cli == nil {
+	if lc.http || lc.cli == nil || lc.inFlight > 0 || lc.dialing != nil {
+		lc.mu.Unlock()
 		return
 	}
+	var cli mcp.Client
 	if now.Sub(lc.lastUsed) >= d {
-		lc.cli.Close()
+		cli = lc.cli
 		lc.cli = nil
+	}
+	lc.mu.Unlock()
+	if cli != nil {
+		cli.Close()
 	}
 }
 
-// Close releases the connection.
+// Close releases the connection and cancels any in-flight dial without blocking
+// on dial I/O.
 func (lc *lazyConn) Close() {
 	lc.mu.Lock()
-	defer lc.mu.Unlock()
-	if lc.cli != nil {
-		lc.cli.Close()
-		lc.cli = nil
+	lc.closeGen++
+	cancel := lc.dialCancel
+	cli := lc.cli
+	lc.cli = nil
+	lc.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if cli != nil {
+		cli.Close()
 	}
 }
 

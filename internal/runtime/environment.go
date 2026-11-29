@@ -134,7 +134,8 @@ func AssembleEnvironmentWithConfig(cctx context.Context, cwd, configName, mcpCfg
 	}
 	dialOpts := mcp.DialOptions{Sandbox: sbxOpts, Keyring: kr}
 	env.MCPDispatch, env.MCPDecls, env.mcpConns = LoadMCPWithTrust(cctx, cfg, baseEnv, dialOpts, trust, cwd)
-	env.startIdleSweep(mcpIdleTimeout()) // EXT-2: stop idle stdio servers
+	resolvedCfg, _ := config.Load(cwd, configName)
+	env.startIdleSweep(mcpIdleTimeout(resolvedCfg)) // EXT-2: stop idle stdio servers
 	// Above the defer threshold the full MCP set is not declared; the model gets
 	// tool_search + mcp_invoke and the tools move to a searchable index (EXT-3).
 	env.MCPDecls, env.MCPDeferred = applyMCPDeferral(env.MCPDecls)
@@ -144,11 +145,11 @@ func AssembleEnvironmentWithConfig(cctx context.Context, cwd, configName, mcpCfg
 	// duplicated name, so a workspace/user skill wins over a plugin's.
 	var extraSkillDirs []string
 	discoverOther := false
-	if r, _ := config.Load(cwd, configName); r != nil {
-		if raw, gerr := r.Get("skills.extra_dirs"); gerr == nil {
+	if resolvedCfg != nil {
+		if raw, gerr := resolvedCfg.Get("skills.extra_dirs"); gerr == nil {
 			extraSkillDirs = ext.ParseExtraSkillDirs(raw)
 		}
-		if raw, gerr := r.Get("skills.discover_other_harnesses"); gerr == nil && raw == "true" {
+		if raw, gerr := resolvedCfg.Get("skills.discover_other_harnesses"); gerr == nil && raw == "true" {
 			discoverOther = true
 		}
 	}
@@ -193,7 +194,15 @@ func (e *Environment) ApplyTo(l *Loop) {
 	}
 	if e.Hooks != nil && e.Hooks.Any() {
 		if l.Exec != nil && l.Exec.WS != nil {
-			e.Hooks.SetSandbox(l.Exec.Sandbox, l.Exec.WS.Root, l.Exec.Home)
+			e.Hooks.SetSandboxOutcome(
+				sandbox.Outcome{State: l.Exec.Sandbox, CommandsAllowed: l.Exec.CommandRefusal == nil},
+				true,
+				l.Exec.WS.Root,
+				l.Exec.Home,
+			)
+		} else {
+			// Fail closed (SBX-6): never leave hooks unsandboxed when Executor or WS is nil.
+			e.Hooks.SetSandboxOutcome(sandbox.Outcome{CommandsAllowed: false}, true, "", "")
 		}
 		l.Hooks = e.Hooks
 	}
@@ -250,15 +259,17 @@ func (e *Environment) startIdleSweep(idle time.Duration) {
 }
 
 // mcpIdleTimeout reads the configured stdio-MCP idle-stop timeout (EXT-2,
-// mcp.idle_timeout_minutes, default 10). An env override is honoured; a bad value
-// falls back to 10 minutes.
-func mcpIdleTimeout() time.Duration {
-	r := config.New().WithEnv(os.Getenv)
+// mcp.idle_timeout_minutes, default 10) from user/repo config and env overrides.
+// A bad or non-positive value falls back to 10 minutes.
+func mcpIdleTimeout(r *config.Resolver) time.Duration {
+	if r == nil {
+		r = config.New().WithEnv(os.Getenv)
+	}
 	v, err := r.Get("mcp.idle_timeout_minutes")
 	if err != nil {
 		return 10 * time.Minute
 	}
-	n, err := strconv.Atoi(v)
+	n, err := strconv.Atoi(strings.TrimSpace(v))
 	if err != nil || n <= 0 {
 		return 10 * time.Minute
 	}
