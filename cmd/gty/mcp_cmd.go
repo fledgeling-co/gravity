@@ -66,8 +66,19 @@ func mcpSandboxOpts(cwd string) mcp.SandboxOptions {
 			ws = real
 		}
 	}
-	st, refusal := runtime.DecideSandbox(setting("sandbox.mode"))
-	pol := loadPolicy(cwd)
+	st, refusal := runtime.DecideSandbox(settingIn(cwd, "sandbox.mode"))
+	pol, perr := loadPolicy(cwd)
+	if perr != nil {
+		// POL-1 fail closed: without the policy's Deny rules no stdio MCP server
+		// may start, and the network allowlist stays empty (offline).
+		fmt.Fprintln(os.Stderr, "gty: MCP servers will not start:", perr)
+		return mcp.SandboxOptions{
+			Enforce:   true,
+			Outcome:   sandbox.Outcome{State: st, CommandsAllowed: false},
+			Workspace: ws,
+			Home:      home,
+		}
+	}
 	return mcp.SandboxOptions{
 		Enforce:   true,
 		Outcome:   sandbox.Outcome{State: st, CommandsAllowed: refusal == nil},
@@ -410,12 +421,19 @@ func cmdMCPGet(inv cli.Invocation, cwd string, w io.Writer) int {
 	fmt.Fprintf(w, "transport:     %s\n", s.Transport)
 	fmt.Fprintf(w, "enabled:       %v\n", !s.Disabled)
 	fmt.Fprintf(w, "status:        %s\n", res.State)
+	red := redactorFor(cwd)
+	for _, v := range s.Headers {
+		red.AddLiteral(v)
+	}
+	for _, v := range s.Env {
+		red.AddLiteral(v)
+	}
 	if s.Transport == mcp.HTTP {
-		fmt.Fprintf(w, "url:           %s\n", redact.Redact(s.URL))
+		fmt.Fprintf(w, "url:           %s\n", red.Redact(redact.Redact(s.URL)))
 	} else {
-		fmt.Fprintf(w, "command:       %s\n", s.Command)
+		fmt.Fprintf(w, "command:       %s\n", red.Redact(s.Command))
 		if len(s.Args) > 0 {
-			fmt.Fprintf(w, "args:          %s\n", strings.Join(s.Args, " "))
+			fmt.Fprintf(w, "args:          %s\n", red.Redact(strings.Join(s.Args, " ")))
 		}
 	}
 	if len(s.Env) > 0 {
@@ -423,12 +441,10 @@ func cmdMCPGet(inv cli.Invocation, cwd string, w io.Writer) int {
 		fmt.Fprintf(w, "env:           %s\n", strings.Join(keys, ", "))
 	}
 	if len(s.Headers) > 0 {
+		// SEC-2: header values carry bearer tokens and API keys; only the names
+		// are shown, matching env.
 		keys := sortedMapKeys(s.Headers)
-		pairs := make([]string, 0, len(keys))
-		for _, k := range keys {
-			pairs = append(pairs, k+"="+s.Headers[k])
-		}
-		fmt.Fprintf(w, "headers:       %s\n", strings.Join(pairs, ", "))
+		fmt.Fprintf(w, "headers:       %s\n", strings.Join(keys, ", "))
 	}
 	if s.OAuth != nil {
 		authState := "needs login"

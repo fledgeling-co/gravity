@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -111,6 +112,22 @@ func TestDoctorBundleCreatesRedactedTarGzLOG4(t *testing.T) {
 
 func TestExecuteAttemptsSelectsPassingAndReportsPass1SeparatelyVER3(t *testing.T) {
 	dir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(dir, "main.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "main.txt")
+	runGit("commit", "-m", "init")
+
 	calls := 0
 	var out bytes.Buffer
 	code := executeAttempts(context.Background(), dir, verify.Attempts{

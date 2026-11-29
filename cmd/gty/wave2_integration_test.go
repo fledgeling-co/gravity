@@ -400,8 +400,12 @@ func TestWave2CWorktreeMultiDirAndDiffModal(t *testing.T) {
 		nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 		m = nm.(tui.Model)
 	}
-	nm, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	nm, diffCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m = nm.(tui.Model)
+	if diffCmd != nil {
+		nm, _ = m.Update(diffCmd())
+		m = nm.(tui.Model)
+	}
 	if !strings.Contains(m.View(), "app.go") {
 		t.Fatalf("/diff modal view missing modified file app.go:\n%s", m.View())
 	}

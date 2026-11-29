@@ -24,6 +24,8 @@ var (
 	redactorOnce sync.Once
 	runRedactor  *redact.Redactor
 	scanWarnOnce sync.Once
+	scannedMu    sync.Mutex
+	scannedDirs  = map[string]bool{}
 )
 
 func redactorFor(cwd string) *redact.Redactor {
@@ -33,23 +35,78 @@ func redactorFor(cwd string) *redact.Redactor {
 		if k := resolveAPIKey(); k != "" {
 			r.AddLiteral(k)
 		}
-		if v, err := configResolver().Get("redact.env"); err == nil {
-			for _, name := range strings.Split(v, ",") {
-				if name = strings.TrimSpace(name); name != "" {
-					r.AddLiteral(os.Getenv(name))
-				}
-			}
-		}
+		addEnvSecretLiterals(r, cwd)
 		runRedactor = r
 		if diagLog != nil {
 			diagLog.SetRedactor(r)
 		}
-		truncated = scanSecretsInto(cwd, r)
+		scannedMu.Lock()
+		scannedDirs = map[string]bool{}
+		scannedMu.Unlock()
+		if scanRedactorDirs(cwd, r) {
+			truncated = true
+		}
 	})
+	r := runRedactor
+	addEnvSecretLiterals(r, cwd)
+	if scanRedactorDirs(cwd, r) {
+		truncated = true
+	}
 	if truncated {
 		warnSecretScanTruncated(cwd)
 	}
-	return runRedactor
+	return r
+}
+
+// addEnvSecretLiterals registers well-known provider keys and any variables
+// named in redact.env on r (SEC-2). Cheap env-only lookups so repeated calls
+// never hit the OS keychain.
+func addEnvSecretLiterals(r *redact.Redactor, cwd string) {
+	if r == nil {
+		return
+	}
+	for _, envKey := range []string{"GEMINI_API_KEY", "AI_GATEWAY_API_KEY", "OPENROUTER_API_KEY"} {
+		if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+			r.AddLiteral(v)
+		}
+	}
+	if v, err := configResolverFor(cwd).Get("redact.env"); err == nil {
+		for _, name := range strings.Split(v, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				r.AddLiteral(os.Getenv(name))
+			}
+		}
+	}
+}
+
+// scanRedactorDirs scans cwd and any --add-dir companion directories (WS-7)
+// that have not yet been scanned into r.
+func scanRedactorDirs(cwd string, r *redact.Redactor) bool {
+	if r == nil {
+		return false
+	}
+	dirs := make([]string, 0, 1+len(runAddDirs))
+	if d := strings.TrimSpace(cwd); d != "" {
+		dirs = append(dirs, d)
+	}
+	for _, d := range runAddDirs {
+		if d = strings.TrimSpace(d); d != "" {
+			dirs = append(dirs, d)
+		}
+	}
+	truncated := false
+	for _, dir := range dirs {
+		scannedMu.Lock()
+		seen := scannedDirs[dir]
+		if !seen {
+			scannedDirs[dir] = true
+		}
+		scannedMu.Unlock()
+		if !seen && scanSecretsInto(dir, r) {
+			truncated = true
+		}
+	}
+	return truncated
 }
 
 // rescanSecrets adds the current values of the workspace's secret files to r. It
@@ -58,12 +115,18 @@ func redactorFor(cwd string) *redact.Redactor {
 // value written by `echo KEY=… >> .env` is scrubbed from the same command's
 // output. Literals are only ever added, so a rescan never weakens redaction.
 func rescanSecrets(cwd string, r *redact.Redactor) {
+	if strings.TrimSpace(cwd) == "" || r == nil {
+		return
+	}
 	if scanSecretsInto(cwd, r) {
 		warnSecretScanTruncated(cwd)
 	}
 }
 
 func scanSecretsInto(cwd string, r *redact.Redactor) bool {
+	if strings.TrimSpace(cwd) == "" || r == nil {
+		return false
+	}
 	ign := workspace.NewIgnorer(".git/", "node_modules/", ".gravity/")
 	vals, truncated := workspace.SecretValues(cwd, func(rel string, dir bool) bool { return ign.Match(rel, dir) })
 	for _, v := range vals {
@@ -81,9 +144,17 @@ func warnSecretScanTruncated(cwd string) {
 	})
 }
 
-// secretRescan is the executor's Rescan hook for cwd.
+// secretRescan is the executor's Rescan hook for cwd (and any --add-dir roots).
 func secretRescan(cwd string) func() {
-	return func() { rescanSecrets(cwd, redactorFor(cwd)) }
+	return func() {
+		r := redactorFor(cwd)
+		rescanSecrets(cwd, r)
+		for _, extra := range runAddDirs {
+			if extra = strings.TrimSpace(extra); extra != "" && extra != cwd {
+				rescanSecrets(extra, r)
+			}
+		}
+	}
 }
 
 // The SBX-4 allowlist: hosts come from allow rules in the user's policy (a repo

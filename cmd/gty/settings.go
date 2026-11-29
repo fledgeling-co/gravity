@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
+	"sync"
 
 	"github.com/fledgeling-co/gravity/internal/config"
 	"github.com/fledgeling-co/gravity/internal/model"
@@ -33,16 +35,71 @@ var (
 	runSystemPromptFile   string
 )
 
-// configResolver is the resolver for the current directory. A refused value
-// (unknown key, bad value, secret) takes no effect here; reportConfigProblems
-// names them once at start.
+// configResolver is the resolver for the process's settings workspace: the
+// directory pinned by useSettingsDir (a resumed session's workDir, the
+// __acp-tools --cwd), else the current directory. A refused value (unknown key,
+// bad value, secret) takes no effect here; reportConfigProblems names them once
+// at start.
 func configResolver() *config.Resolver {
-	cwd, _ := os.Getwd()
-	r, _ := config.Load(cwd, selectedConfig)
+	return configResolverFor("")
+}
+
+// configResolverFor loads settings against dir's repo layer (CFG-3: the target
+// workspace's .gravity/settings.yaml narrows, not the caller's process cwd),
+// the --config configuration, and the flag layer. An empty dir resolves the
+// process settings workspace.
+func configResolverFor(dir string) *config.Resolver {
+	if strings.TrimSpace(dir) == "" {
+		dir = settingsDir()
+	}
+	r, _ := config.Load(dir, selectedConfig)
 	for k, v := range flagLayer {
 		r.SetFlag(k, v)
 	}
 	return r
+}
+
+var (
+	settingsDirMu  sync.RWMutex
+	settingsDirPin string
+)
+
+// useSettingsDir pins settings resolution for this process to dir and returns
+// a func restoring the previous pin. Only single-workspace processes (the TUI
+// on a resumed session's workDir, the __acp-tools server for its --cwd) pin;
+// multi-workspace servers (gty acp) pass their per-session directory to
+// configResolverFor explicitly.
+func useSettingsDir(dir string) (restore func()) {
+	settingsDirMu.Lock()
+	prev := settingsDirPin
+	settingsDirPin = strings.TrimSpace(dir)
+	settingsDirMu.Unlock()
+	return func() {
+		settingsDirMu.Lock()
+		settingsDirPin = prev
+		settingsDirMu.Unlock()
+	}
+}
+
+// settingsDir is the pinned settings workspace, else the process cwd.
+func settingsDir() string {
+	settingsDirMu.RLock()
+	dir := settingsDirPin
+	settingsDirMu.RUnlock()
+	if dir != "" {
+		return dir
+	}
+	cwd, _ := os.Getwd()
+	return cwd
+}
+
+// settingIn is one key's resolved value for workspace dir, "" on error.
+func settingIn(dir, key string) string {
+	v, err := configResolverFor(dir).Get(key)
+	if err != nil {
+		return ""
+	}
+	return v
 }
 
 // reportConfigProblems prints every value the settings files carry that was
@@ -74,8 +131,11 @@ func setting(key string) string {
 }
 
 // defaultModelID is model.default, or the built-in default (MODEL-11).
-func defaultModelID() string {
-	if m := setting("model.default"); m != "" {
+func defaultModelID() string { return defaultModelIDIn("") }
+
+// defaultModelIDIn resolves model.default against workspace dir (CFG-3).
+func defaultModelIDIn(dir string) string {
+	if m := settingIn(dir, "model.default"); m != "" {
 		return m
 	}
 	return defaultModel
@@ -85,8 +145,11 @@ func defaultModelID() string {
 func sessionThinking() model.ThinkingLevel { return model.ThinkingLevel(setting("thinking.level")) }
 
 // defaultPermission is permission.mode (§12.2), used when --permission is absent.
-func defaultPermission() string {
-	if m := setting("permission.mode"); m != "" {
+func defaultPermission() string { return defaultPermissionIn("") }
+
+// defaultPermissionIn resolves permission.mode against workspace dir (CFG-3).
+func defaultPermissionIn(dir string) string {
+	if m := settingIn(dir, "permission.mode"); m != "" {
 		return m
 	}
 	return string(runtime.ModeAsk)
@@ -95,8 +158,9 @@ func defaultPermission() string {
 // splashEnabled is tui.splash (TUI-19).
 func splashEnabled() bool { return setting("tui.splash") != "false" }
 
-// applySandbox decides the run's boundary from sandbox.mode (SBX-5) and records
-// it on the executor, with the refusal that stops commands when there is none.
-func applySandbox(e *runtime.Executor) {
-	e.SetSandbox(runtime.DecideSandbox(setting("sandbox.mode")))
+// applySandboxIn decides the run's boundary from sandbox.mode (SBX-5) resolved
+// against workspace dir and records it on the executor, with the refusal that
+// stops commands when there is none.
+func applySandboxIn(e *runtime.Executor, dir string) {
+	e.SetSandbox(runtime.DecideSandbox(settingIn(dir, "sandbox.mode")))
 }

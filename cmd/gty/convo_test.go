@@ -119,7 +119,9 @@ func TestTuiConvoClearResetsStateAndReopensSession(t *testing.T) {
 	if !convo.tracker.WasRead("a.txt") {
 		t.Fatal("expected tracker to record a.txt before clear")
 	}
-	l.Exec.Plan.Replace([]plan.Item{{ID: "1", Text: "old task", Status: plan.InProgress}})
+	if err := l.Exec.Plan.Replace([]plan.Item{{ID: "1", Text: "old task", Status: plan.InProgress}}); err != nil {
+		t.Fatalf("Plan.Replace: %v", err)
+	}
 	_, eh, turn := convo.begin()
 	eh.Record("a.txt", turn, []byte("hello"), true)
 	convo.commit([]model.Content{

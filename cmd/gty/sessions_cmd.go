@@ -344,10 +344,16 @@ func cmdSessionsV2Export(root, cwd string, inv cli.Invocation, w, errW io.Writer
 		}
 	}
 
-	red := redact.New()
+	// SEC-2: scan both the caller's cwd and the exported session's own WorkDir
+	// so exporting a session from another directory still redacts that repo's
+	// secret files.
+	scanDir := firstNonEmpty(sum.WorkDir, cwd)
+	red := redactorFor(scanDir)
 	if cwd != "" {
-		red = redactorFor(cwd)
 		rescanSecrets(cwd, red)
+	}
+	if sum.WorkDir != "" && sum.WorkDir != cwd {
+		rescanSecrets(sum.WorkDir, red)
 	}
 
 	var written string
@@ -401,7 +407,14 @@ func firstNonEmpty(vals ...string) string {
 // history into a fresh tuiConvo, wires the full Wave 1 TUI onto that session,
 // and starts the Bubble Tea program (SESS-9).
 func launchResumedSessionTUI(root, cwd string, target session.Summary) int {
-	return launchResumedSessionTUIWithSplash(root, cwd, target, !splashEnabled())
+	workDir := cwd
+	if target.WorkDir != "" {
+		if fi, err := os.Stat(target.WorkDir); err == nil && fi.IsDir() {
+			workDir = target.WorkDir
+		}
+	}
+	noSplash := settingIn(workDir, "tui.splash") == "false"
+	return launchResumedSessionTUIWithSplash(root, cwd, target, noSplash)
 }
 
 func launchResumedSessionTUIWithSplash(root, cwd string, target session.Summary, noSplash bool) int {
@@ -423,13 +436,24 @@ func launchResumedSessionTUIWithSplash(root, cwd string, target session.Summary,
 		return outcome.ExitError
 	}
 	opened.Redactor = redactorFor(workDir)
+	rescanSecrets(workDir, redactorFor(workDir))
 
 	var restored []model.Content
 	if data, ok := session.HistoryBytes(root, target.ID); ok {
-		_ = json.Unmarshal(data, &restored)
+		if uerr := json.Unmarshal(data, &restored); uerr != nil {
+			fmt.Fprintf(os.Stderr, "gty: could not restore saved history for session %s: %v\n", target.ID, uerr)
+			if diagLog != nil {
+				diagLog.Warn("failed to unmarshal session history on resume", map[string]string{"session": target.ID, "error": uerr.Error()})
+			}
+		}
 	}
 
-	opts, cleanup := buildTUIOptionsResumed(workDir, opened, target.Title, restored)
+	opts, cleanup, optErr := buildTUIOptionsResumed(workDir, opened, target.Title, restored)
+	if optErr != nil {
+		_ = opened.Close()
+		fmt.Fprintln(os.Stderr, "gty:", optErr)
+		return outcome.ExitError
+	}
 	defer cleanup()
 
 	p := tea.NewProgram(tui.New(noSplash, opts...), tea.WithReportFocus())

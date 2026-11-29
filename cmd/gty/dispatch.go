@@ -45,6 +45,41 @@ func dispatchSubcommand(args []string, w io.Writer) (handled bool, code int) {
 		return false, 0
 	}
 
+	// Honour global flags placed after the subcommand even when dispatchSubcommand
+	// is invoked directly without run()/ParseTopFlags (CLI-2), restoring package
+	// globals on return.
+	prevConfig, prevBackend := selectedConfig, selectedBackend
+	prevFlags := make(map[string]string, len(flagLayer))
+	for k, v := range flagLayer {
+		prevFlags[k] = v
+	}
+	defer func() {
+		selectedConfig = prevConfig
+		selectedBackend = prevBackend
+		flagLayer = prevFlags
+	}()
+	if v := strings.TrimSpace(inv.Flags["config"]); v != "" {
+		selectedConfig = v
+	}
+	if v := strings.TrimSpace(inv.Flags["backend"]); v != "" {
+		selectedBackend = v
+	}
+	if flagLayer == nil {
+		flagLayer = map[string]string{}
+	}
+	if inv.Bools["no-sandbox"] {
+		flagLayer["sandbox.mode"] = "none"
+	} else if inv.Bools["host-is-sandboxed"] {
+		flagLayer["sandbox.mode"] = "host"
+	}
+	if v, ok := inv.Bools["zdr"]; ok {
+		if v {
+			flagLayer["routing.zdr_only"] = "true"
+		} else {
+			flagLayer["routing.zdr_only"] = "false"
+		}
+	}
+
 	// Global --format=NAME[ATTRIBUTES](PROJECTION) (CLI-2, CLI-3).
 	// `gty sessions export` owns `--format=md|zip` for archive output, not CLI
 	// stdout projection.
@@ -384,20 +419,27 @@ func cmdConfigurations(inv cli.Invocation, w io.Writer) int {
 }
 
 func cmdPolicyCheck(inv cli.Invocation, w io.Writer) int {
+	return cmdPolicyCheckIn(settingsDir(), inv, w, os.Stderr)
+}
+
+func cmdPolicyCheckIn(cwd string, inv cli.Invocation, w, errW io.Writer) int {
 	if inv.Command != "check" || len(inv.Positionals) == 0 {
-		fmt.Fprintln(os.Stderr, "gty policy check: needs an action, e.g. gty policy check \"rm -rf /\"")
+		fmt.Fprintln(errW, "gty policy check: needs an action, e.g. gty policy check \"rm -rf /\"")
 		return outcome.ExitUsage
 	}
 	action := strings.Join(inv.Positionals, " ")
+	pol, perr := loadPolicy(cwd)
+	if perr != nil {
+		fmt.Fprintln(errW, "gty policy check:", perr)
+		return outcome.ExitError
+	}
 	fmt.Fprintf(w, "action: %s\n", action)
-	cwd, _ := os.Getwd()
-	pol := loadPolicy(cwd)
 	if dec, ok := pol.Evaluate(policy.Action{Tool: "run_command", Command: action}); ok {
 		fmt.Fprintf(w, "policy rule: %s\n", dec)
 	} else {
 		fmt.Fprintln(w, "policy rule: none (mode decides)")
 	}
-	if destructive, why := policy.IsDestructive(action); destructive {
+	if destructive, why := policy.IsDestructiveCompound(action); destructive {
 		fmt.Fprintf(w, "destructive: yes (%s) — needs approval in every mode (POL-4)\n", why)
 	} else {
 		fmt.Fprintln(w, "destructive: no")

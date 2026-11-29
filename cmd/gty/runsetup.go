@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 
@@ -45,10 +46,18 @@ func prepareLoopWithOverrides(cwd, modelID string, mode runtime.PermissionMode, 
 		fmt.Fprintln(os.Stderr, "gty:", choice.Blocked)
 		return nil, nil, outcome.ExitError
 	}
+	// POL-1 fails closed: a policy file that exists but cannot be read or parsed
+	// stops the run before any server, transport or tool is started, rather than
+	// silently dropping every Deny/Ask rule.
+	pol, perr := loadPolicy(cwd)
+	if perr != nil {
+		fmt.Fprintln(os.Stderr, "gty:", perr)
+		return nil, nil, outcome.ExitError
+	}
 
 	modelID = resolveModelIDWithNotice(modelID, os.Stderr)
 	think := sessionThinking()
-	fastOn := fastRoutingEnabled()
+	fastOn := fastRoutingEnabledIn(cwd)
 	if ov.fast != nil {
 		fastOn = *ov.fast
 	}
@@ -58,7 +67,7 @@ func prepareLoopWithOverrides(cwd, modelID string, mode runtime.PermissionMode, 
 	webSearch := webSearchEnabled() && mode.AllowsExternalTools()
 	surface := runSurface(mcpEnv, modelID) // TOOL-6/7, PLAN-2, EDIT-12, MEM-1, CLI-9
 
-	zdrOn := zdrOnlyEnabled()
+	zdrOn := zdrOnlyEnabledIn(cwd)
 	if ov.zdr != nil {
 		zdrOn = *ov.zdr
 	}
@@ -94,14 +103,14 @@ func prepareLoopWithOverrides(cwd, modelID string, mode runtime.PermissionMode, 
 			transport = &model.GatewayTransport{BaseURL: gwURL, APIKey: gwKey, Retry: retryPolicy()}
 		}
 	} else if choice.Mode == account.Subscription {
-		if driveAgyEnabled() {
+		if driveAgyEnabledIn(cwd) {
 			fmt.Fprintln(os.Stderr, "gty: subscription.drive_agy is enabled (default), so Gravity will not silently fall back to the wire-reconstruction transport; set subscription.drive_agy=false to opt in explicitly, or use --backend=api-key")
 			mcpEnv.Close()
 			return nil, nil, outcome.ExitError
 		}
-		res := buildSubscriptionTransport(modelID, surface)
+		res := buildSubscriptionTransport(active.ID, modelID, surface)
 		if res.TOSViolation && hasActive && store.MarkTOSDisabled(active.ID) {
-			_ = store.Save(accountsPath())
+			persistAccounts(store, os.Stderr)
 		}
 		if res.Blocked != "" {
 			fmt.Fprintln(os.Stderr, "gty:", res.Blocked)
@@ -127,7 +136,7 @@ func prepareLoopWithOverrides(cwd, modelID string, mode runtime.PermissionMode, 
 	}
 
 	applyConfigFailover(store)                                                             // AUTH-13: seed the chain from config if unset
-	budget := applyAccountCeiling(runBudget(), store)                                      // AUTH-14
+	budget := applyAccountCeiling(runBudgetIn(cwd), store)                                 // AUTH-14
 	l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(true), modelID, budget) // LOOP-4
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gty:", err)
@@ -135,23 +144,23 @@ func prepareLoopWithOverrides(cwd, modelID string, mode runtime.PermissionMode, 
 		return nil, nil, outcome.ExitError
 	}
 	l.Mode = mode
-	l.Thinking = think   // thinking.level (MODEL-5) / /fast (MODEL-14)
-	applySandbox(l.Exec) // sandbox.mode (SBX-5)
+	l.Thinking = think          // thinking.level (MODEL-5) / /fast (MODEL-14)
+	applySandboxIn(l.Exec, cwd) // sandbox.mode (SBX-5), from the target workspace (CFG-3)
 	configureRun(l, surface, modelID, true)
 	l.Logger = diagLog                 // diagnostic log (LOG-1)
 	l.Exec.Redactor = redactorFor(cwd) // WS-6/SEC-2: one redaction path for every tool output
 	l.Exec.Rescan = secretRescan(cwd)
 	l.Exec.GemAPIKey = resolveAPIKey() // GAPI-2: agent-callable Gemini API tools
 	l.Exec.GemAPIBin = os.Getenv("GEMINI_API_BIN")
-	l.Policy = loadPolicy(cwd)            // POL-1
+	l.Policy = pol                        // POL-1
 	l.Exec.Network = networkFor(l.Policy) // SBX-4: host allowlist via the loopback proxy
-	if revMode := autoReviewerMode(); revMode != "false" {
+	if revMode := autoReviewerModeIn(cwd); revMode != "false" {
 		l.Reviewer = runtime.ModelReviewer(transport, modelID) // POL-3
 		l.ReviewAll = revMode == "all"
 	}
-	l.Limiter = concurrencyLimiter() // MODEL-13
-	l.EnvSnapshot = envSnapshot(cwd) // LOOP-7
-	l.Exec.LSP = lspServers()        // EDIT-8/11
+	l.Limiter = concurrencyLimiterIn(cwd) // MODEL-13
+	l.EnvSnapshot = envSnapshot(cwd)      // LOOP-7
+	l.Exec.LSP = lspServers()             // EDIT-8/11
 	extraDirs := runAddDirs
 	if ov.hasExtraDirs {
 		extraDirs = ov.extraDirs
@@ -176,20 +185,49 @@ func prepareLoopWithOverrides(cwd, modelID string, mode runtime.PermissionMode, 
 }
 
 // loadPolicy merges the user and repo policy files (POL-1), repo narrowing user.
-func loadPolicy(cwd string) policy.Policy {
-	user, _ := policy.LoadFile(filepath.Join(config.ConfigDir(), "policy.json"))
-	repo, _ := policy.LoadFile(filepath.Join(config.RepoOverrideDir(cwd), "policy.json"))
+// A missing file is an empty layer; a file that exists but cannot be read or
+// parsed is an error every caller must treat as fatal (fail closed), because an
+// empty policy would silently strip every Deny and Ask rule.
+func loadPolicy(cwd string) (policy.Policy, error) {
+	userPath := filepath.Join(config.ConfigDir(), "policy.json")
+	user, err := policy.LoadFile(userPath)
+	if err != nil {
+		return policy.Policy{}, fmt.Errorf("policy %s could not be loaded (fix or remove it; refusing to run without its rules): %w", userPath, err)
+	}
+	repoPath := filepath.Join(config.RepoOverrideDir(cwd), "policy.json")
+	repo, err := policy.LoadFile(repoPath)
+	if err != nil {
+		return policy.Policy{}, fmt.Errorf("policy %s could not be loaded (fix or remove it; refusing to run without its rules): %w", repoPath, err)
+	}
 	// A repo policy is untrusted (it ships with the code under work): it may only
 	// add Deny/Ask restrictions, never an Allow that lifts an approval (POL-1).
-	return policy.Merge(user, policy.OnlyRestrictions(repo))
+	return policy.Merge(user, policy.OnlyRestrictions(repo)), nil
 }
 
-// concurrencyLimiter builds the shared in-flight model-call cap (MODEL-13) from
-// concurrency.max (default 4). One limiter is shared across the loop and all its
-// subagents so a fan-out cannot burst past the cap.
-func concurrencyLimiter() *model.Limiter {
+// persistAccounts saves store to accountsPath and reports a failure on w and
+// the diagnostic log instead of discarding it: a lost save can drop the
+// AUTH-13a ToS latch or a failover advance.
+func persistAccounts(store *account.Store, w io.Writer) {
+	if store == nil {
+		return
+	}
+	if err := store.Save(accountsPath()); err != nil {
+		if w != nil {
+			fmt.Fprintln(w, "gty: could not save the account store:", err)
+		}
+		if diagLog != nil {
+			diagLog.Warn("account store save failed", map[string]string{"error": err.Error()})
+		}
+	}
+}
+
+// concurrencyLimiterIn builds the shared in-flight model-call cap (MODEL-13)
+// from concurrency.max (default 4) resolved against workspace dir. One limiter
+// is shared across the loop and all its subagents so a fan-out cannot burst
+// past the cap.
+func concurrencyLimiterIn(dir string) *model.Limiter {
 	n := 4
-	if v, err := configResolver().Get("concurrency.max"); err == nil {
+	if v, err := configResolverFor(dir).Get("concurrency.max"); err == nil {
 		if k, e := strconv.Atoi(v); e == nil && k > 0 {
 			n = k
 		}

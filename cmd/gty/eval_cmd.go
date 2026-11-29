@@ -19,6 +19,7 @@ import (
 	"github.com/fledgeling-co/gravity/internal/outcome"
 	"github.com/fledgeling-co/gravity/internal/prompt"
 	"github.com/fledgeling-co/gravity/internal/runtime"
+	"github.com/fledgeling-co/gravity/internal/shell"
 )
 
 // evalTask is one task in a `--tasks=<file.json>` benchmark dataset for
@@ -148,7 +149,7 @@ func renderEvalReport(store *eval.FileStore, suite, compare string, w io.Writer)
 	return outcome.ExitDone
 }
 
-type evalTaskRunner func(ctx context.Context, task evalTask, mode runtime.PermissionMode, backend string) (outcomeStr string, verified bool, tokens eval.TokenCounts, dollars float64, trace string)
+type evalTaskRunner func(ctx context.Context, task evalTask, mode runtime.PermissionMode, backend, modelID string) (outcomeStr string, verified bool, tokens eval.TokenCounts, dollars float64, trace string)
 
 // runEvalCmd runs a benchmark suite from `--tasks=<file.json>` (EVAL-1/3/6),
 // persisting every task's eval.Run record into store.
@@ -222,7 +223,7 @@ func runEvalCmd(inv cli.Invocation, store *eval.FileStore, runner evalTaskRunner
 	verifiedCount := 0
 	for _, task := range tasks {
 		start := time.Now()
-		outStr, verified, toks, dollars, trace := runner(context.Background(), task, mode, backend)
+		outStr, verified, toks, dollars, trace := runner(context.Background(), task, mode, backend, modelID)
 		wallMS := time.Since(start).Milliseconds()
 		leaks := eval.ScanForLeak(trace, task.AnswerTokens)
 		if len(leaks) > 0 {
@@ -258,10 +259,13 @@ func runEvalCmd(inv cli.Invocation, store *eval.FileStore, runner evalTaskRunner
 	return outcome.ExitDone
 }
 
-func defaultEvalTaskRunner(ctx context.Context, task evalTask, mode runtime.PermissionMode, backend string) (string, bool, eval.TokenCounts, float64, string) {
+func defaultEvalTaskRunner(ctx context.Context, task evalTask, mode runtime.PermissionMode, backend, modelID string) (string, bool, eval.TokenCounts, float64, string) {
 	dir := task.Workdir
 	if dir == "" {
 		dir, _ = os.Getwd()
+	}
+	if strings.TrimSpace(modelID) == "" {
+		modelID = defaultModelIDIn(dir)
 	}
 	var out bytes.Buffer
 	var code int
@@ -269,7 +273,10 @@ func defaultEvalTaskRunner(ctx context.Context, task evalTask, mode runtime.Perm
 	var dollars float64
 
 	useDrive := false
-	if backend != "gateway" && driveAgyEnabled() {
+	// MODEL-14 + CFG-3: check canDriveAgyIn(dir, backend) so routing.zdr_only
+	// and target-workspace settings are honoured before launching driven agy;
+	// bypass driven agy when an explicit non-default model was requested.
+	if canDriveAgyIn(dir, backend) && (modelID == "" || modelID == defaultModelIDIn(dir)) {
 		store, _ := account.Load(accountsPath())
 		active, hasActive := account.Account{}, false
 		if store != nil {
@@ -289,7 +296,7 @@ func defaultEvalTaskRunner(ctx context.Context, task evalTask, mode runtime.Perm
 			}
 		}
 	} else {
-		l, env, prepCode := prepareLoop(dir, defaultModelID(), mode, backend)
+		l, env, prepCode := prepareLoop(dir, modelID, mode, backend)
 		if prepCode != 0 {
 			return "error", false, toks, 0, ""
 		}
@@ -304,7 +311,7 @@ func defaultEvalTaskRunner(ctx context.Context, task evalTask, mode runtime.Perm
 		}
 	}
 	if dollars == 0 && (toks.Input+toks.Output+toks.Thought) > 0 {
-		if m, ok := model.NewRegistry().Get(defaultModelID()); ok {
+		if m, ok := model.NewRegistry().Get(modelID); ok {
 			dollars = model.Usage{
 				InputTokens:       toks.Input,
 				CachedInputTokens: toks.CachedInput,
@@ -316,10 +323,11 @@ func defaultEvalTaskRunner(ctx context.Context, task evalTask, mode runtime.Perm
 
 	verified := code == outcome.ExitDone
 	if verified && strings.TrimSpace(task.VerifyCmd) != "" {
-		cmd := exec.CommandContext(ctx, "sh", "-c", task.VerifyCmd)
-		cmd.Dir = dir
-		if err := cmd.Run(); err != nil {
+		if ok, reason := runEvalVerifyCmd(ctx, dir, task.VerifyCmd); !ok {
 			verified = false
+			if reason != "" {
+				fmt.Fprintln(&out, reason)
+			}
 		}
 	}
 	outStr := "error"
@@ -336,4 +344,26 @@ func defaultEvalTaskRunner(ctx context.Context, task evalTask, mode runtime.Perm
 		outStr = "stalled"
 	}
 	return outStr, verified, toks, dollars, out.String()
+}
+
+// runEvalVerifyCmd executes a dataset task's verify_cmd inside Gravity's OS
+// sandbox and allowlisted environment (SBX-5/SBX-6), failing closed when no
+// sandbox is available and no override is declared.
+func runEvalVerifyCmd(ctx context.Context, dir, verifyCmd string) (bool, string) {
+	wrap, refusal := sandboxWrapFor(dir)
+	if refusal != nil {
+		return false, "verify_cmd refused (sandbox unavailable): " + refusal.Error()
+	}
+	res := shell.New().Run(ctx, verifyCmd, shell.Options{
+		Dir:     dir,
+		Timeout: 2 * time.Minute,
+		Wrap:    wrap,
+	})
+	if res.TimedOut {
+		return false, "verify_cmd timed out"
+	}
+	if res.ExitCode != 0 {
+		return false, fmt.Sprintf("verify_cmd exited %d", res.ExitCode)
+	}
+	return true, ""
 }

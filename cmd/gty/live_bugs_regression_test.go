@@ -269,7 +269,10 @@ func TestBuildTUIOptionsResumedAndDefaultModelConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts, cleanup := buildTUIOptionsResumed(ws, opened, "", hist)
+	opts, cleanup, optErr := buildTUIOptionsResumed(ws, opened, "", hist)
+	if optErr != nil {
+		t.Fatalf("buildTUIOptionsResumed: %v", optErr)
+	}
 	defer cleanup()
 
 	m := tui.New(true, opts...)
@@ -448,7 +451,10 @@ func TestResumeOfferAndNoticeTurnCountConsistency(t *testing.T) {
 			_ = s.Close()
 
 			// 1. Fresh launch offer uses user-turn count + singular/plural.
-			freshOpts, freshCleanup := buildTUIOptions(ws, nil, nil)
+			freshOpts, freshCleanup, optErr := buildTUIOptions(ws, nil, nil)
+			if optErr != nil {
+				t.Fatalf("buildTUIOptions: %v", optErr)
+			}
 			defer freshCleanup()
 			freshModel := tui.New(true, freshOpts...)
 			uFresh, _ := freshModel.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
@@ -475,7 +481,10 @@ func TestResumeOfferAndNoticeTurnCountConsistency(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resOpts, resCleanup := buildTUIOptionsResumed(ws, opened, "", tc.hist)
+			resOpts, resCleanup, optErr := buildTUIOptionsResumed(ws, opened, "", tc.hist)
+			if optErr != nil {
+				t.Fatalf("buildTUIOptionsResumed: %v", optErr)
+			}
 			defer resCleanup()
 			resModel := tui.New(true, resOpts...)
 			uRes, _ := resModel.Update(tea.WindowSizeMsg{Width: 120, Height: 30})

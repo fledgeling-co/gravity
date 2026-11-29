@@ -268,7 +268,12 @@ func cmdPlugin(inv cli.Invocation, w io.Writer) int {
 			fmt.Fprintln(os.Stderr, "gty plugin uninstall: needs a plugin name")
 			return outcome.ExitUsage
 		}
-		if !store.Uninstall(inv.Positionals[0]) {
+		removed, err := store.UninstallPlugin(inv.Positionals[0])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gty plugin uninstall:", err)
+			return outcome.ExitError
+		}
+		if !removed {
 			fmt.Fprintf(os.Stderr, "gty plugin uninstall: no plugin named %q installed\n", inv.Positionals[0])
 			return outcome.ExitError
 		}
@@ -500,7 +505,7 @@ func cmdSkills(inv cli.Invocation, w io.Writer) int {
 		if len(skills) == 0 {
 			fmt.Fprintln(w, "no skills found")
 			fmt.Fprintf(w, "put a skill dir (with a SKILL.md) under %s or install a plugin that ships one\n",
-				filepath.Join(home, ".config", "gravity", "skills"))
+				filepath.Join(config.ConfigDir(), "skills"))
 			return outcome.ExitDone
 		}
 		for _, s := range skills {

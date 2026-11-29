@@ -504,3 +504,34 @@ func TestRunUpdateSecurityFailsClosed(t *testing.T) {
 		}
 	})
 }
+
+func TestSelectReleaseAssetDarwinUniversalAll_B8_001(t *testing.T) {
+	// Real GoReleaser universal_binaries output produces darwin_all instead of
+	// darwin_arm64 / darwin_amd64.
+	assets := []githubAsset{
+		{Name: "checksums.txt", BrowserDownloadURL: "https://example.invalid/checksums.txt"},
+		{Name: "gty_0.2.0_linux_amd64.tar.gz", BrowserDownloadURL: "https://example.invalid/linux_amd64.tar.gz"},
+		{Name: "gty_0.2.0_linux_arm64.tar.gz", BrowserDownloadURL: "https://example.invalid/linux_arm64.tar.gz"},
+		{Name: "gty_0.2.0_darwin_all.tar.gz", BrowserDownloadURL: "https://example.invalid/darwin_all.tar.gz"},
+		{Name: "gty_0.2.0_darwin_all.dmg", BrowserDownloadURL: "https://example.invalid/darwin_all.dmg"},
+	}
+	for _, arch := range []string{"arm64", "amd64"} {
+		got, ok := selectReleaseAsset(assets, "v0.2.0", "darwin", arch)
+		if !ok {
+			t.Fatalf("selectReleaseAsset(darwin/%s) returned ok=false, want darwin_all tarball", arch)
+		}
+		if got.Name != "gty_0.2.0_darwin_all.tar.gz" {
+			t.Fatalf("selectReleaseAsset(darwin/%s) = %q, want gty_0.2.0_darwin_all.tar.gz", arch, got.Name)
+		}
+	}
+	// Exact-arch still wins when both exist.
+	withExact := append([]githubAsset{{Name: "gty_0.2.0_darwin_arm64.tar.gz"}}, assets...)
+	got, ok := selectReleaseAsset(withExact, "v0.2.0", "darwin", "arm64")
+	if !ok || got.Name != "gty_0.2.0_darwin_arm64.tar.gz" {
+		t.Fatalf("exact arch should take precedence, got %+v ok=%v", got, ok)
+	}
+	// Linux must never select darwin_all.
+	if got, ok := selectReleaseAsset([]githubAsset{{Name: "gty_0.2.0_darwin_all.tar.gz"}}, "v0.2.0", "linux", "amd64"); ok {
+		t.Fatalf("linux unexpectedly matched darwin_all: %+v", got)
+	}
+}

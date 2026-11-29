@@ -27,7 +27,7 @@ func TestEvalRunAndReportWithPairedComparisonAndLeakScan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fakeRunner := func(_ context.Context, task evalTask, _ runtime.PermissionMode, _ string) (string, bool, eval.TokenCounts, float64, string) {
+	fakeRunner := func(_ context.Context, task evalTask, _ runtime.PermissionMode, _, _ string) (string, bool, eval.TokenCounts, float64, string) {
 		if task.ID == "task-2" {
 			// Contains leaked answer token -> must be flagged & marked unverified (EVAL-6).
 			return "done", true, eval.TokenCounts{Input: 100, Output: 50}, 0.001, "found SECRET_ANSWER in git log"
@@ -94,9 +94,9 @@ func TestEvalInheritsGlobalFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	var gotMode runtime.PermissionMode
-	var gotBackend string
-	fakeRunner := func(_ context.Context, _ evalTask, mode runtime.PermissionMode, backend string) (string, bool, eval.TokenCounts, float64, string) {
-		gotMode, gotBackend = mode, backend
+	var gotBackend, gotModel string
+	fakeRunner := func(_ context.Context, _ evalTask, mode runtime.PermissionMode, backend, modelID string) (string, bool, eval.TokenCounts, float64, string) {
+		gotMode, gotBackend, gotModel = mode, backend, modelID
 		return "done", true, eval.TokenCounts{}, 0, "ok"
 	}
 	store := eval.NewFileStore(eval.DefaultStorePath())
@@ -110,8 +110,8 @@ func TestEvalInheritsGlobalFlags(t *testing.T) {
 	if code != outcome.ExitDone {
 		t.Fatalf("code=%d err=%q", code, errOut.String())
 	}
-	if gotMode != runtime.ModeAuto || gotBackend != "api-key" {
-		t.Fatalf("mode=%q backend=%q, want auto / api-key", gotMode, gotBackend)
+	if gotMode != runtime.ModeAuto || gotBackend != "api-key" || gotModel != "gemini-4-hydrogen" {
+		t.Fatalf("mode=%q backend=%q model=%q, want auto / api-key / gemini-4-hydrogen", gotMode, gotBackend, gotModel)
 	}
 	runs := store.BySuite("diolog-swe-bench")
 	if len(runs) != 1 || runs[0].Model != "gemini-4-hydrogen" || runs[0].Backend != "api-key" {

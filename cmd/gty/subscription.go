@@ -67,33 +67,63 @@ type subscriptionResult struct {
 	AuthExpired  bool   // the sign-in expired and could not be refreshed (AUTH-9/11)
 }
 
-// readSubscriptionToken reads the subscription token, preferring Gravity's own
-// keychain item (written by gty auth login / --import-agy) and falling back to
-// agy's own item so a fresh agy sign-in works without re-importing (AUTH-7/8).
-func readSubscriptionToken(ctx context.Context, kr keyring.Keyring) (agyauth.AgyToken, error) {
+// readSubscriptionToken reads the subscription token for accountID, preferring
+// Gravity's own keychain item (written by gty auth login / --import-agy) and
+// falling back to agy's own item so a fresh agy sign-in works without
+// re-importing (AUTH-7/8). An empty accountID uses the store's active account;
+// an explicit one (a failover target the chain just moved to, AUTH-13) is read
+// by id, never from whatever account.json on disk still names as active.
+func readSubscriptionToken(ctx context.Context, kr keyring.Keyring, accountID string) (agyauth.AgyToken, error) {
 	store := loadAccounts()
-	if active, ok := store.Active(); ok && active.Mode == account.Subscription {
-		if raw, err := kr.Get(ctx, keyring.Service, active.ID); err == nil {
+	acct, ok := account.Account{}, false
+	if accountID != "" {
+		acct, ok = store.Get(accountID)
+		if !ok {
+			return agyauth.AgyToken{}, fmt.Errorf("no account %q", accountID)
+		}
+	} else {
+		acct, ok = store.Active()
+	}
+	if ok && acct.Mode == account.Subscription {
+		if raw, err := kr.Get(ctx, keyring.Service, acct.ID); err == nil {
 			if tok, derr := agyauth.DecodeAgyToken(raw); derr == nil {
 				return tok, nil
 			}
 		}
+		if accountID != "" && countSubscriptionAccounts(store) > 1 {
+			// A named failover target with no token of its own must not silently
+			// reuse agy's shared item (another account's credential).
+			return agyauth.AgyToken{}, fmt.Errorf("account %q has no stored subscription token; sign in with gty auth login", accountID)
+		}
 	}
 	return agyauth.ReadAgyToken(ctx, kr)
+}
+
+// countSubscriptionAccounts is the number of subscription-mode accounts.
+func countSubscriptionAccounts(store *account.Store) int {
+	n := 0
+	for _, a := range store.List() {
+		if a.Mode == account.Subscription {
+			n++
+		}
+	}
+	return n
 }
 
 // buildSubscriptionTransport composes the present-as-agy transport for the active
 // account (AUTH-1..10). It makes one network call — the loadCodeAssist bootstrap
 // — and returns a terminal reason (not a transport) on a token or bootstrap
 // failure, so a run never proceeds unauthenticated or against a dead project.
-func buildSubscriptionTransport(modelID string, surface runtime.ToolSurface) subscriptionResult {
+//
+// accountID names the account whose token to use; "" uses the active account.
+func buildSubscriptionTransport(accountID, modelID string, surface runtime.ToolSurface) subscriptionResult {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	kr, err := keyring.OS()
 	if err != nil {
 		return subscriptionResult{Blocked: "no OS keychain available for the agy token: " + err.Error()}
 	}
-	tok, err := readSubscriptionToken(ctx, kr)
+	tok, err := readSubscriptionToken(ctx, kr, accountID)
 	if err != nil {
 		return subscriptionResult{Blocked: "no agy subscription token found; sign in with gty auth login, or sign in with agy then gty auth login --import-agy (" + err.Error() + ")"}
 	}
@@ -105,7 +135,7 @@ func buildSubscriptionTransport(modelID string, surface runtime.ToolSurface) sub
 		acctID = "subscription"
 	}
 	ts := newTokenSource(acctID, tok)
-	access, err := ts.Token()
+	access, err := ts.TokenContext(ctx)
 	if err != nil {
 		return subscriptionResult{Blocked: err.Error(), AuthExpired: true}
 	}
@@ -136,7 +166,7 @@ func buildSubscriptionTransport(modelID string, surface runtime.ToolSurface) sub
 	tr := runtime.BuildSubscriptionTransport(nil, runtime.SubscriptionConfig{
 		Host:         model.CloudCodeDailyHost,
 		UserAgent:    id.UserAgent(),
-		Token:        ts.Token, // AUTH-9: refreshed before expiry, re-stored on refresh
+		Token:        boundedToken(ts), // AUTH-9: refreshed before expiry, re-stored on refresh
 		SessionID:    conversationSessionID(),
 		CascadeID:    newUUID(),
 		TrajectoryID: trajectoryID,
@@ -146,6 +176,20 @@ func buildSubscriptionTransport(modelID string, surface runtime.ToolSurface) sub
 	})
 	tr.Retry = retryPolicy() // MODEL-8
 	return subscriptionResult{Transport: tr}
+}
+
+// subscriptionTokenRefreshTimeout bounds one per-request token refresh so a
+// hung OAuth endpoint cannot stall a model call indefinitely.
+const subscriptionTokenRefreshTimeout = 30 * time.Second
+
+// boundedToken adapts ts to the transport's per-request token callback, giving
+// every refresh its own bounded context (AUTH-9).
+func boundedToken(ts *agyauth.TokenSource) func() (string, error) {
+	return func() (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), subscriptionTokenRefreshTimeout)
+		defer cancel()
+		return ts.TokenContext(ctx)
+	}
 }
 
 // newUUID returns a random version-4-shaped UUID for a cascade/trajectory id.

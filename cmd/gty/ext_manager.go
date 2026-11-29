@@ -145,7 +145,11 @@ func (e *extManager) Uninstall(name string) error {
 	if err != nil {
 		return err
 	}
-	if !store.Uninstall(name) {
+	removed, err := store.UninstallPlugin(name)
+	if err != nil {
+		return err
+	}
+	if !removed {
 		return fmt.Errorf("plugin %q is not installed", name)
 	}
 	return nil

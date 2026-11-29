@@ -212,7 +212,7 @@ func (f *fakeVoicePTT) Transcribe(context.Context, string) (string, error) {
 func TestWave3A_VoiceOptInFailClosedAndF5PushToTalk(t *testing.T) {
 	// 1. Default resolver has voice.enabled=false -> strictly disabled, zero mic access.
 	r := config.New().WithEnv(func(string) string { return "" })
-	svc := NewVoiceServiceFromConfig(r, "", "")
+	svc := NewVoiceServiceFromConfig(r, "", "", nil, nil)
 	if svc.Enabled() {
 		t.Fatal("voice service must be disabled by default")
 	}
@@ -757,9 +757,9 @@ func TestWave3Fix4_ScheduleSessionIsolationClearAndLiveRouting(t *testing.T) {
 	defer func() { _ = h2.Close() }()
 
 	info1 := commandInfoWithWave3Dynamic(workDir, func() string { return defaultModel }, func() string { return "ask" },
-		"main", sandbox.StateNone, nil, convo1, redact.New(), nil, nil, nil, h1.Current)
+		"main", sandbox.StateNone, nil, convo1, redact.New(), nil, nil, nil, h1.Current, context.Background())
 	info2 := commandInfoWithWave3Dynamic(workDir, func() string { return defaultModel }, func() string { return "ask" },
-		"main", sandbox.StateNone, nil, convo2, redact.New(), nil, nil, nil, h2.Current)
+		"main", sandbox.StateNone, nil, convo2, redact.New(), nil, nil, nil, h2.Current, context.Background())
 
 	if out, ok := info1("/schedule", `add 5m check session 1`); !ok || !strings.Contains(out, "scheduled ") {
 		t.Fatalf("session 1 /schedule add = (%q, %v)", out, ok)

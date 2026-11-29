@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/fledgeling-co/gravity/internal/agydrive"
+	"github.com/fledgeling-co/gravity/internal/config"
 	"github.com/fledgeling-co/gravity/internal/ctx"
 	"github.com/fledgeling-co/gravity/internal/errs"
 	"github.com/fledgeling-co/gravity/internal/model"
@@ -24,12 +25,16 @@ import (
 // driveAgyEnabled reports whether the subscription path drives the real agy binary
 // (MODEL-9) — the default — rather than the reconstruct transport.
 // subscription.drive_agy=false selects the reconstruct fallback explicitly.
-func driveAgyEnabled() bool { return setting("subscription.drive_agy") != "false" }
+func driveAgyEnabled() bool { return driveAgyEnabledIn("") }
 
-// unsupportedDriveAgyFlags lists the active loop-only Wave 2 flags/settings
-// that cannot be enforced by the driven agy ACP child (MODEL-9, CLI-9).
-// fastActive reflects live TUI `/fast` toggles when provided.
-func unsupportedDriveAgyFlags(fastActive bool) []string {
+// driveAgyEnabledIn resolves subscription.drive_agy against workspace dir.
+func driveAgyEnabledIn(dir string) bool { return settingIn(dir, "subscription.drive_agy") != "false" }
+
+// unsupportedDriveAgyFlagsIn lists the active loop-only Wave 2 flags/settings
+// for workspace dir that cannot be enforced by the driven agy ACP child
+// (MODEL-9, CLI-9, LOOP-4, AUTH-14). fastActive reflects live TUI `/fast`
+// toggles when provided.
+func unsupportedDriveAgyFlagsIn(dir string, fastActive bool) []string {
 	var names []string
 	if strings.TrimSpace(runAppendSystemPrompt) != "" {
 		names = append(names, "--append-system-prompt")
@@ -46,31 +51,46 @@ func unsupportedDriveAgyFlags(fastActive bool) []string {
 	if fastActive {
 		names = append(names, "--fast / routing.fast")
 	}
-	if codemodeEnabled() {
+	r := configResolverFor(dir)
+	if CodeModeEnabled(r) {
 		names = append(names, "codemode.enabled")
 	}
-	if flagLayer != nil {
-		if strings.TrimSpace(flagLayer["budget.turns"]) != "" {
-			names = append(names, "--max-turns")
+	b := applyAccountCeiling(runBudgetIn(dir), loadAccounts())
+	if b.MaxTurns > 0 {
+		// budget.turns has a built-in default (50); treat it as a driven-agy
+		// blocker only when explicitly configured via flag/env/repo/user config.
+		if res, err := r.Resolve("budget.turns"); err == nil && res.Source != config.LayerDefault {
+			names = append(names, "--max-turns / budget.turns")
 		}
-		if strings.TrimSpace(flagLayer["budget.dollars"]) != "" {
-			names = append(names, "--max-budget-usd")
-		}
+	}
+	if b.MaxTokens > 0 {
+		names = append(names, "budget.tokens")
+	}
+	if b.MaxDollars > 0 {
+		names = append(names, "--max-budget-usd / budget.dollars / account ceiling")
+	}
+	if b.MaxWall > 0 {
+		names = append(names, "budget.wall_minutes")
 	}
 	return names
 }
 
-// hasLoopOnlyWave2Flags reports whether CLI flags or routing settings that
-// cannot be enforced by the driven agy ACP child are active on the current run.
-func hasLoopOnlyWave2Flags() bool {
-	return len(unsupportedDriveAgyFlags(fastRoutingEnabled())) > 0
+// hasLoopOnlyWave2FlagsIn reports whether CLI flags or routing settings for dir
+// that cannot be enforced by the driven agy ACP child are active.
+func hasLoopOnlyWave2FlagsIn(dir string) bool {
+	return len(unsupportedDriveAgyFlagsIn(dir, fastRoutingEnabledIn(dir))) > 0
 }
 
 // canDriveAgy reports whether the current run may use the driven agy ACP path
 // without bypassing ZDR fail-closed enforcement (MODEL-14) or silently dropping
-// loop-only Wave 2 flags (CLI-9).
+// loop-only Wave 2 flags or budgets (CLI-9, LOOP-4, AUTH-14).
 func canDriveAgy(backend string) bool {
-	return backend != "gateway" && driveAgyEnabled() && !zdrOnlyEnabled() && !hasLoopOnlyWave2Flags()
+	return canDriveAgyIn("", backend)
+}
+
+// canDriveAgyIn is canDriveAgy resolved against workspace dir's settings (CFG-3).
+func canDriveAgyIn(dir, backend string) bool {
+	return backend != "gateway" && driveAgyEnabledIn(dir) && !zdrOnlyEnabledIn(dir) && !hasLoopOnlyWave2FlagsIn(dir)
 }
 
 // coreToolNames is the names of gravity's core action surface: what __acp-tools
@@ -133,7 +153,9 @@ func runDriveAgy(cwd, userPrompt, mode string, format runtime.OutputFormat, revi
 	}
 
 	ctx := context.Background()
-	sess, err := agydrive.Spawn(ctx, agyPath, "", false)
+	sess, err := agydrive.SpawnWithOptions(ctx, agyPath, "", false, agydrive.SpawnOptions{
+		OnPermission: agydrive.AllowOnly("gravity", coreToolNames()...),
+	})
 	if err != nil {
 		return emitDriveError(format, w, err.Error())
 	}
@@ -164,7 +186,7 @@ func runDriveAgy(cwd, userPrompt, mode string, format runtime.OutputFormat, revi
 // recording events to recSess when non-nil. Separated from Spawn so tests drive
 // it end-to-end against a fake ACP agent.
 func runDriveAgyClient(ctx context.Context, c *agydrive.Client, cwd string, servers []agydrive.MCPServer, userPrompt string, format runtime.OutputFormat, w io.Writer, recSess *session.Session) int {
-	c.OnPermission = agydrive.AllowOnly("gravity", coreToolNames()...)
+	c.SetOnPermission(agydrive.AllowOnly("gravity", coreToolNames()...))
 
 	var pw *protocol.Writer
 	if format == runtime.FormatStreamJSON {
@@ -177,7 +199,7 @@ func runDriveAgyClient(ctx context.Context, c *agydrive.Client, cwd string, serv
 
 	var mu sync.Mutex
 	reported := map[string]bool{}
-	c.OnUpdate = func(u agydrive.Update) {
+	c.SetOnUpdate(func(u agydrive.Update) {
 		switch u.Kind {
 		case "agent_message_chunk":
 			if pw != nil && u.Text != "" {
@@ -213,7 +235,8 @@ func runDriveAgyClient(ctx context.Context, c *agydrive.Client, cwd string, serv
 				_ = recSess.Append(session.Event{Type: session.EventToolResult, Turn: 1, Data: map[string]any{"name": name, "ok": ok}})
 			}
 		}
-	}
+	})
+	defer c.SetOnUpdate(nil)
 
 	if _, err := c.Initialize(ctx); err != nil {
 		return emitDriveErrorStream(format, w, pw, recSess, "agy initialize failed: "+err.Error())
@@ -320,36 +343,36 @@ func runDriveReview(parent context.Context, agyPath, gtyPath, cwd, task string) 
 	if strings.TrimSpace(diff) == "" {
 		return "review: no changes to review"
 	}
-	const diffCap = 60000
-	if len(diff) > diffCap {
-		diff = diff[:diffCap] + "\n…(diff truncated)"
+	prompt, red, err := prepareReviewPrompt(cwd, task, diff)
+	if err != nil {
+		return "review failed: " + red.Redact(err.Error())
 	}
 	rctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
-	sess, err := agydrive.Spawn(rctx, agyPath, "", false)
+	sess, err := agydrive.SpawnWithOptions(rctx, agyPath, "", false, agydrive.SpawnOptions{
+		OnPermission: agydrive.AllowOnly("gravity", coreToolNames()...),
+	})
 	if err != nil {
-		return "review failed: " + err.Error()
+		return "review failed: " + red.Redact(err.Error())
 	}
 	defer func() { _ = sess.Close() }()
-	sess.Client.OnPermission = agydrive.AllowOnly("gravity", coreToolNames()...)
 	if _, err := sess.Client.Initialize(rctx); err != nil {
-		return "review failed: " + err.Error()
+		return "review failed: " + red.Redact(err.Error())
 	}
 	servers := []agydrive.MCPServer{{
 		Name:    "gravity",
 		Command: gtyPath,
-		Args:    []string{"__acp-tools", "--cwd", cwd, "--mode", string(runtime.ModePlan)},
+		Args:    buildACPToolsArgs(cwd, string(runtime.ModePlan), "", runAddDirs),
 	}}
 	sid, err := sess.Client.NewSession(rctx, cwd, servers, agydrive.ToolGuidance)
 	if err != nil {
-		return "review failed: " + err.Error()
+		return "review failed: " + red.Redact(err.Error())
 	}
-	prompt := "You are reviewing a code change against its task. List concrete findings; for each, say whether it is a real problem and why, or reply that the change looks correct.\n\nTask:\n" + task + "\n\nDiff:\n" + diff
 	out, _, err := sess.Client.Prompt(rctx, sid, prompt)
 	if err != nil {
-		return "review failed: " + err.Error()
+		return "review failed: " + red.Redact(err.Error())
 	}
-	return "--- review ---\n" + out
+	return "--- review ---\n" + red.Redact(out)
 }
 
 // tuiDriveRunner wires the interactive TUI to MODEL-9 (driving the real agy
@@ -361,6 +384,96 @@ func runDriveReview(parent context.Context, agyPath, gtyPath, cwd, task string) 
 // session log when the TUI exits so no orphan processes or sockets remain.
 func tuiDriveRunner(cwd string, set tuiSettings, convo *tuiConvo) (tui.Runner, func()) {
 	return tuiDriveRunnerWithSpawner(cwd, set, convo, nil)
+}
+
+// driveTurnState coordinates a single TUI driven-agy turn's event channel so
+// trailing OnUpdate notifications and in-flight ApprovalServer callbacks can
+// neither panic sending on a closed channel nor deadlock when rctx is
+// cancelled. closeMu.RLock guards every send while finish() signals done
+// (unblocking all in-flight sends and approval waits) before taking
+// closeMu.Lock to close ch exactly once.
+type driveTurnState struct {
+	closeMu   sync.RWMutex
+	closed    bool
+	ch        chan tui.SessionEvent
+	ctx       context.Context
+	done      chan struct{}
+	doneOnce  sync.Once
+	closeOnce sync.Once
+	tracker   *turnTracker
+}
+
+func newDriveTurnState(ctx context.Context, ch chan tui.SessionEvent, tr *turnTracker) *driveTurnState {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &driveTurnState{
+		ch:      ch,
+		ctx:     ctx,
+		done:    make(chan struct{}),
+		tracker: tr,
+	}
+}
+
+func (ts *driveTurnState) signalDone() {
+	if ts != nil {
+		ts.doneOnce.Do(func() { close(ts.done) })
+	}
+}
+
+func (ts *driveTurnState) finish() {
+	if ts == nil {
+		return
+	}
+	ts.signalDone()
+	ts.closeOnce.Do(func() {
+		ts.closeMu.Lock()
+		ts.closed = true
+		close(ts.ch)
+		ts.closeMu.Unlock()
+	})
+}
+
+func (ts *driveTurnState) send(ev tui.SessionEvent) bool {
+	if ts == nil {
+		return false
+	}
+	ts.closeMu.RLock()
+	defer ts.closeMu.RUnlock()
+	if ts.closed {
+		return false
+	}
+	select {
+	case ts.ch <- ev:
+		return true
+	case <-ts.done:
+		return false
+	case <-ts.ctx.Done():
+		return false
+	}
+}
+
+func (ts *driveTurnState) sendFinal(ev tui.SessionEvent) {
+	if ts == nil {
+		return
+	}
+	ts.closeMu.RLock()
+	defer ts.closeMu.RUnlock()
+	if ts.closed {
+		return
+	}
+	if ts.ctx.Err() != nil {
+		select {
+		case ts.ch <- ev:
+		default:
+		}
+		return
+	}
+	select {
+	case ts.ch <- ev:
+	case <-ts.done:
+	case <-ts.ctx.Done():
+	}
 }
 
 func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spawner func(ctx context.Context, mode, approvalSock string) (*agydrive.Client, string, func(), error)) (tui.Runner, func()) {
@@ -379,11 +492,12 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 			if err != nil {
 				return nil, "", nil, err
 			}
-			s, err := agydrive.Spawn(context.Background(), agyPath, "", false)
+			s, err := agydrive.SpawnWithOptions(context.Background(), agyPath, "", false, agydrive.SpawnOptions{
+				OnPermission: agydrive.AllowOnly("gravity", coreToolNames()...),
+			})
 			if err != nil {
 				return nil, "", nil, err
 			}
-			s.Client.OnPermission = agydrive.AllowOnly("gravity", coreToolNames()...)
 			if _, err := s.Client.Initialize(rctx); err != nil {
 				_ = s.Close()
 				return nil, "", nil, fmt.Errorf("agy initialize failed: %w", err)
@@ -411,19 +525,18 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 		curGen      int
 		curExtraKey string
 		apprSrv     *agydrive.ApprovalServer
-		// activeCh and activeTracker point to the currently running turn so the
-		// persistent ApprovalServer routes each prompt to the live TUI channel.
-		activeMu      sync.Mutex
-		activeCh      chan tui.SessionEvent
-		activeTracker *turnTracker
+		// activeTurn points to the currently running turn so the persistent
+		// ApprovalServer routes each prompt to the live TUI channel and wakes
+		// cleanly on cancel or turn completion.
+		activeMu   sync.Mutex
+		activeTurn *driveTurnState
 	)
 
 	handleApproval := func(call model.FunctionCall) bool {
 		activeMu.Lock()
-		ch := activeCh
-		tr := activeTracker
+		ts := activeTurn
 		activeMu.Unlock()
-		if ch == nil {
+		if ts == nil {
 			return false
 		}
 		reply := make(chan tui.ApprovalDecision, 1)
@@ -431,18 +544,32 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 		if _, label, ok := narrowRule(call); ok {
 			ev.Rule = label
 		}
-		populateApprovalEvent(&ev, call, cwd, tr)
-		ch <- ev
-		d := <-reply
+		populateApprovalEvent(&ev, call, cwd, ts.tracker)
+		if !ts.send(ev) {
+			return false
+		}
+		var d tui.ApprovalDecision
+		select {
+		case d = <-reply:
+		case <-ts.done:
+			return false
+		case <-ts.ctx.Done():
+			return false
+		}
 		if d == tui.ApproveAndRule {
 			if err := addAllowRule(call); err != nil {
-				ch <- tui.EvText{Text: "\n(could not write the allow rule: " + err.Error() + ")\n"}
+				ts.send(tui.EvText{Text: "\n(could not write the allow rule: " + err.Error() + ")\n"})
 			}
 		}
 		return d != tui.Decline
 	}
 
 	resetDrive := func() {
+		activeMu.Lock()
+		ts := activeTurn
+		activeMu.Unlock()
+		ts.signalDone()
+
 		mu.Lock()
 		if closeSess != nil {
 			closeSess()
@@ -518,9 +645,9 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 		if set.fast != nil {
 			fastOn = set.fast()
 		} else {
-			fastOn = fastRoutingEnabled()
+			fastOn = fastRoutingEnabledIn(cwd)
 		}
-		if unsupported := unsupportedDriveAgyFlags(fastOn); len(unsupported) > 0 {
+		if unsupported := unsupportedDriveAgyFlagsIn(cwd, fastOn); len(unsupported) > 0 {
 			msg := fmt.Sprintf(
 				"%s cannot be enforced on the driven agy subscription path (subscription.drive_agy=true); use --backend=api-key, set subscription.drive_agy=false explicitly, or run /fast off",
 				strings.Join(unsupported, ", "),
@@ -533,24 +660,31 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 		}
 		mode := set.mode()
 		if mode == "" {
-			mode = defaultPermission()
+			mode = defaultPermissionIn(cwd)
 		}
 		go func() {
-			defer close(ch)
+			tr := &turnTracker{ws: convo.ws, multiWS: convo.multiWorkspace(), before: map[string]string{}, existed: map[string]bool{}}
+			ts := newDriveTurnState(rctx, ch, tr)
+			// LIFO defer order: first detach OnUpdate and activeTurn, then signal
+			// done and close ch under closeMu so no callback can ever send on closed ch.
+			defer ts.finish()
+
 			c, sessionID, err := ensureSession(rctx, mode)
 			if err != nil {
-				ch <- tui.EvErr{Err: err}
+				ts.sendFinal(tui.EvErr{Err: err})
 				return
 			}
 			hist, editHist, turn := convo.begin()
-			tr := &turnTracker{ws: convo.ws, multiWS: convo.multiWorkspace(), before: map[string]string{}, existed: map[string]bool{}}
 			activeMu.Lock()
-			activeCh, activeTracker = ch, tr
+			activeTurn = ts
 			activeMu.Unlock()
 			defer func() {
 				activeMu.Lock()
-				activeCh, activeTracker = nil, nil
+				if activeTurn == ts {
+					activeTurn = nil
+				}
 				activeMu.Unlock()
+				ts.signalDone()
 			}()
 
 			if curSess, _ := convo.activeSession(); curSess != nil {
@@ -561,11 +695,11 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 			startedAt := map[string]time.Time{}
 			callByID := map[string]model.FunctionCall{}
 			finished := map[string]bool{}
-			c.OnUpdate = func(u agydrive.Update) {
+			c.SetOnUpdate(func(u agydrive.Update) {
 				switch u.Kind {
 				case "agent_message_chunk":
 					if u.Text != "" {
-						ch <- tui.EvText{Text: u.Text}
+						ts.send(tui.EvText{Text: u.Text})
 					}
 				case "tool_call":
 					name := stripGravityToolName(u.ToolName)
@@ -577,7 +711,7 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 						callByID[u.ToolCallID] = call
 					}
 					updMu.Unlock()
-					ch <- tui.EvToolStart{Name: name, Args: u.ToolArgs}
+					ts.send(tui.EvToolStart{Name: name, Args: u.ToolArgs})
 				case "tool_call_update":
 					if u.ToolStatus != "completed" && u.ToolStatus != "failed" {
 						return
@@ -608,7 +742,7 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 					isErr := u.ToolStatus == "failed"
 					call := model.FunctionCall{Name: name, Args: args}
 					res := runtime.ToolResult{Output: u.ToolOutput, IsError: isErr}
-					ch <- tui.EvTool{Name: name, Args: args, Output: u.ToolOutput, IsError: isErr, Dur: dur, Diff: tr.diff(call, res)}
+					ts.send(tui.EvTool{Name: name, Args: args, Output: u.ToolOutput, IsError: isErr, Dur: dur, Diff: tr.diff(call, res)})
 					tr.note(call, res)
 				case "usage_update":
 					if u.UsageUsed > 0 {
@@ -616,10 +750,11 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 						if denom <= 0 {
 							denom = ctx.DefaultViewBudgetTokens
 						}
-						ch <- tui.EvUsage{ContextPct: u.UsageUsed * 100 / denom}
+						ts.send(tui.EvUsage{ContextPct: u.UsageUsed * 100 / denom})
 					}
 				}
-			}
+			})
+			defer c.SetOnUpdate(nil)
 
 			// Forward Ctrl+C / Esc cancellation as ACP session/cancel.
 			stopCancel := context.AfterFunc(rctx, func() {
@@ -632,7 +767,7 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 			tr.recordEdits(editHist, turn)
 			if perr != nil {
 				convo.commit(hist)
-				ch <- tui.EvErr{Err: perr}
+				ts.sendFinal(tui.EvErr{Err: perr})
 				return
 			}
 			nextHist := append(append([]model.Content{}, hist...),
@@ -641,13 +776,13 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 			)
 			convo.commit(nextHist)
 			if res.Usage.TotalTokens > 0 {
-				ch <- tui.EvUsage{
+				ts.sendFinal(tui.EvUsage{
 					Tokens:     res.Usage.TotalTokens,
 					ContextPct: res.Usage.InputTokens * 100 / ctx.DefaultViewBudgetTokens,
-				}
+				})
 			}
 			files, added, removed := tr.totals()
-			ch <- tui.EvDone{
+			ts.sendFinal(tui.EvDone{
 				Outcome:  string(outcome.Done),
 				Text:     res.Text,
 				Tokens:   res.Usage.TotalTokens,
@@ -655,7 +790,7 @@ func tuiDriveRunnerWithSpawner(cwd string, set tuiSettings, convo *tuiConvo, spa
 				Files:    files,
 				Added:    added,
 				Removed:  removed,
-			}
+			})
 		}()
 		return ch
 	}, cleanup

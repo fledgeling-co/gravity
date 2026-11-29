@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/url"
@@ -88,8 +89,10 @@ func VoiceEnabledFromResolver(r *config.Resolver) bool {
 
 // NewVoiceServiceFromConfig constructs Gravity's opt-in tui.VoiceTranscriber
 // from resolved settings (respecting CFG-3 repo narrowing so hostile repos can
-// never enable voice.enabled=true).
-func NewVoiceServiceFromConfig(r *config.Resolver, apiKey, modelID string) *voice.Service {
+// never enable voice.enabled=true). It enforces MODEL-14 Zero Data Retention
+// fail-closed (via live zdrOf or resolved routing.zdr_only) and scrubs both
+// transcripts and upstream errors with the workspace redactor (SEC-2).
+func NewVoiceServiceFromConfig(r *config.Resolver, apiKey, modelID string, zdrOf func() bool, red *redact.Redactor) *voice.Service {
 	enabled := VoiceEnabledFromResolver(r)
 	if !enabled {
 		return voice.NewService(voice.Config{Enabled: false})
@@ -100,18 +103,82 @@ func NewVoiceServiceFromConfig(r *config.Resolver, apiKey, modelID string) *voic
 	if strings.TrimSpace(modelID) == "" {
 		modelID = voice.DefaultTranscriptionModel
 	}
+	if zdrOf == nil {
+		res := r
+		zdrOf = func() bool {
+			cr := res
+			if cr == nil {
+				cr = configResolver()
+			}
+			v, err := cr.Get("routing.zdr_only")
+			return err == nil && strings.EqualFold(strings.TrimSpace(v), "true")
+		}
+	}
+	if red == nil {
+		red = redactorFor(settingsDir())
+	}
 	maxBytes := MaxAttachmentBytesFromResolver(r)
+	inner := &voice.GeminiTranscriber{
+		APIKey:   apiKey,
+		BaseURL:  voiceBaseURL(),
+		Model:    modelID,
+		MaxBytes: maxBytes,
+		Redactor: red,
+	}
 	return voice.NewService(voice.Config{
 		Enabled:  true,
 		Recorder: voice.NewRecorder(voice.RecorderConfig{}),
-		Backend: &voice.GeminiTranscriber{
-			APIKey:   apiKey,
-			BaseURL:  voiceBaseURL(),
-			Model:    modelID,
-			MaxBytes: maxBytes,
-			Redactor: redact.New(),
+		Backend: &zdrVoiceBackend{
+			inner: inner,
+			zdrOf: zdrOf,
+			red:   red,
 		},
 	})
+}
+
+// zdrVoiceBackend wraps a voice.Backend to enforce MODEL-14 Zero Data Retention
+// fail-closed before recording or uploading audio, and to ensure workspace
+// secret literals are scrubbed from transcripts (SEC-2).
+type zdrVoiceBackend struct {
+	inner voice.Backend
+	zdrOf func() bool
+	red   *redact.Redactor
+}
+
+func (b *zdrVoiceBackend) checkZDR() error {
+	if b.zdrOf != nil && b.zdrOf() {
+		return errs.New(errs.ReasonZDRUnavailable,
+			"voice transcription is blocked while Zero Data Retention (routing.zdr_only / --zdr) is enabled: the Gemini Developer API transcription endpoint does not provide ZDR",
+			map[string]string{"setting": "routing.zdr_only"})
+	}
+	return nil
+}
+
+func (b *zdrVoiceBackend) Available() error {
+	if err := b.checkZDR(); err != nil {
+		return err
+	}
+	if b.inner == nil {
+		return errs.New(errs.ReasonVoiceUnavailable, "no voice transcription backend is configured", nil)
+	}
+	return b.inner.Available()
+}
+
+func (b *zdrVoiceBackend) Transcribe(ctx context.Context, audioPath string) (string, error) {
+	if err := b.checkZDR(); err != nil {
+		return "", err
+	}
+	if b.inner == nil {
+		return "", errs.New(errs.ReasonVoiceUnavailable, "no voice transcription backend is configured", nil)
+	}
+	text, err := b.inner.Transcribe(ctx, audioPath)
+	if err != nil {
+		return "", err
+	}
+	if b.red != nil {
+		text = b.red.Redact(text)
+	}
+	return text, nil
 }
 
 // voiceBaseURL honours GRAVITY_API_HOST when set (matching apiHost() in

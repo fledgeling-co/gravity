@@ -103,7 +103,7 @@ func (m *bgSessionManager) Logs(ctx context.Context, id string, tail int) (strin
 		return "", err
 	}
 	var buf bytes.Buffer
-	red := workspaceRedactor(m.cwd)
+	red := workspaceRedactor(resolved.WorkDir, m.cwd)
 	if err := daemon.Logs(ctx, m.root, resolved.ID, daemon.LogOptions{
 		Tail:     tail,
 		Redactor: red,
@@ -157,7 +157,7 @@ func (a *agentsDashAdapter) List(_ context.Context) ([]tui.AgentSessionItem, err
 		}
 		var subs []tui.SubagentThread
 		if b.SessionID != "" {
-			subs, _ = loadSubagentThreads(a.sessRoot, b.SessionID, a.cwd)
+			subs, _ = loadSubagentThreads(a.sessRoot, b.SessionID, b.WorkDir, a.cwd)
 		}
 		out = append(out, tui.AgentSessionItem{
 			ID:            b.ID,
@@ -182,7 +182,7 @@ func (a *agentsDashAdapter) List(_ context.Context) ([]tui.AgentSessionItem, err
 			continue
 		}
 		status := mapSessionOutcomeToDashStatus(s.Outcome, s.Locked)
-		subs, _ := loadSubagentThreads(a.sessRoot, s.ID, a.cwd)
+		subs, _ := loadSubagentThreads(a.sessRoot, s.ID, s.WorkDir, a.cwd)
 		out = append(out, tui.AgentSessionItem{
 			ID:           s.ID,
 			Title:        s.Title,
@@ -199,6 +199,17 @@ func (a *agentsDashAdapter) List(_ context.Context) ([]tui.AgentSessionItem, err
 	return out, nil
 }
 
+func isSessionMissingOrLocked(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	var ge *errs.Error
+	return errors.As(err, &ge) && ge.Reason == errs.ReasonSessionLocked
+}
+
 func (a *agentsDashAdapter) SetSettled(_ context.Context, id string, settled bool) error {
 	updated := false
 	if m, err := daemon.Inspect(a.bgRoot, id); err == nil {
@@ -207,7 +218,15 @@ func (a *agentsDashAdapter) SetSettled(_ context.Context, id string, settled boo
 		}
 		updated = true
 		if m.SessionID != "" {
-			_ = session.SetSettled(a.sessRoot, m.SessionID, settled)
+			if serr := session.SetSettled(a.sessRoot, m.SessionID, settled); serr != nil {
+				if diagLog != nil {
+					diagLog.Warn("failed to sync settled state to linked session",
+						map[string]string{"bg_id": m.ID, "session_id": m.SessionID, "error": serr.Error()})
+				}
+				if !isSessionMissingOrLocked(serr) {
+					return fmt.Errorf("sync settled state to session %s: %w", m.SessionID, serr)
+				}
+			}
 		}
 	}
 	if err := session.SetSettled(a.sessRoot, id, settled); err == nil {
@@ -226,7 +245,15 @@ func (a *agentsDashAdapter) SetSnoozed(_ context.Context, id string, until time.
 		}
 		updated = true
 		if m.SessionID != "" {
-			_ = session.SetSnoozed(a.sessRoot, m.SessionID, until)
+			if serr := session.SetSnoozed(a.sessRoot, m.SessionID, until); serr != nil {
+				if diagLog != nil {
+					diagLog.Warn("failed to sync snoozed state to linked session",
+						map[string]string{"bg_id": m.ID, "session_id": m.SessionID, "error": serr.Error()})
+				}
+				if !isSessionMissingOrLocked(serr) {
+					return fmt.Errorf("sync snoozed state to session %s: %w", m.SessionID, serr)
+				}
+			}
 		}
 	}
 	if err := session.SetSnoozed(a.sessRoot, id, until); err == nil {
@@ -243,10 +270,17 @@ func (a *agentsDashAdapter) Stop(ctx context.Context, id string) error {
 
 func (a *agentsDashAdapter) SubagentThreads(_ context.Context, id string) ([]tui.SubagentThread, error) {
 	sessID := id
-	if m, err := daemon.Inspect(a.bgRoot, id); err == nil && m.SessionID != "" {
-		sessID = m.SessionID
+	workDir := ""
+	if m, err := daemon.Inspect(a.bgRoot, id); err == nil {
+		workDir = m.WorkDir
+		if m.SessionID != "" {
+			sessID = m.SessionID
+		}
 	}
-	return loadSubagentThreads(a.sessRoot, sessID, a.cwd)
+	if sum, err := session.Inspect(a.sessRoot, sessID); err == nil && sum.WorkDir != "" {
+		workDir = sum.WorkDir
+	}
+	return loadSubagentThreads(a.sessRoot, sessID, workDir, a.cwd)
 }
 
 func mapSessionOutcomeToDashStatus(out string, locked bool) string {
@@ -332,7 +366,7 @@ func stripUntrustedWrapper(s string) string {
 // and extracts every `delegate` subagent invocation and its tool/output audit
 // log, scrubbing all text through Gravity's secret redactor (`t3code#538`,
 // `codex#28058`).
-func loadSubagentThreads(sessRoot, sessID, cwd string) ([]tui.SubagentThread, error) {
+func loadSubagentThreads(sessRoot, sessID string, dirs ...string) ([]tui.SubagentThread, error) {
 	if strings.TrimSpace(sessID) == "" {
 		return nil, nil
 	}
@@ -348,7 +382,10 @@ func loadSubagentThreads(sessRoot, sessID, cwd string) ([]tui.SubagentThread, er
 	}
 	histCalls, histResps := loadDelegateHistory(sessRoot, sessID)
 
-	red := workspaceRedactor(cwd)
+	if sum, ierr := session.Inspect(sessRoot, sessID); ierr == nil && sum.WorkDir != "" {
+		dirs = append([]string{sum.WorkDir}, dirs...)
+	}
+	red := workspaceRedactor(dirs...)
 	scrub := func(v string) string {
 		if v == "" {
 			return ""
@@ -531,10 +568,23 @@ func extractEventOutput(data map[string]any) string {
 	return ""
 }
 
-func workspaceRedactor(cwd string) *redact.Redactor {
-	r := redactorFor(cwd)
-	if cwd != "" {
-		rescanSecrets(cwd, r)
+func workspaceRedactor(dirs ...string) *redact.Redactor {
+	primary := ""
+	for _, d := range dirs {
+		if d = strings.TrimSpace(d); d != "" {
+			primary = d
+			break
+		}
+	}
+	r := redactorFor(primary)
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		d = strings.TrimSpace(d)
+		if d == "" || seen[d] {
+			continue
+		}
+		seen[d] = true
+		rescanSecrets(d, r)
 	}
 	return r
 }
@@ -991,7 +1041,7 @@ func cmdBgLogsIn(bgRoot, cwd string, inv cli.Invocation, w, errW io.Writer) int 
 	if err := daemon.Logs(ctx, bgRoot, m.ID, daemon.LogOptions{
 		Tail:     tail,
 		Follow:   follow,
-		Redactor: workspaceRedactor(cwd),
+		Redactor: workspaceRedactor(m.WorkDir, cwd),
 	}, w); err != nil {
 		return writeBgError(errW, "gty logs", err)
 	}
@@ -1236,8 +1286,16 @@ func runBgLoopTurn(ctx context.Context, l *runtime.Loop, sess *session.Session, 
 	emitter.Flush()
 	*history = l.History
 	if sess != nil && len(l.History) > 0 {
-		if raw, merr := json.Marshal(l.History); merr == nil {
-			_ = sess.SaveHistory(raw)
+		if raw, merr := json.Marshal(l.History); merr != nil {
+			emit(fmt.Sprintf("[warn] could not encode conversation history: %v", merr))
+			if diagLog != nil {
+				diagLog.Warn("failed to encode bg session history", map[string]string{"error": merr.Error()})
+			}
+		} else if serr := sess.SaveHistory(raw); serr != nil {
+			emit(fmt.Sprintf("[warn] could not save conversation history: %v", serr))
+			if diagLog != nil {
+				diagLog.Warn("failed to save bg session history", map[string]string{"error": serr.Error()})
+			}
 		}
 	}
 	if err != nil {

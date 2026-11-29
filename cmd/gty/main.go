@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	xterm "github.com/charmbracelet/x/term"
@@ -204,7 +206,11 @@ func run(args []string) int {
 	// Inline renderer (no alt-screen) so the conversation stays in the normal
 	// terminal buffer and can be selected and copied natively. The animated splash
 	// is alt-screen-only, so the inline TUI starts on the first-run screen.
-	opts, cleanupTUI := tuiOptions()
+	opts, cleanupTUI, optErr := tuiOptions()
+	if optErr != nil {
+		fmt.Fprintln(os.Stderr, "gty:", optErr)
+		return outcome.ExitError
+	}
 	defer cleanupTUI()
 	if tf.InteractivePrompt != "" {
 		opts = append(opts, tui.WithInitialPrompt(tf.InteractivePrompt))
@@ -313,7 +319,7 @@ func (s standaloneResumePicker) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // tuiOptions wires the interactive TUI to a live loop in the current working
 // directory. It delegates to buildTUIOptions so both fresh and resumed sessions
 // receive the complete Wave 1 surface.
-func tuiOptions() ([]tui.Option, func()) {
+func tuiOptions() ([]tui.Option, func(), error) {
 	cwd, _ := os.Getwd()
 	return buildTUIOptions(cwd, nil, nil)
 }
@@ -322,11 +328,21 @@ func tuiOptions() ([]tui.Option, func()) {
 // TurnController steering/queue/`/btw`, AlertNotifier, persistent statusline,
 // interactive `/mcp` modal, 4-tab `/plugins` modal) for fresh or resumed TUI
 // sessions while keeping startup lazy (PERF-2/PERF-3).
-func buildTUIOptions(workDir string, resumed *session.Session, restored []model.Content) ([]tui.Option, func()) {
+func buildTUIOptions(workDir string, resumed *session.Session, restored []model.Content) ([]tui.Option, func(), error) {
 	return buildTUIOptionsResumed(workDir, resumed, "", restored)
 }
 
-func buildTUIOptionsResumed(workDir string, resumed *session.Session, resumedTitle string, restored []model.Content) ([]tui.Option, func()) {
+// buildTUIOptionsResumed returns an error — and starts nothing — when the
+// session cannot run safely: a policy file that fails to load (POL-1).
+func buildTUIOptionsResumed(workDir string, resumed *session.Session, resumedTitle string, restored []model.Content) ([]tui.Option, func(), error) {
+	// The TUI serves one workspace: every setting resolves against workDir (a
+	// resumed session's repo, CFG-3), not the directory gty was launched from.
+	restoreSettings := useSettingsDir(workDir)
+	pol, perr := loadPolicy(workDir)
+	if perr != nil {
+		restoreSettings()
+		return nil, func() {}, perr
+	}
 	cfgRes := configResolver()
 	getSetting := func(key string) string {
 		if cfgRes == nil {
@@ -353,7 +369,6 @@ func buildTUIOptionsResumed(workDir string, resumed *session.Session, resumedTit
 	mcpEnv := buildEnvironment(workDir)
 	home, _ := os.UserHomeDir()
 	red := redactorFor(workDir)
-	pol := loadPolicy(workDir)
 	sbxState, sbxRefusal := runtime.DecideSandbox(getSetting("sandbox.mode"))
 
 	// Resolve backend early so ZDR checks and /zdr status reflect the live path.
@@ -426,7 +441,7 @@ func buildTUIOptionsResumed(workDir string, resumed *session.Session, resumedTit
 
 	// Wave 3 session-scoped opt-in services (zero background procs/goroutines
 	// at idle, PERF-3; zero mic/token spend when disabled by default).
-	voiceSvc := NewVoiceServiceFromConfig(cfgRes, "", "")
+	voiceSvc := NewVoiceServiceFromConfig(cfgRes, "", "", zdrOf, red)
 	bgMgr := newBgSessionManager(daemon.DefaultRoot(), workDir)
 	agentsStore := newAgentsDashAdapter(daemon.DefaultRoot(), session.DefaultRoot(), workDir)
 	suggestions := tui.NewSuggestionController(tui.SuggestionConfig{
@@ -462,6 +477,7 @@ func buildTUIOptionsResumed(workDir string, resumed *session.Session, resumedTit
 	compCtx, cancelComp := context.WithCancel(context.Background())
 	baseCleanup := func() {
 		cancelComp()
+		convo.stopAllJobs() // SHELL-2: no background process group outlives the TUI
 		_ = schedHolder.Close()
 		if suggestions != nil {
 			suggestions.Close()
@@ -472,6 +488,7 @@ func buildTUIOptionsResumed(workDir string, resumed *session.Session, resumedTit
 		convo.closeLSPPool()
 		convo.closeSession()
 		mcpEnv.Close()
+		restoreSettings()
 	}
 
 	// A resumable session with saved conversation history for this directory (TUI-15),
@@ -512,6 +529,8 @@ func buildTUIOptionsResumed(workDir string, resumed *session.Session, resumedTit
 		if err := storeAPIKey(key); err != nil {
 			return nil, err
 		}
+		// SEC-2: the new (or rotated) key is scrubbed from every later output.
+		red.AddLiteral(strings.TrimSpace(key))
 		factory := func(id string, allowExternal bool) (model.Transport, error) {
 			return apiKeyTransport(mcpEnv, id, key, allowExternal && webSearchEnabled())
 		}
@@ -595,14 +614,14 @@ func buildTUIOptionsResumed(workDir string, resumed *session.Session, resumedTit
 		tui.WithMCPManager(newMCPManager(workDir)),
 		tui.WithExtensionsV2(newExtManager(workDir).V2()), // 4-tab /plugins modal (EXT-10)
 		tui.WithTurnKeyEntry(keyTurnSink),                 // /login rotation and first-run key capture
-		tui.WithCommandInfo(commandInfoWithWave3Dynamic(workDir, modelOf, modeOf, gitBranch, sbxState, mcpEnv, convo, red, &curFast, &curZDR, checkZDR, schedHolder.Current)), // read-only, Wave 2 & Wave 3 slash commands
-		tui.WithModeControl(modeOf(), func(s string) { curMode.Store(s) }),                                                                                                    // /mode and shift+tab (TUI-11)
-		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),                                                                                                   // /model picker
-		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }),                                                                                               // /think picker (MODEL-5)
-		tui.WithRewind(convo.rewind),               // /rewind (EDIT-10, SESS-3)
-		tui.WithClear(convo.clear),                 // /clear (SESS-7)
-		tui.WithCommands(markdownCommands(mcpEnv)), // EXT-8: Markdown slash commands
-		tui.WithResume(resumeNote),                 // TUI-15: resume offer
+		tui.WithCommandInfo(commandInfoWithWave3Dynamic(workDir, modelOf, modeOf, gitBranch, sbxState, mcpEnv, convo, red, &curFast, &curZDR, checkZDR, schedHolder.Current, compCtx)), // read-only, Wave 2 & Wave 3 slash commands
+		tui.WithModeControl(modeOf(), func(s string) { curMode.Store(s) }),      // /mode and shift+tab (TUI-11)
+		tui.WithModelControl(choices, func(s string) { curModel.Store(s) }),     // /model picker
+		tui.WithThinkControl(thinkLevels, func(s string) { curThink.Store(s) }), // /think picker (MODEL-5)
+		tui.WithRewind(convo.rewind),                                            // /rewind (EDIT-10, SESS-3)
+		tui.WithClear(convo.clear),                                              // /clear (SESS-7)
+		tui.WithCommands(markdownCommands(mcpEnv)),                              // EXT-8: Markdown slash commands
+		tui.WithResume(resumeNote),                                              // TUI-15: resume offer
 		tui.WithMediaPasteConfig(tui.MediaPasteConfig{
 			MaxBytes:      MaxAttachmentBytesFromResolver(cfgRes),
 			Home:          home,
@@ -621,14 +640,14 @@ func buildTUIOptionsResumed(workDir string, resumed *session.Session, resumedTit
 	// subscription account latched for a ToS violation is blocked; an account with
 	// no credential falls through to the key capture wired above.
 	if choice.Blocked != "" {
-		return opts, baseCleanup
+		return opts, baseCleanup, nil
 	}
 
 	var newTransport func(id string, allowExternal bool) (model.Transport, error)
 	var failover func(error) (model.Transport, string)
 	if selectedBackend == "gateway" {
 		if gwURL == "" || gwKey == "" {
-			return opts, baseCleanup
+			return opts, baseCleanup, nil
 		}
 		newTransport = func(id string, _ bool) (model.Transport, error) {
 			if gwOpenAI {
@@ -648,51 +667,100 @@ func buildTUIOptionsResumed(workDir string, resumed *session.Session, resumedTit
 			return append(opts, tui.WithRunner(r), tui.WithPromptQueue(runtime.NewPromptQueue())), func() {
 				driveCleanup()
 				baseCleanup()
-			}
+			}, nil
 		}
-		res := buildSubscriptionTransport(modelID, runSurface(mcpEnv, modelID))
+		res := buildSubscriptionTransport(active.ID, modelID, runSurface(mcpEnv, modelID))
 		if res.TOSViolation && hasActive && store.MarkTOSDisabled(active.ID) {
-			_ = store.Save(accountsPath())
+			persistAccounts(store, os.Stderr)
 		}
 		if res.Blocked != "" {
-			return opts, baseCleanup
+			return opts, baseCleanup, nil
 		}
-		// Building a subscription transport runs the bootstrap call, so one is kept
-		// per model and reused across turns.
-		var subMu sync.Mutex
-		subs := map[string]model.Transport{modelID: res.Transport}
-		newTransport = func(id string, _ bool) (model.Transport, error) {
-			subMu.Lock()
-			defer subMu.Unlock()
-			if t, ok := subs[id]; ok {
-				return t, nil
-			}
-			r := buildSubscriptionTransport(id, runSurface(mcpEnv, id))
-			if r.Blocked != "" {
-				return nil, fmt.Errorf("%s", r.Blocked)
-			}
-			subs[id] = r.Transport
-			return r.Transport, nil
-		}
-		if hasActive {
-			applyConfigFailover(store) // AUTH-13: seed the chain from config if unset
-			// Failover chain + TOS latch (AUTH-11/13); the chain advances through the
-			// per-model transport cache so a moved-to account is reused across turns.
-			failover = buildFailover(store, active.ID, func(id string) (model.Transport, error) {
-				return newTransport(id, true)
-			})
-		}
+		newTransport, failover = tuiSubscriptionTransports(store, active, hasActive, res.Transport, modelID, mcpEnv, modelOf, zdrOf)
 	} else {
 		apiKey := resolveAPIKey()
 		if apiKey == "" {
-			return opts, baseCleanup // no credential yet; first-run key capture (keySink) is wired
+			return opts, baseCleanup, nil // no credential yet; first-run key capture (keySink) is wired
 		}
 		newTransport = func(id string, allowExternal bool) (model.Transport, error) {
 			return apiKeyTransport(mcpEnv, id, apiKey, allowExternal && webSearchEnabled())
 		}
 	}
 	tc := newTUITurnController(workDir, newTransport, mcpEnv, failover, settings, convo)
-	return append(opts, tui.WithTurnController(tc), tui.WithPromptQueue(tc.Queue())), baseCleanup
+	return append(opts, tui.WithTurnController(tc), tui.WithPromptQueue(tc.Queue())), baseCleanup, nil
+}
+
+// tuiSubscriptionTransports builds the TUI's per-turn transport factory and
+// failover callback for the subscription backend (AUTH-13). Building a
+// subscription transport runs the bootstrap call, so one is cached per
+// (account, model) pair: after the chain advances, the next turn builds on the
+// account it moved to — with that account's own token — instead of reusing the
+// exhausted account's transport. The failover callback is handed an ACCOUNT id
+// (never a model id) and builds for the live /model and /zdr state.
+func tuiSubscriptionTransports(
+	store *account.Store,
+	active account.Account,
+	hasActive bool,
+	first model.Transport,
+	firstModel string,
+	mcpEnv *runtime.Environment,
+	modelOf func() string,
+	zdrOf func() bool,
+) (func(id string, allowExternal bool) (model.Transport, error), func(error) (model.Transport, string)) {
+	var subMu sync.Mutex
+	key := func(acct, modelID string) string { return acct + "\x00" + modelID }
+	subs := map[string]model.Transport{key(active.ID, firstModel): first}
+	buildSub := func(acct, modelID string) (model.Transport, error) {
+		subMu.Lock()
+		defer subMu.Unlock()
+		if t, ok := subs[key(acct, modelID)]; ok {
+			return t, nil
+		}
+		r := buildSubscriptionTransport(acct, modelID, runSurface(mcpEnv, modelID))
+		if r.Blocked != "" {
+			return nil, errors.New(r.Blocked)
+		}
+		subs[key(acct, modelID)] = r.Transport
+		return r.Transport, nil
+	}
+	current := func() account.Account {
+		if store != nil {
+			if a, ok := store.Active(); ok {
+				return a
+			}
+		}
+		return active
+	}
+	newTransport := func(id string, allowExternal bool) (model.Transport, error) {
+		a := current()
+		if a.Mode != account.Subscription && a.ID != "" {
+			apiKey := resolveAPIKey()
+			if apiKey == "" {
+				return nil, fmt.Errorf("account %q needs an api-key credential", a.ID)
+			}
+			return apiKeyTransport(mcpEnv, id, apiKey, allowExternal && webSearchEnabled())
+		}
+		return buildSub(a.ID, id)
+	}
+	if !hasActive || store == nil {
+		return newTransport, nil
+	}
+	applyConfigFailover(store) // AUTH-13: seed the chain from config if unset
+	viaAccount := transportForAccount(mcpEnv, modelOf, webSearchEnabled(), zdrOf)
+	failover := buildFailover(store, active.ID, func(acctID string) (model.Transport, error) {
+		a, ok := store.Get(acctID)
+		if !ok {
+			return nil, fmt.Errorf("no account %q", acctID)
+		}
+		if a.Mode == account.Subscription {
+			if err := checkZDRForBackend(zdrOf != nil && zdrOf(), "", a.Mode, "", false); err != nil {
+				return nil, err
+			}
+			return buildSub(acctID, modelOf())
+		}
+		return viaAccount(acctID)
+	})
+	return newTransport, failover
 }
 
 // readGitBranch resolves the active git branch by reading `.git/HEAD` directly
@@ -830,7 +898,7 @@ func commandInfoWithWave3(
 	if sched != nil {
 		schedOf = func() (*schedule.Scheduler, error) { return sched, nil }
 	}
-	return commandInfoWithWave3Dynamic(cwd, modelOf, modeOf, gitBranch, sbxState, mcpEnv, convo, red, curFast, curZDR, checkZDR, schedOf)
+	return commandInfoWithWave3Dynamic(cwd, modelOf, modeOf, gitBranch, sbxState, mcpEnv, convo, red, curFast, curZDR, checkZDR, schedOf, context.Background())
 }
 
 func commandInfoWithWave3Dynamic(
@@ -844,9 +912,26 @@ func commandInfoWithWave3Dynamic(
 	curFast, curZDR *atomic.Bool,
 	checkZDR func() error,
 	schedOf func() (*schedule.Scheduler, error),
+	lifetime context.Context,
 ) func(name, arg string) (string, bool) {
+	if lifetime == nil {
+		lifetime = context.Background()
+	}
+	zdrNow := func() bool {
+		if curZDR != nil {
+			return curZDR.Load()
+		}
+		return zdrOnlyEnabled()
+	}
 	return func(name, arg string) (string, bool) {
 		var b strings.Builder
+		if gapiSlashCommands[name] {
+			// GAPI-1/3: never block Update; run as a cancellable background job.
+			if convo == nil {
+				return name + " is not available in this session", true
+			}
+			return startGapiSlash(convo.apiJobManager(lifetime), name, arg, zdrNow(), red), true
+		}
 		switch name {
 		case "/usage", "/cost":
 			cmdUsage(cli.Invocation{}, &b)
@@ -876,9 +961,11 @@ func commandInfoWithWave3Dynamic(
 			fmt.Fprintf(&b, "sandbox:   %s\n", sbxState)
 			fmt.Fprintf(&b, "workspace: %s (git: %s)\n", cwd, branch)
 		case "/permissions":
-			pol := loadPolicy(cwd)
+			pol, perr := loadPolicy(cwd)
 			fmt.Fprintf(&b, "permission mode: %s\n", modeOf())
-			if len(pol.Rules) == 0 {
+			if perr != nil {
+				fmt.Fprintf(&b, "policy: %v", perr)
+			} else if len(pol.Rules) == 0 {
 				fmt.Fprint(&b, "policy rules: none configured (check actions with /policy <command>)")
 			} else {
 				fmt.Fprintf(&b, "policy rules (%d):\n", len(pol.Rules))
@@ -917,11 +1004,17 @@ func commandInfoWithWave3Dynamic(
 			if arg == "" {
 				fmt.Fprint(&b, "check an action with /policy <command> — e.g. /policy rm -rf /")
 			} else {
-				cmdPolicyCheck(cli.Invocation{Command: "check", Positionals: []string{arg}}, &b)
+				cmdPolicyCheckIn(cwd, cli.Invocation{Command: "check", Positionals: []string{arg}}, &b, &b)
 			}
 		case "/jobs": // SHELL-2: the background jobs this session started; /jobs stop <id> ends one
 			if id, ok := strings.CutPrefix(arg, "stop "); ok {
 				fmt.Fprint(&b, convo.stopJob(strings.TrimSpace(id)))
+			} else if id, ok := strings.CutPrefix(arg, "show "); ok {
+				if out, found := convo.apiJobManager(lifetime).show(strings.TrimSpace(id), red); found {
+					fmt.Fprint(&b, out)
+				} else {
+					fmt.Fprintf(&b, "no background Gemini API job %s", strings.TrimSpace(id))
+				}
 			} else if jl := convo.jobLines(); jl != "" {
 				fmt.Fprint(&b, jl)
 			} else {
@@ -948,36 +1041,6 @@ func commandInfoWithWave3Dynamic(
 			for _, k := range []agents.Kind{agents.Explore, agents.Review, agents.Worker} {
 				fmt.Fprintf(&b, "  %-8s tools: %s\n", k, strings.Join(agents.ToolSubset(k), ", "))
 			}
-		case "/research": // GAPI-3: Deep Research (supports --max, --timeout, --status, --resume)
-			inv, err := cli.Parse(append([]string{"research"}, strings.Fields(arg)...))
-			if err != nil {
-				fmt.Fprint(&b, err.Error())
-			} else {
-				runResearchCmd(context.Background(), leafArgs(inv), inv.Flags, inv.Bools["max"], &b, &b, 0)
-			}
-		case "/image": // GAPI-1: generate an image
-			inv, err := cli.Parse(append([]string{"image"}, strings.Fields(arg)...))
-			if err != nil {
-				fmt.Fprint(&b, err.Error())
-			} else {
-				runImageCmd(leafArgs(inv), inv.Flags, &b, &b)
-			}
-		case "/analyze": // GAPI-1: analyze a local file
-			inv, err := cli.Parse(append([]string{"analyze"}, strings.Fields(arg)...))
-			if err != nil {
-				fmt.Fprint(&b, err.Error())
-			} else {
-				runAnalyzeCmd(leafArgs(inv), inv.Flags, &b, &b)
-			}
-		case "/files": // GAPI-1: manage uploaded files
-			inv, err := cli.Parse(append([]string{"files"}, strings.Fields(arg)...))
-			if err != nil {
-				fmt.Fprint(&b, err.Error())
-			} else {
-				runFilesCmd(inv.Command, inv.Positionals, &b, &b)
-			}
-		case "/tts", "/music", "/video", "/transcribe": // GAPI-1: media tools via gemini-api CLI
-			runMediaCmd(strings.TrimPrefix(name, "/"), strings.Fields(arg), &b, &b)
 		case "/memory": // MEM-1: persistent global & per-repo memory
 			fmt.Fprint(&b, handleMemorySlashCommand(cwd, arg, red))
 		case "/init": // MEM-2: repo analyzer & AGENTS.md/GEMINI.md draft (preview-first)
@@ -1097,6 +1160,8 @@ type tuiConvo struct {
 	skillsText       string
 	lastPromptTokens int
 	lastCachedTokens int
+
+	apiJobs *gapiSlashJobs // background Gemini API slash commands (GAPI-1/3)
 }
 
 func (c *tuiConvo) recordUsage(promptTokens, cachedTokens int) {
@@ -1173,6 +1238,7 @@ func (c *tuiConvo) addDir(raw string) (string, error) {
 	c.extraDirs = append([]string(nil), mw.ExtraRoots...)
 	c.multiWS = mw
 	c.mu.Unlock()
+	rescanSecrets(added, redactorFor(cwd))
 	return added, nil
 }
 
@@ -1225,31 +1291,104 @@ func (c *tuiConvo) shareTracker(l *runtime.Loop) {
 func (c *tuiConvo) jobLines() string {
 	c.mu.Lock()
 	jm := c.jobs
+	api := c.apiJobs
 	c.mu.Unlock()
-	if jm == nil {
-		return ""
-	}
 	var b strings.Builder
-	for _, j := range jm.List() {
-		state := "running"
-		if !j.Running {
-			state = fmt.Sprintf("exited %d", j.ExitCode)
+	if jm != nil {
+		for _, j := range jm.List() {
+			state := "running"
+			if !j.Running {
+				state = fmt.Sprintf("exited %d", j.ExitCode)
+			}
+			fmt.Fprintf(&b, "%s  %s\n", j.ID, state)
 		}
-		fmt.Fprintf(&b, "%s  %s\n", j.ID, state)
+	}
+	if al := api.lines(); al != "" {
+		b.WriteString(al)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// stopJob ends a background job by id (SHELL-2) and reports it.
+// stopJob ends a background job by id (SHELL-2) — a shell job or a
+// background Gemini API slash command — and reports it.
 func (c *tuiConvo) stopJob(id string) string {
 	c.mu.Lock()
 	jm := c.jobs
+	api := c.apiJobs
 	c.mu.Unlock()
-	if jm == nil || id == "" {
+	if id == "" {
+		return "no job to stop"
+	}
+	if api != nil && api.owns(id) {
+		return api.cancel(id)
+	}
+	if jm == nil {
 		return "no job to stop"
 	}
 	jm.Stop(id)
 	return "stopped " + id
+}
+
+// stopAllJobs ends every running background shell job and background Gemini
+// API slash command this session started (SHELL-2), so neither /clear nor
+// quitting the TUI leaves an orphaned process group or in-flight request.
+func (c *tuiConvo) stopAllJobs() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	jm := c.jobs
+	api := c.apiJobs
+	c.mu.Unlock()
+	if jm != nil {
+		for _, j := range jm.List() {
+			if j.Running {
+				jm.Stop(j.ID)
+			}
+		}
+	}
+	if api != nil {
+		api.cancelAll()
+	}
+}
+
+// apiJobManager returns the session's background Gemini API job manager,
+// creating it bound to parent (the TUI lifetime context) on first use.
+func (c *tuiConvo) apiJobManager(parent context.Context) *gapiSlashJobs {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.apiJobs == nil {
+		c.apiJobs = newGapiSlashJobs(parent)
+	}
+	return c.apiJobs
+}
+
+// saveHistory persists history to sess, reporting a failure instead of
+// discarding it: a silently unsaved history is lost on the next resume.
+func saveHistory(sess *session.Session, history []model.Content) error {
+	if sess == nil {
+		return nil
+	}
+	data, err := json.Marshal(history)
+	if err != nil {
+		return fmt.Errorf("encode conversation history: %w", err)
+	}
+	if err := sess.SaveHistory(data); err != nil {
+		return fmt.Errorf("save conversation history: %w", err)
+	}
+	return nil
+}
+
+// reportHistoryErr logs a history persistence failure to stderr and the
+// diagnostic log.
+func reportHistoryErr(err error) {
+	if err == nil {
+		return
+	}
+	fmt.Fprintln(os.Stderr, "gty:", err)
+	if diagLog != nil {
+		diagLog.Warn("conversation history not saved", map[string]string{"error": err.Error()})
+	}
 }
 
 // planLines renders the shared plan for /plan (PLAN-1); "" when empty.
@@ -1303,10 +1442,8 @@ func (c *tuiConvo) compact() string {
 			c.marks[i] = len(out)
 		}
 	}
-	if c.sess != nil {
-		if data, err := json.Marshal(c.history); err == nil {
-			_ = c.sess.SaveHistory(data)
-		}
+	if err := saveHistory(c.sess, c.history); err != nil {
+		return fmt.Sprintf("compacted: %d turns summarised, %d kept — but %v", dropped, len(out), err)
 	}
 	return fmt.Sprintf("compacted: %d turns summarised, %d kept", dropped, len(out))
 }
@@ -1353,6 +1490,8 @@ func (c *tuiConvo) closeSession() {
 // plan, closes any active session cleanly, and opens a fresh session log in the
 // same session root when one was attached (SESS-7).
 func (c *tuiConvo) clear() error {
+	// The cleared session's background jobs end with it (SHELL-2).
+	c.stopAllJobs()
 	c.mu.Lock()
 	old := c.sess
 	onClears := make([]func(), len(c.onClears))
@@ -1363,10 +1502,14 @@ func (c *tuiConvo) clear() error {
 	c.turn = 0
 	c.editHist = edit.NewHistory()
 	c.tracker = edit.NewTracker()
+	var planErr error
 	if c.plan != nil {
-		c.plan.Replace(nil)
+		if err := c.plan.Replace(nil); err != nil {
+			planErr = fmt.Errorf("reset plan: %w", err)
+		}
 	}
 	c.plan = &plan.Plan{}
+	c.jobs = nil
 	if c.nestedTracker != nil {
 		c.nestedTracker.Reset()
 	}
@@ -1384,7 +1527,7 @@ func (c *tuiConvo) clear() error {
 		}
 	}
 	if old == nil {
-		return nil
+		return planErr
 	}
 	root := filepath.Dir(old.Dir)
 	closeErr := old.Close()
@@ -1398,7 +1541,7 @@ func (c *tuiConvo) clear() error {
 	if openErr != nil {
 		return fmt.Errorf("open new session: %w", openErr)
 	}
-	return nil
+	return planErr
 }
 
 func newTuiConvo(cwd string) *tuiConvo {
@@ -1424,11 +1567,7 @@ func (c *tuiConvo) commit(history []model.Content) {
 	// Persist the conversation so a later launch can resume it (TUI-15). The
 	// history the model saw is already redacted (WS-6) and the file sits at 0600
 	// in the session dir, the same protection as the event log.
-	if sess != nil {
-		if data, err := json.Marshal(history); err == nil {
-			_ = sess.SaveHistory(data)
-		}
-	}
+	reportHistoryErr(saveHistory(sess, history))
 }
 
 // resume loads a saved conversation into this convo so the next prompt continues
@@ -1472,7 +1611,11 @@ func (c *tuiConvo) fork(name string) string {
 	if dst == "" {
 		dst = fmt.Sprintf("%s-fork-%d", sess.ID, time.Now().Unix())
 	}
-	forked, err := session.Fork(session.DefaultRoot(), sess.ID, dst, turn)
+	root := session.DefaultRoot()
+	if sess.Dir != "" {
+		root = filepath.Dir(sess.Dir) // the session's own root, not the default one
+	}
+	forked, err := session.Fork(root, sess.ID, dst, turn)
 	if err != nil {
 		return "fork failed: " + err.Error()
 	}
@@ -1533,10 +1676,8 @@ func (c *tuiConvo) rewind() (string, error) {
 	c.turn--
 	c.lastPromptTokens = 0
 	c.lastCachedTokens = 0
-	if c.sess != nil {
-		if data, err := json.Marshal(c.history); err == nil {
-			_ = c.sess.SaveHistory(data)
-		}
+	if err := saveHistory(c.sess, c.history); err != nil {
+		return "", fmt.Errorf("rewound the files, but %w", err)
 	}
 	return "rewound the last turn — files and conversation restored", nil
 }
@@ -1612,28 +1753,59 @@ func approvalPrompt(c model.FunctionCall) string {
 	return c.Name + ": " + detail
 }
 
-// sanitizeApproval strips control and ANSI characters from text shown in the
-// approval dialog, makes newlines visible, and caps the length.
+// isBiDiFormatRune reports whether r is a Unicode bidirectional formatting
+// character that can visually reorder characters in an approval dialog (TUI-10).
+func isBiDiFormatRune(r rune) bool {
+	return r == 0x061C ||
+		r == 0x200E || r == 0x200F ||
+		(r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069)
+}
+
+// sanitizeApproval strips control, ANSI and Unicode BiDi override characters
+// from text shown in the approval dialog, makes newlines visible, and when
+// truncating long commands preserves both the leading prefix and trailing
+// segment with the total byte length so a malicious tail cannot hide behind an
+// ellipsis (TUI-10).
 func sanitizeApproval(s string) string {
-	const cap = 200
+	const (
+		maxLen  = 200
+		headCap = 100
+		tailCap = 80
+	)
 	var b strings.Builder
+	b.Grow(len(s))
 	for _, r := range s {
 		switch {
 		case r == '\n' || r == '\r':
 			b.WriteString("⏎ ")
 		case r == '\t':
 			b.WriteByte(' ')
-		case r < 0x20 || (r >= 0x7f && r <= 0x9f):
-			// drop C0/C1 control characters, including ESC
+		case r < 0x20 || (r >= 0x7f && r <= 0x9f) || isBiDiFormatRune(r):
+			// drop C0/C1 control characters (including ESC) and BiDi overrides
 		default:
 			b.WriteRune(r)
 		}
-		if b.Len() >= cap {
-			b.WriteString("…")
-			break
-		}
 	}
-	return strings.TrimSpace(b.String())
+	clean := strings.TrimSpace(b.String())
+	if len(clean) <= maxLen {
+		return clean
+	}
+	headEnd := headCap
+	if headEnd > len(clean) {
+		headEnd = len(clean)
+	}
+	for headEnd > 0 && !utf8.RuneStart(clean[headEnd]) {
+		headEnd--
+	}
+	tailStart := len(clean) - tailCap
+	if tailStart < headEnd {
+		tailStart = headEnd
+	}
+	for tailStart < len(clean) && !utf8.RuneStart(clean[tailStart]) {
+		tailStart++
+	}
+	return fmt.Sprintf("%s …[%d bytes total]… %s", strings.TrimRight(clean[:headEnd], " "), len(clean), strings.TrimLeft(clean[tailStart:], " "))
 }
 
 // runHeadless assembles the loop and runs one prompt, returning the CLI-5 exit
