@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"runtime"
@@ -126,11 +127,21 @@ func cmdAuthCeiling(inv cli.Invocation, id string, store *account.Store, w io.Wr
 		return outcome.ExitError
 	}
 	var c account.Ceiling
-	if v := inv.Flags["dollars"]; v != "" {
-		c.MaxDollars, _ = strconv.ParseFloat(v, 64)
+	if v, has := inv.Flags["dollars"]; has {
+		usd, err := parseStrictPositiveUSD("--dollars", v)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "gty:", err)
+			return outcome.ExitUsage
+		}
+		c.MaxDollars = usd
 	}
-	if v := inv.Flags["stop-before-fraction"]; v != "" {
-		c.StopBeforeFraction, _ = strconv.ParseFloat(v, 64)
+	if v, has := inv.Flags["stop-before-fraction"]; has {
+		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 || f > 1 {
+			fmt.Fprintf(os.Stderr, "gty: --stop-before-fraction must be a finite number in (0, 1], got %q\n", v)
+			return outcome.ExitUsage
+		}
+		c.StopBeforeFraction = f
 	}
 	if c.MaxDollars <= 0 && c.StopBeforeFraction <= 0 {
 		fmt.Fprintln(os.Stderr, "gty: a ceiling needs --dollars <n> or --stop-before-fraction <0..1>")

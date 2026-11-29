@@ -11,6 +11,7 @@ import (
 
 	"github.com/fledgeling-co/gravity/internal/account"
 	"github.com/fledgeling-co/gravity/internal/cli"
+	"github.com/fledgeling-co/gravity/internal/config"
 	"github.com/fledgeling-co/gravity/internal/eval"
 	"github.com/fledgeling-co/gravity/internal/ext"
 	"github.com/fledgeling-co/gravity/internal/mcp"
@@ -60,7 +61,7 @@ func structuredRecords(inv cli.Invocation) ([]map[string]any, bool, error) {
 		home, _ := os.UserHomeDir()
 		return []map[string]any{{
 			"version":       version,
-			"config_dir":    configDirPath(),
+			"config_dir":    config.ConfigDir(),
 			"sessions_root": session.DefaultRoot(),
 			"home":          home,
 			"default_model": defaultModelID(),
@@ -186,14 +187,6 @@ func toolRecords(list []tools.Tool) []map[string]any {
 		})
 	}
 	return out
-}
-
-func configDirPath() string {
-	dir, _ := os.UserHomeDir()
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return xdg + "/gravity"
-	}
-	return dir + "/.config/gravity"
 }
 
 func modelRecord(m model.Model) map[string]any {

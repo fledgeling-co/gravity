@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/fledgeling-co/gravity/internal/account"
 	"github.com/fledgeling-co/gravity/internal/errs"
@@ -42,7 +43,7 @@ func buildFailover(store *account.Store, activeID string, build func(id string) 
 	return func(err error) (model.Transport, string) {
 		if fix, latched := latchTOSViolation(store, currentActive(store, activeID), err); fix != "" {
 			if latched {
-				_ = store.Save(accountsPath())
+				persistAccounts(store, os.Stderr)
 			}
 			return nil, fix
 		}
@@ -59,7 +60,7 @@ func buildFailover(store *account.Store, activeID string, build func(id string) 
 		if berr != nil {
 			return nil, fmt.Sprintf("failover to %s failed: %v", next.ID, berr)
 		}
-		_ = store.Save(accountsPath())
+		persistAccounts(store, os.Stderr)
 		if diagLog != nil {
 			diagLog.Info("failed over to the next account", map[string]string{"account": next.ID, "reason": err.Error()})
 		}
@@ -81,15 +82,33 @@ func currentActive(store *account.Store, fallback string) string {
 // closure buildFailover calls after AdvanceFailover has switched the active
 // account, so the retry runs on the account the chain moved to.
 func transportForActive(mcpEnv *runtime.Environment, modelID string, webSearch bool) func(string) (model.Transport, error) {
+	return transportForAccount(mcpEnv, func() string { return modelID }, webSearch, zdrOnlyEnabled)
+}
+
+// transportForAccount is transportForActive with the model and ZDR state read
+// live (the TUI's /model and /zdr), so a failover honours the session's
+// current settings. It builds for the account id it is handed — the one the
+// chain just advanced to in memory — never the stale active account on disk,
+// and refuses the moved-to account when ZDR (MODEL-14) or the driven-agy
+// default (MODEL-9) forbid its backend rather than silently routing around them.
+func transportForAccount(mcpEnv *runtime.Environment, modelOf func() string, webSearch bool, zdrOn func() bool) func(string) (model.Transport, error) {
 	return func(id string) (model.Transport, error) {
 		store := loadAccounts()
 		a, ok := store.Get(id)
 		if !ok {
 			return nil, fmt.Errorf("no account %q", id)
 		}
+		zdr := zdrOn != nil && zdrOn()
+		if err := checkZDRForBackend(zdr, "", a.Mode, "", false); err != nil {
+			return nil, err
+		}
+		modelID := modelOf()
 		surface := runSurface(mcpEnv, modelID)
 		if a.Mode == account.Subscription {
-			res := buildSubscriptionTransport(modelID, surface)
+			if driveAgyEnabled() {
+				return nil, fmt.Errorf("account %q is a subscription account and subscription.drive_agy is enabled; a failover cannot silently switch to the wire-reconstruction transport (set subscription.drive_agy=false to opt in)", id)
+			}
+			res := buildSubscriptionTransport(id, modelID, surface)
 			if res.Blocked != "" {
 				return nil, errors.New(res.Blocked)
 			}

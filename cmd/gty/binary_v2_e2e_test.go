@@ -894,18 +894,18 @@ func TestBinaryV2_MCPFullCLIAndProjectTrust(t *testing.T) {
 		t.Fatalf("MCP-3 violation: unapproved .mcp.json command executed during headless run!")
 	}
 
-	// 7. `gty mcp get docs` shows tool inventory & header ref without leaking resolved token.
+	// 7. `gty mcp get docs` shows tool inventory & header keys without leaking header values (SEC-2).
 	out, errOut, code = env.runWith(t, env.work, "", extra, "mcp", "get", "docs")
 	if code != outcome.ExitDone {
 		t.Fatalf("mcp get docs exit=%d out=%q err=%q", code, out, errOut)
 	}
-	for _, want := range []string{"name:", "docs", "Authorization=Bearer ${E2E_MCP_TOKEN}", "lookup_docs", "schema tokens"} {
+	for _, want := range []string{"name:", "docs", "headers:       Authorization", "lookup_docs", "schema tokens"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("mcp get docs missing %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, liveToken) {
-		t.Fatalf("mcp get docs leaked resolved token:\n%s", out)
+	if strings.Contains(out, liveToken) || strings.Contains(out, "Bearer ") {
+		t.Fatalf("mcp get docs leaked header value:\n%s", out)
 	}
 
 	// 8. `gty mcp doctor` checks health cleanly and never runs unapproved server.

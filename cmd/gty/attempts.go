@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/fledgeling-co/gravity/internal/account"
 	"github.com/fledgeling-co/gravity/internal/agents"
@@ -33,7 +32,9 @@ type attemptOutcome struct {
 func runMultiAttempts(ctx context.Context, cwd, promptText string, format runtime.OutputFormat, mode runtime.PermissionMode, backend string, review bool, cfg verify.Attempts, w io.Writer) int {
 	execOne := func(attemptDir, modelID string) (int, string) {
 		var buf bytes.Buffer
-		if canDriveAgy(backend) {
+		// Bypass driven agy whenever --attempts-models specifies explicit models,
+		// because driven agy cannot override its model per attempt (VER-3).
+		if len(cfg.Models) == 0 && canDriveAgyIn(attemptDir, backend) {
 			store, _ := account.Load(accountsPath())
 			active, hasActive := account.Account{}, false
 			if store != nil {
@@ -64,10 +65,9 @@ func runMultiAttempts(ctx context.Context, cwd, promptText string, format runtim
 func executeAttempts(ctx context.Context, cwd string, cfg verify.Attempts, execOne func(dir, modelID string) (int, string), w io.Writer) int {
 	results := make([]verify.AttemptResult, 0, cfg.N)
 	outcomes := make([]attemptOutcome, 0, cfg.N)
-	baseModel := defaultModelID()
+	baseModel := defaultModelIDIn(cwd)
 
 	var winnerWT *agents.Worktree
-	stamp := time.Now().UnixNano()
 	for i := 0; i < cfg.N; i++ {
 		m := baseModel
 		if len(cfg.Models) > 0 {
@@ -78,22 +78,45 @@ func executeAttempts(ctx context.Context, cwd string, cfg verify.Attempts, execO
 		}
 		dir := cwd
 		var wt *agents.Worktree
-		branch := fmt.Sprintf("gravity-attempt-%d-%d", stamp, i+1)
-		wtDir := filepath.Join(os.TempDir(), branch)
-		if created, err := agents.NewWorktree(ctx, cwd, wtDir, branch); err == nil {
+		parentDir, mkErr := os.MkdirTemp("", "gravity-attempt-*")
+		if mkErr != nil {
+			fmt.Fprintln(os.Stderr, "gty --attempts: create attempt temp dir:", mkErr)
+			return outcome.ExitError
+		}
+		branch := fmt.Sprintf("gravity-attempt-%s-%d", newUUID()[:8], i+1)
+		wtDir := filepath.Join(parentDir, "wt")
+		created, wtErr := agents.NewWorktree(ctx, cwd, wtDir, branch)
+		if wtErr != nil {
+			_ = os.RemoveAll(parentDir)
+			if cfg.N > 1 {
+				// VER-3 fail closed: never run multiple attempts sequentially on
+				// the live workspace where failed edits leak across attempts.
+				fmt.Fprintf(os.Stderr, "gty --attempts: isolated git worktree required for %d attempts: %v\n", cfg.N, wtErr)
+				return outcome.ExitError
+			}
+		} else {
 			wt = created
 			dir = wt.Path
 		}
 		code, out := execOne(dir, m)
 		patch := ""
 		if wt != nil {
-			if p, err := wt.Diff(ctx); err == nil {
-				patch = p
-			}
+			p, derr := wt.Diff(ctx)
 			_ = wt.Remove(ctx)
-			if winnerWT == nil {
-				winnerWT = wt // keeps repo reference for Apply
+			_ = os.RemoveAll(parentDir)
+			if derr != nil {
+				// Fail closed when the attempt's diff cannot be captured so a
+				// winning attempt never silently discards all of its edits.
+				code = outcome.ExitError
+				out = strings.TrimRight(out, "\n") + fmt.Sprintf("\nattempt %d diff failed: %v\n", i+1, derr)
+			} else {
+				patch = p
+				if winnerWT == nil {
+					winnerWT = wt // keeps repo reference for Apply
+				}
 			}
+		} else {
+			_ = os.RemoveAll(parentDir)
 		}
 		passed := code == outcome.ExitDone
 		score := 0.0

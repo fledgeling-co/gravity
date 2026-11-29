@@ -55,8 +55,9 @@ func makeDelegate(transport model.Transport, cwd, modelID string, parentMode run
 					runDir = w.Path
 					defer func() { _ = w.Remove(context.Background()); os.RemoveAll(dir) }()
 				}
-				// A subagent runs under the run's budgets, with at most 30 turns (LOOP-4).
-				budget := runBudget()
+				// A subagent runs under the run's budgets — tightened to the active
+				// account's AUTH-14 spend ceiling — with at most 30 turns (LOOP-4).
+				budget := applyAccountCeiling(runBudgetIn(cwd), loadAccounts())
 				if budget.MaxTurns == 0 || budget.MaxTurns > 30 {
 					budget.MaxTurns = 30
 				}
@@ -69,21 +70,37 @@ func makeDelegate(transport model.Transport, cwd, modelID string, parentMode run
 					allow[n] = true
 				}
 				// The run's tool surface narrows the kind's tools further (TOOL-7): the
-				// subagent shares the parent's transport, so it is offered the same set.
-				if narrow := runSurface(nil, modelID).AllowedTools(); narrow != nil {
+				// subagent shares the parent's transport, so it is offered the same set,
+				// and --disallowed-tools binds it exactly as it binds the parent (CLI-9).
+				surface := runSurface(nil, modelID)
+				if narrow := surface.AllowedTools(); narrow != nil {
 					for n := range allow {
 						if !narrow[n] {
 							delete(allow, n)
 						}
 					}
 				}
+				deny := surface.DisallowedTools()
+				for n := range deny {
+					delete(allow, n)
+				}
 				sub.Exec.AllowedTools = allow
+				sub.Exec.DisallowedTools = deny
 				sub.Price = modelPrice(modelID)
 				sub.PromptHash = prompt.Hash(true)
-				applySandbox(sub.Exec)               // the parent's boundary (SBX-5)
-				sub.Exec.Redactor = redactorFor(cwd) // subagents share the one redaction path
-				sub.Exec.Rescan = secretRescan(cwd)
-				sub.Policy = loadPolicy(cwd) // and the same policy (POL-1)
+				applySandboxIn(sub.Exec, cwd) // the parent's boundary (SBX-5)
+				// Subagents share the one redaction path; a worker's own worktree is
+				// scanned (and rescanned after every write) so a secret it creates
+				// there is redacted too (WS-6).
+				red := redactorFor(cwd)
+				rescanSecrets(runDir, red)
+				sub.Exec.Redactor = red
+				sub.Exec.Rescan = func() { rescanSecrets(runDir, red) }
+				pol, perr := loadPolicy(cwd) // and the same policy (POL-1), fail closed
+				if perr != nil {
+					return agents.Result{}, perr
+				}
+				sub.Policy = pol
 				sub.Exec.Network = networkFor(sub.Policy)
 				sub.Hooks = parentHooks // the parent's gates apply to the subagent too
 				sub.Limiter = limiter   // share the MODEL-13 cap across the run tree

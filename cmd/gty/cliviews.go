@@ -69,10 +69,19 @@ func cmdDoctor(inv cli.Invocation, w io.Writer) int {
 	results := diag.NewDoctor(standardChecks()...).Run()
 	if inv.Bools["bundle"] || inv.Flags["bundle"] != "" {
 		dst := strings.TrimSpace(inv.Flags["bundle"])
+		cwd, _ := os.Getwd()
 		if dst == "" {
-			dst = filepath.Join(os.TempDir(), fmt.Sprintf("gravity-doctor-%s.tar.gz", time.Now().UTC().Format("20060102-150405")))
-		}
-		if err := writeDoctorBundle(dst, results); err != nil {
+			// CWE-377: an O_EXCL 0600 file in a private 0700 dir, never a
+			// guessable timestamp path in shared /tmp.
+			data, err := buildDoctorBundle(results, redactorFor(cwd))
+			if err == nil {
+				dst, err = writeExclusiveTemp("gravity-doctor-*", "gravity-doctor-*.tar.gz", data)
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "gty doctor --bundle:", err)
+				return outcome.ExitError
+			}
+		} else if err := writeDoctorBundle(dst, results, redactorFor(cwd)); err != nil {
 			fmt.Fprintln(os.Stderr, "gty doctor --bundle:", err)
 			return outcome.ExitError
 		}
@@ -125,9 +134,25 @@ func cmdDoctor(inv cli.Invocation, w io.Writer) int {
 }
 
 // writeDoctorBundle writes a 0600 tar.gz archive containing every item named in
-// diag.BundleContents, scrubbed through redact.New() (LOG-2, LOG-4, SEC-2).
-func writeDoctorBundle(dst string, results []diag.CheckResult) error {
-	red := redact.New()
+// diag.BundleContents, scrubbed through red — the workspace redactor carrying
+// the API key, redact.env values and workspace secret-file literals, not just
+// the default patterns (LOG-2, LOG-4, SEC-2).
+func writeDoctorBundle(dst string, results []diag.CheckResult, red *redact.Redactor) error {
+	data, err := buildDoctorBundle(results, red)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, 0o600)
+}
+
+// buildDoctorBundle renders the redacted diagnostic tar.gz archive in memory.
+func buildDoctorBundle(results []diag.CheckResult, red *redact.Redactor) ([]byte, error) {
+	if red == nil {
+		return nil, fmt.Errorf("doctor bundle needs a redactor")
+	}
 	var doctorBuf strings.Builder
 	for _, r := range results {
 		status := "PASS"
@@ -184,22 +209,19 @@ func writeDoctorBundle(dst string, results []diag.CheckResult) error {
 			ModTime: now,
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := tw.Write(clean); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err := tw.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := gz.Close(); err != nil {
-		return err
+		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(dst, archive.Bytes(), 0o600)
+	return archive.Bytes(), nil
 }
 
 // standardChecks are the token-free diagnostic checks (LOG-3): the sandbox,
@@ -279,8 +301,12 @@ func standardChecks() []diag.Check {
 		}},
 		{Name: "network", Run: func() diag.CheckResult {
 			cwd, _ := os.Getwd()
+			pol, perr := loadPolicy(cwd)
+			if perr != nil {
+				return diag.CheckResult{Name: "network", Pass: false, Detail: perr.Error(), Fix: "fix the JSON in the named policy.json (or remove it)"}
+			}
 			var hosts []string
-			for _, r := range loadPolicy(cwd).Rules {
+			for _, r := range pol.Rules {
 				if r.Effect == policy.Allow && r.Host != "" {
 					hosts = append(hosts, r.Host)
 				}

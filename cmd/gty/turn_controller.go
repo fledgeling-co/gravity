@@ -29,6 +29,7 @@ type tuiTurnController struct {
 	steer   *runtime.SteerController
 	queue   *runtime.PromptQueue
 	reg     *model.Registry
+	limiter *model.Limiter
 	envOnce sync.Once
 	tuiEnv  string
 }
@@ -62,6 +63,7 @@ func newTUITurnController(
 		steer:        runtime.NewSteerController(),
 		queue:        runtime.NewPromptQueue(),
 		reg:          model.NewRegistry(),
+		limiter:      concurrencyLimiterIn(cwd),
 	}
 }
 
@@ -103,7 +105,7 @@ func (tc *tuiTurnController) StartWithMedia(rctx context.Context, promptText str
 	if len(attachments) > 0 {
 		home, _ := os.UserHomeDir()
 		mp, merr := BuildModelParts("", attachments, MediaAttachOptions{
-			MaxBytes:      MaxAttachmentBytesFromResolver(configResolver()),
+			MaxBytes:      MaxAttachmentBytesFromResolver(configResolverFor(tc.cwd)),
 			Home:          home,
 			WorkspaceRoot: tc.cwd,
 		})
@@ -115,6 +117,14 @@ func (tc *tuiTurnController) StartWithMedia(rctx context.Context, promptText str
 			return ch
 		}
 		mediaParts = mp
+	}
+	pol, perr := loadPolicy(tc.cwd)
+	if perr != nil {
+		go func() {
+			defer close(ch)
+			ch <- tui.EvErr{Err: perr}
+		}()
+		return ch
 	}
 	if tc.set.fast != nil && tc.set.fast() {
 		modelID, think = resolveFastRouting(modelID, think, true)
@@ -128,7 +138,7 @@ func (tc *tuiTurnController) StartWithMedia(rctx context.Context, promptText str
 		}()
 		return ch
 	}
-	l, err := runtime.AssembleLoop(tc.cwd, transport, prompt.Assemble(false), modelID, applyAccountCeiling(runBudget(), loadAccounts()))
+	l, err := runtime.AssembleLoop(tc.cwd, transport, prompt.Assemble(false), modelID, applyAccountCeiling(runBudgetIn(tc.cwd), loadAccounts()))
 	if err != nil {
 		go func() {
 			defer close(ch)
@@ -141,7 +151,7 @@ func (tc *tuiTurnController) StartWithMedia(rctx context.Context, promptText str
 	}
 	l.Mode = mode
 	configureRun(l, runSurface(tc.mcpEnv, modelID), modelID, false)
-	applySandbox(l.Exec)
+	applySandboxIn(l.Exec, tc.cwd)
 	l.Thinking = think
 	l.Logger = diagLog
 	l.Exec.Redactor = redactorFor(tc.cwd)
@@ -152,12 +162,13 @@ func (tc *tuiTurnController) StartWithMedia(rctx context.Context, promptText str
 	if curSess != nil {
 		l.Exec.SessionDir = curSess.Dir
 	}
-	l.Policy = loadPolicy(tc.cwd)
+	l.Policy = pol
 	l.Exec.Network = networkFor(l.Policy)
-	if revMode := autoReviewerMode(); revMode != "false" {
+	if revMode := autoReviewerModeIn(tc.cwd); revMode != "false" {
 		l.Reviewer = runtime.ModelReviewer(transport, modelID)
 		l.ReviewAll = revMode == "all"
 	}
+	l.Limiter = tc.limiter // MODEL-13: share in-flight cap across loop and subagents
 	hist, editHist, turn := tc.convo.begin()
 	l.History = hist
 	l.Exec.Edit.Hist = editHist
@@ -343,6 +354,15 @@ func (tc *tuiTurnController) RunSideQuery(rctx context.Context, question string)
 		}
 	}
 
+	pol, perr := loadPolicy(tc.cwd)
+	if perr != nil {
+		go func() {
+			defer close(ch)
+			ch <- tui.EvErr{Err: perr}
+		}()
+		return ch
+	}
+
 	cfg := runtime.BtwConfig{
 		WorkDir:   tc.cwd,
 		Transport: transport,
@@ -351,7 +371,7 @@ func (tc *tuiTurnController) RunSideQuery(rctx context.Context, question string)
 		Thinking:  model.ThinkingLevel(tc.set.think()),
 		History:   historySnap,
 		Redactor:  redactorFor(tc.cwd),
-		Policy:    loadPolicy(tc.cwd),
+		Policy:    pol,
 		OnText:    func(s string) { sendEv(tui.EvText{Text: s}) },
 		OnToolStart: func(c model.FunctionCall) {
 			sendEv(tui.EvToolStart{Name: c.Name, Args: c.Args})

@@ -447,6 +447,19 @@ func selectReleaseAsset(assets []githubAsset, tag, goos, goarch string) (githubA
 		fmt.Sprintf("gty_%s_%s", goos, goarch),
 		fmt.Sprintf("gty-%s-%s", goos, goarch),
 	}
+	// GoReleaser universal_binaries produces darwin_all archives for macOS
+	// (arm64 + amd64 fat binary); check universal candidates after exact arch.
+	if goos == "darwin" {
+		preferred = append(preferred,
+			fmt.Sprintf("gty_%s_darwin_all.tar.gz", ver),
+			fmt.Sprintf("gty_%s_darwin_all.tar.gz", tag),
+			fmt.Sprintf("gravity_%s_darwin_all.tar.gz", ver),
+			"gty_darwin_all.tar.gz",
+			"gty-darwin-all.tar.gz",
+			"gty_darwin_all",
+			"gty-darwin-all",
+		)
+	}
 	for _, want := range preferred {
 		for _, a := range assets {
 			if a.Name == want {
@@ -457,22 +470,36 @@ func selectReleaseAsset(assets []githubAsset, tag, goos, goarch string) (githubA
 	// Fallback match on goos+goarch substring, strictly restricted to tarballs
 	// (preferred) or bare executables so installers/signatures (.dmg, .pkg, .deb,
 	// .rpm, .zip, .asc, .sbom, etc.) can never be installed raw over the binary.
-	needle1 := strings.ToLower(goos + "_" + goarch)
-	needle2 := strings.ToLower(goos + "-" + goarch)
-	matchesArch := func(name string) bool {
-		low := strings.ToLower(name)
-		if strings.Contains(low, "checksum") {
+	matchNeedles := func(needles []string) (githubAsset, bool) {
+		matches := func(name string) bool {
+			low := strings.ToLower(name)
+			if strings.Contains(low, "checksum") {
+				return false
+			}
+			for _, n := range needles {
+				if strings.Contains(low, n) {
+					return true
+				}
+			}
 			return false
 		}
-		return strings.Contains(low, needle1) || strings.Contains(low, needle2)
-	}
-	for _, a := range assets {
-		if matchesArch(a.Name) && isTarGzAsset(a.Name) {
-			return a, true
+		for _, a := range assets {
+			if matches(a.Name) && isTarGzAsset(a.Name) {
+				return a, true
+			}
 		}
+		for _, a := range assets {
+			if matches(a.Name) && isBareExecutableAsset(a.Name, goos) {
+				return a, true
+			}
+		}
+		return githubAsset{}, false
 	}
-	for _, a := range assets {
-		if matchesArch(a.Name) && isBareExecutableAsset(a.Name, goos) {
+	if a, ok := matchNeedles([]string{strings.ToLower(goos + "_" + goarch), strings.ToLower(goos + "-" + goarch)}); ok {
+		return a, true
+	}
+	if goos == "darwin" {
+		if a, ok := matchNeedles([]string{"darwin_all", "darwin-all", "darwin_universal", "darwin-universal"}); ok {
 			return a, true
 		}
 	}

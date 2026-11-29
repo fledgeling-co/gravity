@@ -265,6 +265,17 @@ func newSessionScheduleRunner(
 		if env != nil {
 			defer env.Close()
 		}
+		// EXT-14b / LOOP-4: tighten the iteration's dollar budget to the task's
+		// remaining spend ceiling so one run cannot overshoot --max-usd.
+		if task.MaxSpendUSD > 0 {
+			remaining := task.MaxSpendUSD - task.SpendUSD
+			if remaining <= 0 {
+				return schedule.RunResult{}, fmt.Errorf("scheduled task %s spend cap already reached ($%.4f / $%.4f)", task.ID, task.SpendUSD, task.MaxSpendUSD)
+			}
+			if l.Budget.MaxDollars == 0 || remaining < l.Budget.MaxDollars {
+				l.Budget.MaxDollars = remaining
+			}
+		}
 		res, err := l.Run(sctx, task.Prompt)
 		if err != nil {
 			return schedule.RunResult{}, err

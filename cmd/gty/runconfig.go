@@ -35,10 +35,16 @@ func memoryEnabled() bool               { return setting("memory.enabled") != "f
 func collapsePassingTestsEnabled() bool { return setting("test_output.collapse_passing") != "false" }
 func fastRoutingEnabled() bool          { return setting("routing.fast") == "true" }
 func zdrOnlyEnabled() bool              { return setting("routing.zdr_only") == "true" }
-func autoResumeEnabled() bool           { return setting("auth.auto_resume_on_reset") == "true" }
-func codemodeEnabled() bool             { return CodeModeEnabled(configResolver()) }
-func autoReviewerMode() string {
-	switch setting("policy.auto_reviewer") {
+func fastRoutingEnabledIn(dir string) bool {
+	return settingIn(dir, "routing.fast") == "true"
+}
+func zdrOnlyEnabledIn(dir string) bool { return settingIn(dir, "routing.zdr_only") == "true" }
+func autoResumeEnabled() bool          { return setting("auth.auto_resume_on_reset") == "true" }
+func codemodeEnabled() bool            { return CodeModeEnabled(configResolver()) }
+
+// autoReviewerModeIn resolves policy.auto_reviewer (POL-3) against workspace dir.
+func autoReviewerModeIn(dir string) string {
+	switch settingIn(dir, "policy.auto_reviewer") {
 	case "false":
 		return "false"
 	case "all":
@@ -248,8 +254,11 @@ func planOffering() *plan.Offering {
 // runBudget is the run's bounds (LOOP-4): turns, tokens, dollars and
 // wall-clock minutes, each 0 for unlimited. Positive values never truncate to 0
 // so a fractional cap cannot silently disable enforcement.
-func runBudget() gloop.Budget {
-	r := configResolver()
+func runBudget() gloop.Budget { return runBudgetIn("") }
+
+// runBudgetIn is runBudget resolved against workspace dir's settings layers.
+func runBudgetIn(dir string) gloop.Budget {
+	r := configResolverFor(dir)
 	num := func(key string) float64 {
 		v, err := r.Get(key)
 		if err != nil {

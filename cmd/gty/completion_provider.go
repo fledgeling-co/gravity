@@ -118,8 +118,10 @@ type fileSnapshot struct {
 // WorkspaceFileIndex maintains a lock-free, pre-lowercased index of workspace
 // files and directories for sub-20ms fuzzy `@` completion (TUI-21, PERF-10).
 type WorkspaceFileIndex struct {
-	root string
-	snap atomic.Pointer[fileSnapshot]
+	root       string
+	snap       atomic.Pointer[fileSnapshot]
+	maxRegular int
+	maxIgnored int
 
 	refreshMu sync.Mutex
 }
@@ -192,8 +194,18 @@ func buildFileSnapshot(entries []WorkspaceFileEntry) *fileSnapshot {
 }
 
 // Refresh walks the workspace root, respects .gitignore and .gravityignore for
-// the default index, retains ignored paths for the `@@` index (always skipping
-// .git internals), and atomically swaps the snapshot.
+const (
+	// defaultMaxWorkspaceEntries bounds non-ignored indexed paths in RAM (PERF-8).
+	defaultMaxWorkspaceEntries = 20000
+	// defaultMaxIgnoredEntries bounds ignored-tree paths (e.g. node_modules,
+	// target, .venv) indexed for `@@` so monorepo vendor trees cannot blow RAM.
+	defaultMaxIgnoredEntries = 2000
+)
+
+// Refresh walks idx.root, loads .gitignore/.gravityignore, hides ignored paths
+// from the default index, retains ignored paths up to a bounded cap for the
+// `@@` index (always skipping .git internals), and atomically swaps the
+// snapshot.
 func (idx *WorkspaceFileIndex) Refresh(ctx context.Context) error {
 	if idx == nil || idx.root == "" {
 		return nil
@@ -201,8 +213,20 @@ func (idx *WorkspaceFileIndex) Refresh(ctx context.Context) error {
 	idx.refreshMu.Lock()
 	defer idx.refreshMu.Unlock()
 
+	maxRegular := idx.maxRegular
+	if maxRegular <= 0 {
+		maxRegular = defaultMaxWorkspaceEntries
+	}
+	maxIgnored := idx.maxIgnored
+	if maxIgnored <= 0 {
+		maxIgnored = defaultMaxIgnoredEntries
+	}
+
 	ign := loadRepoIgnorer(idx.root)
 	var entries []WorkspaceFileEntry
+	ignoredDirs := map[string]bool{}
+	regularCount := 0
+	ignoredCount := 0
 
 	err := filepath.WalkDir(idx.root, func(path string, d fs.DirEntry, walkErr error) error {
 		if ctx != nil && ctx.Err() != nil {
@@ -228,15 +252,32 @@ func (idx *WorkspaceFileIndex) Refresh(ctx context.Context) error {
 		}
 		relSlash := filepath.ToSlash(rel)
 		isDir := d.IsDir()
-		ignored := ign.Match(relSlash, isDir)
 
-		// Also check if any ancestor directory was ignored (since WalkDir keeps
-		// walking ignored dirs so `@@` can surface them, while capping runaway
-		// massive vendor trees only if ctx cancels).
-		if !ignored && strings.Contains(relSlash, "/") {
-			if ancestorIgnored(ign, relSlash) {
-				ignored = true
+		parentIgnored := false
+		if slash := strings.LastIndexByte(relSlash, '/'); slash > 0 {
+			parentIgnored = ignoredDirs[relSlash[:slash]]
+		}
+		ignored := parentIgnored || ign.Match(relSlash, isDir)
+		if isDir && ignored {
+			ignoredDirs[relSlash] = true
+		}
+
+		if ignored {
+			if ignoredCount >= maxIgnored {
+				if isDir || parentIgnored {
+					return filepath.SkipDir
+				}
+				return nil
 			}
+			ignoredCount++
+		} else {
+			if regularCount >= maxRegular {
+				if isDir {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			regularCount++
 		}
 
 		entries = append(entries, WorkspaceFileEntry{
@@ -369,15 +410,14 @@ func (idx *WorkspaceFileIndex) Match(prefix string, includeIgnored bool, limit i
 func fileToCompletionItem(f *indexedFile, includeIgnored bool, score int) tui.CompletionItem {
 	label := "@" + f.rel
 	insert := label
+	if includeIgnored && (f.ignored || f.isDir) {
+		insert = "@@" + f.rel
+	}
 	kind := tui.CompletionFile
 	desc := f.dir
 	if f.isDir {
 		label += "/"
-		if includeIgnored {
-			insert = "@@" + f.rel + "/"
-		} else {
-			insert = label
-		}
+		insert += "/"
 		kind = tui.CompletionDir
 		if desc == "" {
 			desc = "directory"
@@ -457,17 +497,6 @@ func loadRepoIgnorer(root string) *workspace.Ignorer {
 		lines = append(lines, strings.Split(string(data), "\n")...)
 	}
 	return workspace.NewIgnorer(lines...)
-}
-
-func ancestorIgnored(ign *workspace.Ignorer, relSlash string) bool {
-	for i := 0; i < len(relSlash); i++ {
-		if relSlash[i] == '/' {
-			if ign.Match(relSlash[:i], true) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // --- CompletionProvider implementation (TUI-20, TUI-21) ---------------------

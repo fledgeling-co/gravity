@@ -180,18 +180,18 @@ func TestCmdMCPManageFullLifecycle(t *testing.T) {
 		t.Fatal("status missing should fail")
 	}
 
-	// 9. get <name> prints full config, header refs, and live tools + token cost.
+	// 9. get <name> prints full config, header names (never values, SEC-2), and live tools + token cost.
 	out.Reset()
 	if code := cmdMCPManage(cli.Invocation{Group: "mcp", Command: "get", Positionals: []string{"docs"}}, &out); code != outcome.ExitDone {
 		t.Fatalf("get docs code=%d err=%q", code, stderr.String())
 	}
-	for _, want := range []string{"name:", "docs", "Authorization=Bearer ${MCP_LIVE_TOKEN}", "search_code", "schema tokens"} {
+	for _, want := range []string{"name:", "docs", "headers:       Authorization", "search_code", "schema tokens"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("get docs missing %q:\n%s", want, out.String())
 		}
 	}
-	if strings.Contains(out.String(), "live-secret") {
-		t.Fatalf("get docs leaked resolved secret:\n%s", out.String())
+	if strings.Contains(out.String(), "live-secret") || strings.Contains(out.String(), "Bearer ") {
+		t.Fatalf("get docs leaked header value:\n%s", out.String())
 	}
 
 	// 10. doctor passes (ok for docs & disabled, warn for pending project).

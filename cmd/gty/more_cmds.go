@@ -301,7 +301,7 @@ func (r *acpTurnRunner) runTurn(ctx context.Context, sessionID, cwd, promptText 
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	mode := runtime.PermissionMode(defaultPermission())
+	mode := runtime.PermissionMode(defaultPermissionIn(cwd))
 	store, _ := account.Load(accountsPath())
 	active, hasActive := account.Account{}, false
 	if store != nil {
@@ -311,7 +311,16 @@ func (r *acpTurnRunner) runTurn(ctx context.Context, sessionID, cwd, promptText 
 	if choice.Blocked != "" {
 		return "", fmt.Errorf("%s", choice.Blocked)
 	}
-	if selectedBackend != "gateway" && choice.Mode == account.Subscription && driveAgyEnabled() {
+	if zdrOnlyEnabledIn(cwd) {
+		gwURL, _, gwOpenAI := "", "", false
+		if selectedBackend == "gateway" {
+			gwURL, _, gwOpenAI = resolveGatewayEndpoint()
+		}
+		if err := checkZDRForBackend(true, selectedBackend, choice.Mode, gwURL, gwOpenAI); err != nil {
+			return "", err
+		}
+	}
+	if choice.Mode == account.Subscription && canDriveAgyIn(cwd, selectedBackend) {
 		r.mu.Lock()
 		ds := r.driveSess[sessionID]
 		if ds == nil {
@@ -331,11 +340,12 @@ func (r *acpTurnRunner) runTurn(ctx context.Context, sessionID, cwd, promptText 
 			if err != nil {
 				return "", err
 			}
-			sess, err := agydrive.Spawn(context.Background(), agyPath, "", false)
+			sess, err := agydrive.SpawnWithOptions(context.Background(), agyPath, "", false, agydrive.SpawnOptions{
+				OnPermission: agydrive.AllowOnly("gravity", coreToolNames()...),
+			})
 			if err != nil {
 				return "", err
 			}
-			sess.Client.OnPermission = agydrive.AllowOnly("gravity", coreToolNames()...)
 			if _, err := sess.Client.Initialize(ctx); err != nil {
 				_ = sess.Close()
 				return "", err
@@ -343,7 +353,7 @@ func (r *acpTurnRunner) runTurn(ctx context.Context, sessionID, cwd, promptText 
 			servers := []agydrive.MCPServer{{
 				Name:    "gravity",
 				Command: gtyPath,
-				Args:    []string{"__acp-tools", "--cwd", cwd, "--mode", string(mode)},
+				Args:    buildACPToolsArgs(cwd, string(mode), "", runAddDirs),
 			}}
 			sid, err := sess.Client.NewSession(ctx, cwd, servers, agydrive.ToolGuidance)
 			if err != nil {
@@ -353,11 +363,12 @@ func (r *acpTurnRunner) runTurn(ctx context.Context, sessionID, cwd, promptText 
 			ds.sess = sess
 			ds.remoteSID = sid
 		}
-		ds.sess.Client.OnUpdate = func(u agydrive.Update) {
+		ds.sess.Client.SetOnUpdate(func(u agydrive.Update) {
 			if u.Kind == "agent_message_chunk" && u.Text != "" {
 				emit("agent_message_chunk", u.Text)
 			}
-		}
+		})
+		defer ds.sess.Client.SetOnUpdate(nil)
 		res, err := ds.sess.Client.PromptFull(ctx, ds.remoteSID, promptText)
 		if err != nil {
 			return "", err
@@ -365,7 +376,7 @@ func (r *acpTurnRunner) runTurn(ctx context.Context, sessionID, cwd, promptText 
 		return res.StopReason, nil
 	}
 
-	l, env, code := prepareLoop(cwd, defaultModelID(), mode, selectedBackend)
+	l, env, code := prepareLoop(cwd, defaultModelIDIn(cwd), mode, selectedBackend)
 	if code != 0 {
 		return "", fmt.Errorf("failed to initialize Gravity runtime (exit %d)", code)
 	}

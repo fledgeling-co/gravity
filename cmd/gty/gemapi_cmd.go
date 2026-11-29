@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fledgeling-co/gravity/internal/account"
 	"github.com/fledgeling-co/gravity/internal/gemapi"
 	"github.com/fledgeling-co/gravity/internal/outcome"
 )
@@ -31,9 +32,30 @@ import (
 // and prints resume/status instructions carrying the interaction id if the run
 // times out or is interrupted.
 func cmdResearch(positionals []string, flags map[string]string, max bool, w io.Writer) int {
+	if !gemapiZDRAllowed(zdrOnlyEnabled(), os.Stderr) {
+		return outcome.ExitError
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return runResearchCmd(ctx, positionals, flags, max, w, os.Stderr, 0)
+}
+
+// gemapiZDRAllowed enforces MODEL-14 fail-closed for the Gemini API commands:
+// they call the Gemini Developer API on an api-key credential, which offers no
+// Zero Data Retention guarantee, so with ZDR on they refuse with
+// ZDR_UNAVAILABLE before any prompt or file leaves the machine.
+func gemapiZDRAllowed(zdr bool, errW io.Writer) bool {
+	if err := checkZDRForBackend(zdr, "", account.APIKey, "", false); err != nil {
+		fmt.Fprintln(errW, "gty:", err)
+		return false
+	}
+	return true
+}
+
+// signalContext is a context cancelled by SIGINT/SIGTERM, for the CLI entry
+// points of the Gemini API commands.
+func signalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
 func runResearchCmd(parent context.Context, positionals []string, flags map[string]string, max bool, w, errW io.Writer, pollInterval time.Duration) int {
@@ -137,13 +159,18 @@ func printResearchReport(rep gemapi.ResearchReport, w, errW io.Writer) int {
 // stored auth scrubbed. Without the CLI or a key it fails with a structured
 // error, never an install prompt.
 func cmdMedia(tool string, args []string, w io.Writer) int {
-	return runMediaCmd(tool, args, w, os.Stderr)
+	if !gemapiZDRAllowed(zdrOnlyEnabled(), os.Stderr) {
+		return outcome.ExitError
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	return runMediaCmd(ctx, tool, args, w, os.Stderr)
 }
 
-func runMediaCmd(tool string, args []string, w, errW io.Writer) int {
+func runMediaCmd(ctx context.Context, tool string, args []string, w, errW io.Writer) int {
 	apiKey := resolveAPIKey()
 	bin, _ := gemapi.CLIAvailable(os.Getenv("GEMINI_API_BIN"))
-	cmd, err := gemapi.SpawnMedia(bin, tool, apiKey, args)
+	cmd, err := gemapi.SpawnMediaContext(ctx, bin, tool, apiKey, args)
 	if err != nil {
 		fmt.Fprintln(errW, "gty:", err)
 		return outcome.ExitError
@@ -162,10 +189,15 @@ func runMediaCmd(tool string, args []string, w, errW io.Writer) int {
 // cmdAnalyze analyzes a local file (PDF, image, audio, video, CSV, text) via
 // the Gemini API (GAPI-1).
 func cmdAnalyze(positionals []string, flags map[string]string, w io.Writer) int {
-	return runAnalyzeCmd(positionals, flags, w, os.Stderr)
+	if !gemapiZDRAllowed(zdrOnlyEnabled(), os.Stderr) {
+		return outcome.ExitError
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	return runAnalyzeCmd(ctx, positionals, flags, w, os.Stderr)
 }
 
-func runAnalyzeCmd(positionals []string, flags map[string]string, w, errW io.Writer) int {
+func runAnalyzeCmd(parent context.Context, positionals []string, flags map[string]string, w, errW io.Writer) int {
 	if len(positionals) == 0 {
 		fmt.Fprintln(errW, `gty analyze: needs a file path, e.g. gty analyze diagram.png "describe the architecture"`)
 		return outcome.ExitUsage
@@ -177,7 +209,7 @@ func runAnalyzeCmd(positionals []string, flags map[string]string, w, errW io.Wri
 		fmt.Fprintln(errW, "gty analyze:", err)
 		return outcome.ExitError
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
 	out, err := gemapi.Analyze(ctx, nil, resolveAPIKey(), flags["model"], prompt, path, data)
 	if err != nil {
@@ -191,16 +223,21 @@ func runAnalyzeCmd(positionals []string, flags map[string]string, w, errW io.Wri
 // cmdImage generates an image via Gemini and writes it to --out or the session
 // media directory (GAPI-1, GAPI-5).
 func cmdImage(positionals []string, flags map[string]string, w io.Writer) int {
-	return runImageCmd(positionals, flags, w, os.Stderr)
+	if !gemapiZDRAllowed(zdrOnlyEnabled(), os.Stderr) {
+		return outcome.ExitError
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	return runImageCmd(ctx, positionals, flags, w, os.Stderr)
 }
 
-func runImageCmd(positionals []string, flags map[string]string, w, errW io.Writer) int {
+func runImageCmd(parent context.Context, positionals []string, flags map[string]string, w, errW io.Writer) int {
 	prompt := strings.TrimSpace(strings.Join(positionals, " "))
 	if prompt == "" {
 		fmt.Fprintln(errW, `gty image: needs a prompt, e.g. gty image "minimalist dark blueprint"`)
 		return outcome.ExitUsage
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
 	raw, mimeType, caption, err := gemapi.GenerateImage(ctx, nil, resolveAPIKey(), flags["model"], prompt)
 	if err != nil {
@@ -215,21 +252,55 @@ func runImageCmd(positionals []string, flags map[string]string, w, errW io.Write
 		} else if strings.Contains(mimeType, "webp") {
 			ext = ".webp"
 		}
-		dst = gemapi.MediaOutputPath(os.TempDir(), "image", fmt.Sprintf("image-%d%s", time.Now().Unix(), ext))
-	}
-	if err := os.MkdirAll(dstDir(dst), 0o700); err != nil {
-		fmt.Fprintln(errW, "gty image:", err)
-		return outcome.ExitError
-	}
-	if err := os.WriteFile(dst, raw, 0o600); err != nil {
-		fmt.Fprintln(errW, "gty image:", err)
-		return outcome.ExitError
+		// CWE-377: an unpredictable, exclusively-created (O_EXCL, 0600) file in a
+		// private 0700 directory, never a guessable timestamp path in shared /tmp.
+		path, werr := writeExclusiveTemp("gravity-image-*", "image-*"+ext, raw)
+		if werr != nil {
+			fmt.Fprintln(errW, "gty image:", werr)
+			return outcome.ExitError
+		}
+		dst = path
+	} else {
+		if err := os.MkdirAll(dstDir(dst), 0o700); err != nil {
+			fmt.Fprintln(errW, "gty image:", err)
+			return outcome.ExitError
+		}
+		if err := os.WriteFile(dst, raw, 0o600); err != nil {
+			fmt.Fprintln(errW, "gty image:", err)
+			return outcome.ExitError
+		}
 	}
 	fmt.Fprintf(w, "%s (%s, %d bytes)\n", dst, mimeType, len(raw))
 	if caption != "" {
 		fmt.Fprintln(w, caption)
 	}
 	return outcome.ExitDone
+}
+
+// writeExclusiveTemp writes data to a new file named by filePattern inside a
+// fresh private directory (os.MkdirTemp, 0700) under os.TempDir(), created with
+// O_CREATE|O_EXCL at 0600 (os.CreateTemp), so no other local user can
+// pre-create or symlink the path, and concurrent runs never collide.
+func writeExclusiveTemp(dirPattern, filePattern string, data []byte) (string, error) {
+	dir, err := os.MkdirTemp("", dirPattern)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(dir, filePattern)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	return f.Name(), nil
 }
 
 func dstDir(path string) string {
@@ -242,11 +313,16 @@ func dstDir(path string) string {
 
 // cmdFiles lists or deletes files uploaded to the Gemini Files API (GAPI-1).
 func cmdFiles(command string, positionals []string, w io.Writer) int {
-	return runFilesCmd(command, positionals, w, os.Stderr)
+	if !gemapiZDRAllowed(zdrOnlyEnabled(), os.Stderr) {
+		return outcome.ExitError
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	return runFilesCmd(ctx, command, positionals, w, os.Stderr)
 }
 
-func runFilesCmd(command string, positionals []string, w, errW io.Writer) int {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+func runFilesCmd(parent context.Context, command string, positionals []string, w, errW io.Writer) int {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	switch command {
 	case "list", "":
@@ -283,6 +359,9 @@ func runFilesCmd(command string, positionals []string, w, errW io.Writer) int {
 // cmdAgent manages Interactions API managed-agent resources (GAPI-4):
 // `gty agent run|status|cancel|list|get|delete ...`
 func cmdAgent(command string, positionals []string, flags map[string]string, w io.Writer) int {
+	if command != "" && !gemapiZDRAllowed(zdrOnlyEnabled(), os.Stderr) {
+		return outcome.ExitError
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	switch command {

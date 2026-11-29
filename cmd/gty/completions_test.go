@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
+	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -76,22 +79,28 @@ func TestCompletionScriptsPassShellSyntaxChecks(t *testing.T) {
 		required bool
 	}{
 		{"bash", "bash", []string{"-n"}, true},
-		{"zsh", "zsh", []string{"-n"}, true},
+		{"zsh", "zsh", []string{"-n"}, goruntime.GOOS == "darwin"},
 		{"fish", "fish", []string{"-n"}, false},
 	}
 
 	for _, tc := range checks {
 		t.Run(tc.shell, func(t *testing.T) {
+			script, err := GenerateCompletion(tc.shell)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Always verify structural shell framing regardless of installed shell binaries.
+			if tc.shell == "zsh" {
+				if !strings.Contains(script, "#compdef gty") || !strings.Contains(script, "compdef _gty gty") {
+					t.Fatalf("zsh completion missing #compdef / compdef framing")
+				}
+			}
 			binPath, err := exec.LookPath(tc.bin)
 			if err != nil {
 				if tc.required {
 					t.Fatalf("%s binary not found in PATH: %v", tc.bin, err)
 				}
 				t.Skipf("%s not installed; skipping syntax check", tc.bin)
-			}
-			script, err := GenerateCompletion(tc.shell)
-			if err != nil {
-				t.Fatal(err)
 			}
 			cmd := exec.Command(binPath, tc.args...)
 			cmd.Stdin = strings.NewReader(script)
@@ -100,5 +109,42 @@ func TestCompletionScriptsPassShellSyntaxChecks(t *testing.T) {
 				t.Fatalf("%s %v failed: %v\noutput:\n%s\nscript:\n%s", tc.bin, tc.args, err, out, script)
 			}
 		})
+	}
+}
+
+func TestBashCompletionNoCommandSubstitutionInjection_B7_006(t *testing.T) {
+	script, err := GenerateCompletion("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(script, `compgen -W "$(_gty_`) {
+		t.Fatalf("bash completion still embeds dynamic output in compgen -W:\n%s", script)
+	}
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	marker := filepath.Join(t.TempDir(), "pwned")
+	// Source the generated completion, override _gty_profiles/_gty_sessions/_gty_models
+	// with a malicious $(touch <marker>) payload, and run _gty_complete.
+	harness := script + "\n" +
+		"_gty_profiles() { printf '%s\\n' '$(touch " + marker + ")' 'safe-profile'; }\n" +
+		"_gty_sessions() { printf '%s\\n' '$(touch " + marker + ")' 'sess-1'; }\n" +
+		"_gty_models() { printf '%s\\n' '$(touch " + marker + ")' 'gemini-4-argon'; }\n" +
+		"COMP_WORDS=(gty --config '')\nCOMP_CWORD=2\n_gty_complete\n" +
+		"printf 'PROFILES:%s\\n' \"${COMPREPLY[*]}\"\n" +
+		"COMP_WORDS=(gty -r '')\nCOMP_CWORD=2\n_gty_complete\n" +
+		"COMP_WORDS=(gty --model '')\nCOMP_CWORD=2\n_gty_complete\n" +
+		"COMP_WORDS=(gty sessions resume '')\nCOMP_CWORD=3\n_gty_complete\n"
+	cmd := exec.Command(bashPath, "-c", harness)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bash completion execution failed: %v\n%s", err, out)
+	}
+	if _, statErr := os.Stat(marker); statErr == nil {
+		t.Fatalf("command substitution inside completion output EXECUTED (created %s)!", marker)
+	}
+	if !strings.Contains(string(out), "safe-profile") {
+		t.Fatalf("expected safe-profile in COMPREPLY, got:\n%s", out)
 	}
 }

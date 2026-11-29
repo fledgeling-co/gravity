@@ -62,7 +62,7 @@ func TopFlagSpecs() []TopFlagSpec {
 		{Long: "fast", Help: "Prefer fast/low-latency model routing"},
 		{Long: "zdr", Help: "Enforce Zero Data Retention routing (fail closed)"},
 		{Long: "config", TakesArg: true, Help: "Named configuration profile for this command"},
-		{Long: "verbosity", TakesArg: true, Values: []string{"debug", "info", "warn", "error"}, Help: "Diagnostic log level"},
+		{Long: "verbosity", TakesArg: true, Values: verbosityValues, Help: "Diagnostic log level"},
 		{Long: "log-file", TakesArg: true, Help: "Write redacted JSONL diagnostics to path"},
 		{Long: "review", Help: "Run a read-only diff review pass after a passing run"},
 		{Long: "attempts", TakesArg: true, Help: "Run N independent attempts (1..5)"},
@@ -190,6 +190,16 @@ func ParseTopFlags(args []string) (TopFlags, error) {
 				f.Format = v
 				f.Rest = append(f.Rest, "--format="+v)
 				continue
+			}
+			if !subEndOfFlags {
+				forwarded, ok, err := f.applyTrailingGlobal(a, &i, nextVal)
+				if err != nil {
+					return f, err
+				}
+				if ok {
+					f.Rest = append(f.Rest, forwarded)
+					continue
+				}
 			}
 			f.Rest = append(f.Rest, a)
 			continue
@@ -438,7 +448,7 @@ func ParseTopFlags(args []string) (TopFlags, error) {
 			if err != nil {
 				return f, err
 			}
-			f.Verbosity = v
+			f.Verbosity = normalizeVerbosity(v)
 		case a == "--log-file" || strings.HasPrefix(a, "--log-file="):
 			v, err := flagValue(a, &i, nextVal)
 			if err != nil {
@@ -553,8 +563,8 @@ func (f TopFlags) Validate() error {
 	if f.Theme != "" && f.Theme != "auto" && f.Theme != "light" && f.Theme != "dark" {
 		return fmt.Errorf("unknown --theme %q (use auto, light or dark)", f.Theme)
 	}
-	if f.Verbosity != "" && f.Verbosity != "debug" && f.Verbosity != "info" && f.Verbosity != "warn" && f.Verbosity != "error" {
-		return fmt.Errorf("unknown --verbosity %q (use debug, info, warn or error)", f.Verbosity)
+	if f.Verbosity != "" && !validVerbosity(f.Verbosity) {
+		return fmt.Errorf("unknown --verbosity %q (use debug, info, warn, warning, error or none)", f.Verbosity)
 	}
 	if f.NoSandbox && f.HostIsSandboxed {
 		return fmt.Errorf("cannot combine --no-sandbox with --host-is-sandboxed")
@@ -571,6 +581,91 @@ func (f TopFlags) Validate() error {
 		}
 	}
 	return nil
+}
+
+// verbosityValues are the --verbosity spellings accepted on the command line;
+// "warn" is an alias normalised to diag's canonical "warning".
+var verbosityValues = []string{"debug", "info", "warn", "warning", "error", "none"}
+
+// normalizeVerbosity maps CLI aliases onto the level names diag.ParseLevel
+// accepts, so every value Validate admits also opens the diagnostic log.
+func normalizeVerbosity(v string) string {
+	if strings.TrimSpace(v) == "warn" {
+		return "warning"
+	}
+	return strings.TrimSpace(v)
+}
+
+func validVerbosity(v string) bool {
+	for _, ok := range verbosityValues {
+		if v == ok {
+			return true
+		}
+	}
+	return false
+}
+
+// applyTrailingGlobal recognises a global flag written after a subcommand
+// (`gty config set k v --config=work`, `gty mcp status --no-sandbox`), records
+// it on f exactly as the pre-subcommand parse would, and returns the canonical
+// `--name=value` token to forward to the subcommand's cli.Parse (which reads
+// a space-separated value as a positional). ok is false for any other token.
+func (f *TopFlags) applyTrailingGlobal(a string, i *int, nextVal func(string, *int) (string, error)) (string, bool, error) {
+	valueFlag := func(name string) (string, bool, error) {
+		if a != "--"+name && !strings.HasPrefix(a, "--"+name+"=") {
+			return "", false, nil
+		}
+		v, err := flagValue(a, i, nextVal)
+		if err != nil {
+			return "", true, err
+		}
+		if strings.TrimSpace(v) == "" {
+			return "", true, fmt.Errorf("--%s cannot be empty", name)
+		}
+		return v, true, nil
+	}
+	for _, name := range []string{"config", "verbosity", "log-file", "backend"} {
+		v, ok, err := valueFlag(name)
+		if err != nil {
+			return "", true, err
+		}
+		if !ok {
+			continue
+		}
+		switch name {
+		case "config":
+			f.Config = v
+		case "verbosity":
+			v = normalizeVerbosity(v)
+			f.Verbosity = v
+		case "log-file":
+			f.LogFile = v
+		case "backend":
+			f.Backend = v
+		}
+		return "--" + name + "=" + v, true, nil
+	}
+	switch a {
+	case "--no-sandbox":
+		f.NoSandbox = true
+		f.FlagLayer["sandbox.mode"] = "none"
+		return a, true, nil
+	case "--host-is-sandboxed":
+		f.HostIsSandboxed = true
+		f.FlagLayer["sandbox.mode"] = "host"
+		return a, true, nil
+	case "--zdr":
+		b := true
+		f.ZDR = &b
+		f.FlagLayer["routing.zdr_only"] = "true"
+		return a, true, nil
+	case "--no-zdr":
+		b := false
+		f.ZDR = &b
+		f.FlagLayer["routing.zdr_only"] = "false"
+		return a, true, nil
+	}
+	return "", false, nil
 }
 
 func isSubcommandToken(tok string) bool {

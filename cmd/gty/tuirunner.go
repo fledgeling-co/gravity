@@ -1,21 +1,17 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/fledgeling-co/gravity/internal/codemode"
 	"github.com/fledgeling-co/gravity/internal/config"
-	"github.com/fledgeling-co/gravity/internal/ctx"
 	"github.com/fledgeling-co/gravity/internal/edit"
 	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/policy"
-	"github.com/fledgeling-co/gravity/internal/prompt"
 	"github.com/fledgeling-co/gravity/internal/runtime"
 	"github.com/fledgeling-co/gravity/internal/tui"
 	"github.com/fledgeling-co/gravity/internal/workspace"
@@ -35,177 +31,10 @@ type tuiSettings struct {
 	checkZDR           func() error
 }
 
+// tuiRunner adapts the canonical tuiTurnController to the legacy tui.Runner
+// signature so tests and callers share one loop-wiring implementation.
 func tuiRunner(cwd string, newTransport func(id string, allowExternal bool) (model.Transport, error), mcpEnv *runtime.Environment, failover func(error) (model.Transport, string), set tuiSettings, convo *tuiConvo) tui.Runner {
-	tuiSession, _ := startSession(cwd)
-	convo.setSession(tuiSession) // save the conversation for resume (TUI-15), closing any prior session
-	var (
-		envOnce sync.Once
-		tuiEnv  string
-	)
-	reg := model.NewRegistry()
-	return func(rctx context.Context, promptText string) <-chan tui.SessionEvent {
-		envOnce.Do(func() { tuiEnv = envSnapshot(cwd) }) // lazy so TUI frame 1 is not stalled by a shell subprocess (PERF-1, LOOP-7)
-		ch := make(chan tui.SessionEvent, 64)
-		mode := runtime.PermissionMode(set.mode())
-		modelID := set.model()
-		think := model.ThinkingLevel(set.think())
-		if set.zdr != nil && set.zdr() && set.checkZDR != nil {
-			if zerr := set.checkZDR(); zerr != nil {
-				go func() { ch <- tui.EvErr{Err: zerr}; close(ch) }()
-				return ch
-			}
-		}
-		if set.fast != nil && set.fast() {
-			modelID, think = resolveFastRouting(modelID, think, true)
-		}
-		// Rebuild the transport for the current model and mode, so /model applies and
-		// a switch to plan drops the server-side web tools (TOOL-3, §12.2).
-		transport, terr := newTransport(modelID, mode.AllowsExternalTools())
-		if terr != nil {
-			go func() { ch <- tui.EvErr{Err: terr}; close(ch) }()
-			return ch
-		}
-		l, err := runtime.AssembleLoop(cwd, transport, prompt.Assemble(false), modelID, applyAccountCeiling(runBudget(), loadAccounts())) // LOOP-4, AUTH-14
-		if err != nil {
-			go func() { ch <- tui.EvErr{Err: err}; close(ch) }()
-			return ch
-		}
-		l.Mode = mode // the mode the user chose (TUI-11)
-		configureRun(l, runSurface(mcpEnv, modelID), modelID, false)
-		applySandbox(l.Exec)               // sandbox.mode (SBX-5)
-		l.Thinking = think                 // the thinking level the user chose (MODEL-5 / MODEL-14)
-		l.Logger = diagLog                 // diagnostic log (LOG-1)
-		l.Exec.Redactor = redactorFor(cwd) // WS-6/SEC-2: one redaction path
-		l.Exec.Rescan = secretRescan(cwd)
-		l.Exec.GemAPIKey = resolveAPIKey() // GAPI-2
-		l.Exec.GemAPIBin = os.Getenv("GEMINI_API_BIN")
-		curSess, curSessID := convo.activeSession()
-		if curSess != nil {
-			l.Exec.SessionDir = curSess.Dir
-		}
-		l.Policy = loadPolicy(cwd)            // POL-1
-		l.Exec.Network = networkFor(l.Policy) // SBX-4: host allowlist via the loopback proxy
-		if revMode := autoReviewerMode(); revMode != "false" {
-			l.Reviewer = runtime.ModelReviewer(transport, modelID) // POL-3
-			l.ReviewAll = revMode == "all"
-		}
-		hist, editHist, turn := convo.begin()
-		l.History = hist            // continue the conversation (SESS-1)
-		l.Exec.Edit.Hist = editHist // record edits so /rewind can undo them (EDIT-10)
-		l.Exec.Edit.Turn = turn
-		// The edit tracker persists across prompts, so a file read on one turn may be
-		// edited on the next without a re-read (EDIT-1 still catches a change on disk).
-		convo.shareTracker(l)
-		l.Session, l.SessionID = curSess, curSessID
-		l.EnvSnapshot = tuiEnv    // turn-0 environment context (LOOP-7)
-		l.Exec.LSP = lspServers() // EDIT-8/11
-		wave2Close, werr := wireWave2Loop(l, cwd, convo.getExtraDirs(), convo.getLSPPool())
-		if werr != nil {
-			go func() { ch <- tui.EvErr{Err: werr}; close(ch) }()
-			return ch
-		}
-		if mcpEnv != nil {
-			mcpEnv.ApplyTo(l)
-		}
-		if delegationEnabled() {
-			l.Delegate = makeDelegate(transport, cwd, modelID, l.Mode, l.Hooks, l.Limiter) // AGENT-1/2/4
-		}
-		if failover != nil {
-			l.Failover = failover
-		}
-
-		tr := &turnTracker{ws: l.Exec.WS, multiWS: l.Exec.MultiWS, before: map[string]string{}, pending: map[string]string{}}
-		price, priced := model.Price{}, false
-		if md, ok := reg.Get(modelID); ok {
-			price, priced = md.Price, true
-		}
-		budget := l.ViewBudget
-		if budget == 0 {
-			budget = ctx.DefaultViewBudgetTokens
-		}
-
-		sendEv := func(ev tui.SessionEvent) bool {
-			select {
-			case ch <- ev:
-				return true
-			case <-rctx.Done():
-				return false
-			}
-		}
-
-		// Approval bridges to the UI (TUI-10): the loop blocks until the user answers
-		// or the turn context is cancelled so a cancelled prompt never leaks a goroutine.
-		l.Approve = func(call model.FunctionCall) bool {
-			reply := make(chan tui.ApprovalDecision, 1)
-			ev := tui.EvApproval{Tool: call.Name, Destructive: destructiveCall(call), Reply: reply}
-			if _, label, ok := narrowRule(call); ok {
-				ev.Rule = label
-			}
-			populateApprovalEvent(&ev, call, cwd, tr)
-			if !sendEv(ev) {
-				return false
-			}
-			var d tui.ApprovalDecision
-			select {
-			case d = <-reply:
-			case <-rctx.Done():
-				return false
-			}
-			if d == tui.ApproveAndRule {
-				if err := addAllowRule(call); err != nil {
-					sendEv(tui.EvText{Text: "\n(could not write the allow rule: " + err.Error() + ")\n"})
-				}
-			}
-			return d != tui.Decline
-		}
-		l.OnText = func(s string) { sendEv(tui.EvText{Text: s}) }
-		l.OnToolStart = func(c model.FunctionCall) {
-			tr.snapshot(c)
-			sendEv(tui.EvToolStart{Name: c.Name, Args: c.Args})
-		}
-		l.OnToolResult = func(c model.FunctionCall, res runtime.ToolResult, d time.Duration) {
-			sendEv(tui.EvTool{Name: c.Name, Args: c.Args, Output: res.Output, IsError: res.IsError, Dur: d,
-				Diff: tr.diff(c, res)})
-			tr.note(c, res)
-		}
-		l.OnUsage = func(u model.Usage) {
-			convo.recordUsage(u.InputTokens, u.CachedInputTokens)
-			ev := tui.EvUsage{
-				Tokens:            u.Total(),
-				InputTokens:       u.InputTokens,
-				CachedInputTokens: u.CachedInputTokens,
-				ContextPct:        u.InputTokens * 100 / budget,
-			}
-			if priced {
-				ev.Cost, ev.Priced = u.Cost(price), true
-			}
-			sendEv(ev)
-		}
-		l.OnRetry = func(ev model.RetryEvent) {
-			sendEv(tui.EvRetry{Attempt: ev.Attempt, Max: ev.Max, Status: ev.Status, Delay: ev.Delay, Message: ev.Message})
-		}
-		go func() {
-			defer wave2Close()
-			defer close(ch)
-			res, runErr := l.Run(rctx, promptText)
-			convo.commit(l.History) // retain the exchange for the next prompt and /rewind
-			// Deliver terminal events directly without racing <-rctx.Done(): when Esc
-			// or Ctrl+C cancels rctx, a select against rctx.Done() would drop EvErr
-			// ~50% of the time and leave the TUI wedged in running state.
-			if runErr != nil {
-				ch <- tui.EvErr{Err: runErr}
-				return
-			}
-			if res.Err != nil { // an error outcome with its structured cause (ERR-4), or an interruption
-				ch <- tui.EvErr{Err: res.Err}
-				return
-			}
-			files, added, removed := tr.totals()
-			ch <- tui.EvDone{Outcome: string(res.Outcome), Reason: res.Reason, Text: res.Text,
-				Tokens: res.Usage.Total(), Verified: tr.verified, Files: files, Added: added, Removed: removed}
-		}()
-		return ch
-	}
+	return newTUITurnController(cwd, newTransport, mcpEnv, failover, set, convo).Start
 }
 
 func argOf(c model.FunctionCall, k string) string {

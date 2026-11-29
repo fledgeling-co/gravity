@@ -195,7 +195,7 @@ func TestMediaAndVoiceConfigWiring(t *testing.T) {
 	}
 
 	// Disabled voice service fails closed with VOICE_UNAVAILABLE.
-	disabledSvc := NewVoiceServiceFromConfig(r, "AIzaSyFakeKey1234567890123456789012345", "")
+	disabledSvc := NewVoiceServiceFromConfig(r, "AIzaSyFakeKey1234567890123456789012345", "", nil, nil)
 	assertAttachErrReason(t, disabledSvc.Available(), errs.ReasonVoiceUnavailable)
 	_, err := disabledSvc.Transcribe(context.Background(), "/tmp/nonexistent.wav")
 	assertAttachErrReason(t, err, errs.ReasonVoiceUnavailable)
@@ -205,7 +205,7 @@ func TestMediaAndVoiceConfigWiring(t *testing.T) {
 	if !VoiceEnabledFromResolver(r) {
 		t.Fatal("user opt-in voice.enabled=true did not take effect")
 	}
-	enabledSvc := NewVoiceServiceFromConfig(r, "AIzaSyFakeKey1234567890123456789012345", "gemini-2.5-flash")
+	enabledSvc := NewVoiceServiceFromConfig(r, "AIzaSyFakeKey1234567890123456789012345", "gemini-2.5-flash", nil, nil)
 	if !enabledSvc.Enabled() {
 		t.Fatal("expected enabled voice service after user opt-in")
 	}
@@ -228,7 +228,7 @@ func TestVoiceServiceHonoursGravityAPIHost(t *testing.T) {
 
 	r := config.New().WithEnv(func(string) string { return "" })
 	r.SetUser("voice.enabled", "true")
-	svc := NewVoiceServiceFromConfig(r, "AIzaSyFakeKey1234567890123456789012345", "gemini-2.5-flash")
+	svc := NewVoiceServiceFromConfig(r, "AIzaSyFakeKey1234567890123456789012345", "gemini-2.5-flash", nil, nil)
 
 	wav := make([]byte, 48)
 	copy(wav[0:4], "RIFF")
