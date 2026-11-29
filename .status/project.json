@@ -1,13 +1,13 @@
 {
   "project": "gravity",
-  "updated": "2026-11-29T10:28:00+11:00",
+  "updated": "2026-11-29T17:15:00+11:00",
   "verdict": {
     "token": "done",
-    "number": "34 of 34",
-    "unit": "v0.2.0 GA complete (211/211 v1 + 44/44 v2; 49/49 -race; 51/51 PTY shots; 0 govulncheck vulns)",
-    "headline": "v0.2.0 completes all 44 PRD v2.0 requirements across Waves 0–3 + Final Closing Waves on top of 211/211 v1.0 requirements (255/255 traced in docs/traceability.md) plus 11 fixes verified across 3 live direct Gemini API + real-PTY TUI passes, while holding a 14 MiB static Go binary, ~20 MiB idle RSS in 1 OS process, ~7 ms startup, ~40–45 ms first interactive frame, and 202 µs p95 / and @ completion (PERF-10). Full scripts/gate.sh green: 49/49 -race pkgs (incl. 12/12 TestBinaryV2 E2E), 0 staticcheck, 0 govulncheck vulns (go 1.26.11), prd-gate 211/211, prd-v2-gate 44/44, and 51/51 real-PTY tui-shots.",
-    "run_label": "v0.2.0 GA — PRD v2.0 complete, live Gemini API verified, full gate green (51/51 PTY shots, 0 govulncheck vulns)",
-    "head_sha": "c4fe1ce"
+    "number": "37 of 37",
+    "unit": "v0.2.1 complete (146 audit findings closed; 211/211 v1 + 44/44 v2; 52/52 -race; 51/51 PTY shots; 0 govulncheck vulns)",
+    "headline": "v0.2.1 closes all 146 confirmed findings from the full-codebase deep security and code-hygiene audit across 8 remediation waves + cross-wave cleanup (Security Core/Sandbox/Policy/Workspace, Auth/Model/API/AgyDrive, MCP/Hooks/Plugins/Config, Edit/Ctx/Session/Git/Daemon/Schedule/Voice, Runtime/ACP/CodeMode/Shell, TUI/Theme/Strings/Usage, CLI cmd/gty, and CI/Release/Scripts/Atomic Writes via internal/fsutil). Full scripts/gate.sh green: 52/52 -race pkgs (incl. 12/12 TestBinaryV2 E2E), 0 staticcheck, 0 govulncheck vulns (go 1.26.11), prd-gate 211/211, prd-v2-gate 44/44, perf-check PASS, and 51/51 real-PTY tui-shots.",
+    "run_label": "v0.2.1 — full-codebase security hardening & code hygiene (146 findings closed, 52/52 -race, 51/51 PTY shots, 0 govulncheck vulns)",
+    "head_sha": "546771c"
   },
   "tasks": [
     {
@@ -315,6 +315,33 @@
       "outcome": "done",
       "version": "c4fe1ce",
       "note": "bumped version to 0.2.0 across cmd/gty/main.go, internal/mcp/client.go, and eval/harbor/gravity-acp.json; added CHANGELOG.md covering all PRD v2.0 capabilities + 11 live-test fixes; thoroughly updated README.md (all 35 CLI groups, flags, 49 slash commands, MCP/plugins/skills/migrate, worktrees//diff/--add-dir, LSP, /memory & /init, /fast & /zdr, OpenAI/OpenRouter gateway, MM-1 + /voice, --bg & /agents, /vim, code_mode_exec, /schedule, completions, update, default gemini-4-argon); synced CLAUDE.md, docs/PRD-v2.md, docs/comparisons.md, docs/wiring-status.md, .status/project.json, and STATUS.html"
+    },
+    {
+      "id": "Deep audit Wave A",
+      "title": "Remediate 74 Wave A security & hygiene findings across 4 core domain packets",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "a6518b6",
+      "note": "closed wA-1 Security Core (policy AST/escape/guardrails/Merge, sandbox --/SSRF/proxy/Lstat, workspace dangling-symlink/O_NONBLOCK/dotenv, untrusted/redact/keyring/errs), wA-2 Auth/Model/API/AgyDrive (TOS failover, SEC-1, TokenContext, HTTPS/SSE/gateway/Retry-After, agydrive sync/IPC, SpawnMediaContext, Plan validation), wA-3 MCP/Hooks/Plugins/Config (fail-closed hook sandboxing + API key strip, MCP keyring/OAuth/SSRF/8MiB cap, git transport allowlist, symlink/ReadDenied across skills/commands/migrate, config bounds/XDG), and wA-4 Edit/Ctx/Session/Git/Daemon/Schedule/Voice (DiscoverInstructions repo+symlink+ReadDenied bounds, session redaction/UTF-8, hardened git runner, LSP fail-closed sandbox, daemon flock PID safety)"
+    },
+    {
+      "id": "Deep audit Wave B",
+      "title": "Remediate 72 Wave B runtime, TUI, CLI, CI & atomic-write findings across 4 packets",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "584282d",
+      "note": "closed wB-5 Runtime/ACP/CodeMode/Shell (media tool Seatbelt+proxy, SBX-3 ReadDenied, Code Mode POL-3 + RPC limits, mcp_invoke policy, lazyConn singleflight, bounded shell/JobManager, Draft-7 schema, serialized ACP), wB-6 TUI/Theme/Strings/Usage (unified internal/tui/termsafe sanitizer, session-switch resets, async I/O tea.Cmds, /mcp trust confirm hardening, live strings/usage wiring), wB-7 CLI cmd/gty (sandboxed eval/envSnapshot, fail-closed ZDR & policy, redaction, safe bash completions, subagent ceilings/disallowed-tools, driven-agy race/deadlock fixes, darwin_all update), and wB-8 CI/Release/Scripts/Hygiene (internal/fsutil atomic writes, zsh on ubuntu CI, hardened release/codesign/DMG/perf/tui-shots scripts)"
+    },
+    {
+      "id": "v0.2.1 release",
+      "title": "Final cross-wave cleanup, version bump to 0.2.1, CHANGELOG & full gate verification",
+      "origin": "planned",
+      "stage": "being checked",
+      "outcome": "done",
+      "version": "546771c",
+      "note": "unexported plan.Plan.items (b2-018) and agydrive.Client.onUpdate/onPermission (b2-005); wired internal/fsutil atomic writes into cmd/gty/update.go and internal/tui/composer.go (b8-012); pruned zero-caller dead exports DetectSandbox, LoadMCPExported, AttachInvokedSkills (b8-017); bumped version to 0.2.1 across cmd/gty/main.go, internal/mcp/client.go, eval/harbor/gravity-acp.json, and CLAUDE.md; updated CHANGELOG.md, .status/project.json, and STATUS.html; full scripts/gate.sh green (52/52 -race, 211/211 v1, 44/44 v2, 0 govulncheck, perf-check PASS, 51/51 tui-shots)"
     }
   ],
   "gates": [
@@ -322,7 +349,7 @@
       "name": "Build, vet, staticcheck & gofmt",
       "command": "go build ./... && go vet ./... && staticcheck@v0.8.2 ./... && gofmt -l cmd internal",
       "exit_code": 0,
-      "counts": "49/49",
+      "counts": "52/52",
       "state": "done",
       "kind": "types"
     },
@@ -330,7 +357,7 @@
       "name": "Uncached race tests (incl. 12/12 TestBinaryV2 E2E)",
       "command": "go test -race -count=1 -p 4 ./...",
       "exit_code": 0,
-      "counts": "49/49",
+      "counts": "52/52",
       "state": "done",
       "kind": "tests"
     },
@@ -352,9 +379,9 @@
     },
     {
       "name": "Vulnerability scan (govulncheck, go 1.26.11)",
-      "command": "go run golang.org/x/vuln/cmd/govulncheck@latest ./... (0 vulnerabilities)",
+      "command": "go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./... (0 vulnerabilities)",
       "exit_code": 0,
-      "counts": "49/49",
+      "counts": "52/52",
       "state": "done",
       "kind": "security"
     },
@@ -450,7 +477,7 @@
     {
       "path": "CHANGELOG.md",
       "kind": "md",
-      "contains": "Release notes for v0.2.0 GA (all 44 PRD v2.0 capabilities across Waves 0–3, Go 1.26.11 with 0 govulncheck vulns, unified gemini-4-argon default, and 11 live Gemini API + real-PTY TUI fixes) plus v0.1.0-rc1/rc2 history.",
+      "contains": "Release notes for v0.2.1 (full-codebase deep security hardening & code hygiene audit: 146 confirmed findings resolved across 8 remediation waves, internal/fsutil atomic writes, internal/tui/termsafe, 52/52 -race, 51/51 PTY shots, 0 govulncheck vulns) plus v0.2.0 GA and v0.1.0-rc1/rc2 history.",
       "open_first": true
     },
     {
