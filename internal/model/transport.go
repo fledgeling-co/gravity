@@ -104,6 +104,7 @@ func DecodeSSE(ctx context.Context, body io.Reader, unwrapResponse bool) <-chan 
 		defer close(out)
 		sc := bufio.NewScanner(body)
 		sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024) // SSE events can be large
+		sawFinish := false
 		for sc.Scan() {
 			line := sc.Text()
 			if !strings.HasPrefix(line, "data:") {
@@ -136,11 +137,12 @@ func DecodeSSE(ctx context.Context, body io.Reader, unwrapResponse bool) <-chan 
 				return
 			}
 			if gc.PromptFeedback != nil && gc.PromptFeedback.BlockReason != "" {
-				msg := strings.TrimSpace(gc.PromptFeedback.BlockReasonMessage)
+				reason := sanitizeForTerminal(gc.PromptFeedback.BlockReason)
+				msg := sanitizeForTerminal(gc.PromptFeedback.BlockReasonMessage)
 				if msg != "" {
-					send(ctx, out, StreamEvent{Err: fmt.Errorf("prompt blocked (%s): %s", gc.PromptFeedback.BlockReason, msg)})
+					send(ctx, out, StreamEvent{Err: fmt.Errorf("prompt blocked (%s): %s", reason, msg)})
 				} else {
-					send(ctx, out, StreamEvent{Err: fmt.Errorf("prompt blocked (%s)", gc.PromptFeedback.BlockReason)})
+					send(ctx, out, StreamEvent{Err: fmt.Errorf("prompt blocked (%s)", reason)})
 				}
 				return
 			}
@@ -148,6 +150,9 @@ func DecodeSSE(ctx context.Context, body io.Reader, unwrapResponse bool) <-chan 
 			if len(gc.Candidates) > 0 {
 				ev.Parts = gc.Candidates[0].Content.Parts
 				ev.FinishReason = gc.Candidates[0].FinishReason
+				if ev.FinishReason != "" {
+					sawFinish = true
+				}
 			}
 			if gc.UsageMetadata != nil {
 				ev.Usage = &Usage{
@@ -163,6 +168,13 @@ func DecodeSSE(ctx context.Context, body io.Reader, unwrapResponse bool) <-chan 
 		}
 		if err := sc.Err(); err != nil {
 			send(ctx, out, StreamEvent{Err: err})
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if !sawFinish {
+			send(ctx, out, StreamEvent{Err: fmt.Errorf("gemini stream truncated before finishReason")})
 		}
 	}()
 	return out
@@ -202,6 +214,9 @@ type HTTPTransport struct {
 // (MODEL-8); an error mid-stream is not, because part of the reply has already
 // been delivered.
 func (t *HTTPTransport) Stream(ctx context.Context, r Request) (<-chan StreamEvent, error) {
+	if strings.TrimSpace(t.URL) == "" {
+		return nil, fmt.Errorf("model transport: empty or invalid endpoint URL")
+	}
 	body, err := t.Build(r)
 	if err != nil {
 		return nil, err
@@ -219,12 +234,27 @@ func (t *HTTPTransport) Stream(ctx context.Context, r Request) (<-chan StreamEve
 		}
 		return req, nil
 	}
-	resp, status, data, err := doWithRetry(ctx, clientOrDefault(t.Client), policyOrDefault(t.Retry), newReq)
+	resp, status, hdr, data, err := doWithRetry(ctx, clientOrDefault(t.Client), policyOrDefault(t.Retry), newReq)
 	if err != nil {
 		return nil, err
 	}
 	if resp == nil {
 		if e := errs.ParseAIP(data); e != nil {
+			if status == http.StatusTooManyRequests && e.Reason == errs.ReasonModelBackendError {
+				e = errs.New(errs.ReasonModelRateLimited, sanitizeForTerminal(e.Message), e.Metadata)
+			}
+			if status == http.StatusTooManyRequests || e.Reason == errs.ReasonModelRateLimited {
+				attachRateLimitHeaders(e, hdr)
+			}
+			return nil, e
+		}
+		if status == http.StatusTooManyRequests {
+			msg := sanitizeForTerminal(backendMessage(data))
+			if msg == "" {
+				msg = "model backend returned HTTP 429"
+			}
+			e := errs.New(errs.ReasonModelRateLimited, msg, map[string]string{"httpStatus": "429"})
+			attachRateLimitHeaders(e, hdr)
 			return nil, e
 		}
 		return nil, fmt.Errorf("model backend returned %d: %q", status, sanitizeForTerminal(string(data)))
@@ -242,16 +272,30 @@ func (t *HTTPTransport) Stream(ctx context.Context, r Request) (<-chan StreamEve
 	return out, nil
 }
 
+func noRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 // modelHTTPClient is the client a transport uses when none is injected: no
 // overall deadline below HTTPTimeout, because thinking and output share one
-// streamed response and a long one is not a hung one (MODEL-6).
-var modelHTTPClient = &http.Client{Timeout: HTTPTimeout}
+// streamed response and a long one is not a hung one (MODEL-6). Redirects are
+// blocked so API keys and bearer tokens cannot leak cross-origin or downgrade
+// from HTTPS to HTTP.
+var modelHTTPClient = &http.Client{
+	Timeout:       HTTPTimeout,
+	CheckRedirect: noRedirect,
+}
 
 func clientOrDefault(c *http.Client) *http.Client {
 	if c == nil {
 		return modelHTTPClient
 	}
-	return c
+	if c.CheckRedirect != nil {
+		return c
+	}
+	cp := *c
+	cp.CheckRedirect = noRedirect
+	return &cp
 }
 
 func policyOrDefault(p *RetryPolicy) RetryPolicy {

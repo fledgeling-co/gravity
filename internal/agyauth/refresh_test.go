@@ -154,3 +154,140 @@ func TestBrowserLoginCompletesThroughLoopback(t *testing.T) {
 		t.Fatalf("login result = %+v", res)
 	}
 }
+
+// b2-015: TokenContext honours ctx cancellation, invokes OnRefresh outside s.mu
+// (so calling Current() does not deadlock), and leaves Expiry zero when
+// expires_in <= 0.
+func TestTokenSourceContextOnRefreshAndZeroExpiresIn(t *testing.T) {
+	// 1. Cancellation aborts slow refresh promptly.
+	blockCh := make(chan struct{})
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-blockCh:
+		}
+	}))
+	defer func() {
+		close(blockCh)
+		slowSrv.Close()
+	}()
+
+	tsSlow := &TokenSource{
+		Account:  "slow@example.com",
+		Endpoint: slowSrv.URL,
+		Creds:    func() ([]Cred, error) { return []Cred{{ClientID: "id", ClientSecret: "sec"}}, nil },
+	}
+	tsSlow.tok = AgyToken{AccessToken: "old", RefreshToken: "r", Expiry: time.Now().Add(-time.Minute)}
+	cctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := tsSlow.TokenContext(cctx); err == nil {
+		t.Fatal("expected error when TokenContext ctx is cancelled")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("TokenContext took too long to abort: %v", time.Since(start))
+	}
+
+	// 2. OnRefresh calling Current() must not deadlock, and expires_in=0 yields zero Expiry.
+	var hits int
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte(`{"access_token":"tok-no-exp","token_type":"Bearer","expires_in":0}`))
+	}))
+	defer okSrv.Close()
+
+	var currentInCallback AgyToken
+	ts := &TokenSource{
+		Account:  "me@example.com",
+		Endpoint: okSrv.URL,
+		Creds:    func() ([]Cred, error) { return []Cred{{ClientID: "id", ClientSecret: "sec"}}, nil },
+	}
+	ts.OnRefresh = func(ev RefreshEvent) {
+		currentInCallback = ts.Current() // would deadlock if s.mu were still held
+	}
+	ts.tok = AgyToken{AccessToken: "old", RefreshToken: "r", Expiry: time.Now().Add(-time.Minute)}
+
+	tok, err := ts.TokenContext(context.Background())
+	if err != nil || tok != "tok-no-exp" {
+		t.Fatalf("TokenContext = %q, err=%v", tok, err)
+	}
+	if currentInCallback.AccessToken != "tok-no-exp" {
+		t.Fatalf("Current() in OnRefresh = %+v", currentInCallback)
+	}
+	if !ts.Current().Expiry.IsZero() {
+		t.Fatalf("expires_in=0 must leave Expiry zero, got %v", ts.Current().Expiry)
+	}
+	// Subsequent call must reuse token rather than refreshing on every call.
+	if _, err := ts.TokenContext(context.Background()); err != nil || hits != 1 {
+		t.Fatalf("zero-expiry token caused redundant refresh: hits=%d err=%v", hits, err)
+	}
+}
+
+// b2-002, b2-013, b2-017: postToken and BrowserLogin sanitize remote error
+// strings against terminal escapes, block redirects, and report body read errors.
+func TestOAuthErrorsSanitizeBlockRedirectsAndCheckReadError(t *testing.T) {
+	// 1. Redirect from token endpoint is not followed.
+	var targetHits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer redir.Close()
+
+	ts := &TokenSource{
+		Account:  "a",
+		Endpoint: redir.URL,
+		Creds:    func() ([]Cred, error) { return []Cred{{ClientID: "id", ClientSecret: "sec"}}, nil },
+	}
+	ts.tok = AgyToken{RefreshToken: "r", Expiry: time.Now().Add(-time.Minute)}
+	if _, err := ts.TokenContext(context.Background()); err == nil {
+		t.Fatal("expected error when token endpoint redirects")
+	}
+	if targetHits != 0 {
+		t.Fatalf("token endpoint redirect was followed (%d hits)", targetHits)
+	}
+
+	// 2. postToken strips ESC from error_description and reports body read errors.
+	escSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"bad\u001b]52;c;eA==\u0007desc"}`))
+	}))
+	defer escSrv.Close()
+	_, err := postToken(context.Background(), agyHTTPClient(escSrv.Client()), escSrv.URL, url.Values{})
+	if err == nil {
+		t.Fatal("expected tokenError")
+	}
+	if strings.ContainsRune(err.Error(), 0x1b) || strings.ContainsRune(err.Error(), 0x07) {
+		t.Fatalf("SEC-3 escape survived in postToken error: %q", err.Error())
+	}
+
+	_, rerr := postToken(context.Background(), &http.Client{Transport: errBodyRoundTripper{status: http.StatusOK}}, "https://example.invalid", url.Values{})
+	if rerr == nil || !strings.Contains(rerr.Error(), "connection reset") {
+		t.Fatalf("expected read error from postToken, got %v", rerr)
+	}
+
+	// 3. BrowserLogin sanitizes cb.err from callback query string.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, lerr := BrowserLogin(ctx, []Cred{{ClientID: "id", ClientSecret: "sec"}}, func(raw string) error {
+		u, _ := url.Parse(raw)
+		q := u.Query()
+		go func() {
+			cbURL := q.Get("redirect_uri") + "?state=" + url.QueryEscape(q.Get("state")) + "&error=" + url.QueryEscape("access_denied\x1b[31m")
+			if resp, err := http.Get(cbURL); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		return nil
+	})
+	if lerr == nil {
+		t.Fatal("expected sign-in refused error")
+	}
+	if strings.ContainsRune(lerr.Error(), 0x1b) {
+		t.Fatalf("SEC-3 escape survived in BrowserLogin error: %q", lerr.Error())
+	}
+}

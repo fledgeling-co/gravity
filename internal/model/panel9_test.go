@@ -11,10 +11,10 @@ import (
 	"time"
 )
 
-// Panel #9: promptFeedback.blockReason must surface as a stream error rather
-// than decoding to an empty event.
+// Panel #9 + b2-013: promptFeedback.blockReason must surface as a stream error
+// and strip terminal escape characters rather than decoding to an empty event.
 func TestDecodeSSEPromptFeedbackError(t *testing.T) {
-	body := strings.NewReader("data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\",\"blockReasonMessage\":\"blocked\"}}\n\n")
+	body := strings.NewReader("data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\\u001b[31m\",\"blockReasonMessage\":\"blocked\\u001b]52;c;eA==\\u0007\"}}\n\n")
 	var gotErr error
 	for ev := range DecodeSSE(context.Background(), body, false) {
 		if ev.Err != nil {
@@ -23,6 +23,9 @@ func TestDecodeSSEPromptFeedbackError(t *testing.T) {
 	}
 	if gotErr == nil || !strings.Contains(gotErr.Error(), "SAFETY") {
 		t.Fatalf("expected SAFETY promptFeedback error, got %v", gotErr)
+	}
+	if strings.ContainsRune(gotErr.Error(), 0x1b) || strings.ContainsRune(gotErr.Error(), 0x07) {
+		t.Fatalf("SEC-3 escape survived in promptFeedback error: %q", gotErr.Error())
 	}
 }
 
@@ -73,7 +76,7 @@ func TestDoWithRetryTransientTransportError(t *testing.T) {
 	rt := &flakyRoundTripper{failN: 2}
 	client := &http.Client{Transport: rt}
 	pol := RetryPolicy{MaxRetries: 3, Base: time.Millisecond, Max: 5 * time.Millisecond}
-	resp, status, _, err := doWithRetry(context.Background(), client, pol, func() (*http.Request, error) {
+	resp, status, _, _, err := doWithRetry(context.Background(), client, pol, func() (*http.Request, error) {
 		return http.NewRequest(http.MethodPost, "http://example.invalid/stream", nil)
 	})
 	if err != nil {
@@ -88,7 +91,7 @@ func TestDoWithRetryTransientTransportError(t *testing.T) {
 	cctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	rt2 := &flakyRoundTripper{failN: 5}
-	_, _, _, err = doWithRetry(cctx, &http.Client{Transport: rt2}, pol, func() (*http.Request, error) {
+	_, _, _, _, err = doWithRetry(cctx, &http.Client{Transport: rt2}, pol, func() (*http.Request, error) {
 		return http.NewRequestWithContext(cctx, http.MethodPost, "http://example.invalid/stream", nil)
 	})
 	if err == nil || rt2.calls.Load() > 1 {

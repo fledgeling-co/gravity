@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -67,42 +68,76 @@ func (s *TokenSource) Current() AgyToken {
 }
 
 // Token returns an access token valid for at least refreshSkew, refreshing first
-// when the stored one is within it (AUTH-9).
+// when the stored one is within it (AUTH-9). Prefer TokenContext when a caller
+// has a cancellable context.
 func (s *TokenSource) Token() (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.tok.AccessToken != "" && (s.tok.Expiry.IsZero() || time.Until(s.tok.Expiry) > refreshSkew) {
-		return s.tok.AccessToken, nil
+	return s.TokenContext(context.Background())
+}
+
+// TokenContext returns an access token valid for at least refreshSkew,
+// refreshing with ctx when the stored token is close to expiry (AUTH-9).
+// OnRefresh is always invoked after releasing s.mu so callbacks may safely
+// inspect s.Current().
+func (s *TokenSource) TokenContext(ctx context.Context) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if err := s.refreshLocked(context.Background()); err != nil {
+	s.mu.Lock()
+	if s.tok.AccessToken != "" && (s.tok.Expiry.IsZero() || time.Until(s.tok.Expiry) > refreshSkew) {
+		tok := s.tok.AccessToken
+		s.mu.Unlock()
+		return tok, nil
+	}
+	ev, err := s.refreshLocked(ctx)
+	tok := s.tok.AccessToken
+	onRefresh := s.OnRefresh
+	s.mu.Unlock()
+	if onRefresh != nil {
+		onRefresh(ev)
+	}
+	if err != nil {
 		return "", err
 	}
-	return s.tok.AccessToken, nil
+	return tok, nil
 }
 
 // Refresh refreshes now, whatever the expiry says: the backend has rejected the
 // token (AUTH-11's one bounded refresh before declaring it expired).
 func (s *TokenSource) Refresh(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.refreshLocked(ctx)
+	ev, err := s.refreshLocked(ctx)
+	onRefresh := s.OnRefresh
+	s.mu.Unlock()
+	if onRefresh != nil {
+		onRefresh(ev)
+	}
+	return err
 }
 
-func (s *TokenSource) refreshLocked(ctx context.Context) error {
+func (s *TokenSource) refreshLocked(ctx context.Context) (RefreshEvent, error) {
 	err := s.doRefresh(ctx)
 	ev := RefreshEvent{Account: s.Account, OK: err == nil, Expiry: s.tok.Expiry}
 	if err != nil {
 		ev.Err = err.Error()
-	}
-	if s.OnRefresh != nil {
-		s.OnRefresh(ev)
-	}
-	if err != nil {
-		return errs.New(errs.ReasonSubscriptionAuthExpired,
+		return ev, errs.New(errs.ReasonSubscriptionAuthExpired,
 			"the subscription sign-in for "+s.Account+" could not be refreshed: "+err.Error(),
 			map[string]string{"fix": ReloginFix})
 	}
-	return nil
+	return ev, nil
+}
+
+func expiryFromExpiresIn(now time.Time, expiresIn int) time.Time {
+	if expiresIn <= 0 {
+		return time.Time{}
+	}
+	const maxSeconds = int(math.MaxInt64 / int64(time.Second))
+	if expiresIn > maxSeconds {
+		return now.Add(time.Duration(math.MaxInt64))
+	}
+	return now.Add(time.Duration(expiresIn) * time.Second)
 }
 
 func (s *TokenSource) doRefresh(ctx context.Context) error {
@@ -138,7 +173,7 @@ func (s *TokenSource) doRefresh(ctx context.Context) error {
 		if tr.TokenType != "" {
 			s.tok.TokenType = tr.TokenType
 		}
-		s.tok.Expiry = time.Now().Add(time.Duration(tr.ExpiresIn) * time.Second)
+		s.tok.Expiry = expiryFromExpiresIn(time.Now(), tr.ExpiresIn)
 		if s.Save != nil {
 			if err := s.Save(s.tok); err != nil {
 				return fmt.Errorf("refreshed, but could not store the new token: %w", err)
@@ -157,10 +192,7 @@ func (s *TokenSource) tokenURL() string {
 }
 
 func (s *TokenSource) httpClient() *http.Client {
-	if s.Client != nil {
-		return s.Client
-	}
-	return http.DefaultClient
+	return agyHTTPClient(s.Client)
 }
 
 // tokenResponse is the token endpoint's JSON reply.
@@ -201,15 +233,18 @@ func postToken(ctx context.Context, c *http.Client, endpoint string, form url.Va
 		return tokenResponse{}, fmt.Errorf("token endpoint: %w", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return tokenResponse{}, fmt.Errorf("read token endpoint response: %w", err)
+	}
 	var tr tokenResponse
 	_ = json.Unmarshal(body, &tr)
 	if resp.StatusCode != http.StatusOK || tr.Error != "" {
-		code := tr.Error
+		code := sanitizeRemoteText(tr.Error, 128)
 		if code == "" {
 			code = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-		return tokenResponse{}, tokenError{code: code, desc: tr.ErrorDesc}
+		return tokenResponse{}, tokenError{code: code, desc: sanitizeRemoteText(tr.ErrorDesc, 300)}
 	}
 	if tr.AccessToken == "" {
 		return tokenResponse{}, fmt.Errorf("the token endpoint returned no access token")

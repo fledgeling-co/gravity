@@ -2,17 +2,21 @@ package agydrive
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/fledgeling-co/gravity/internal/ext"
 	"github.com/fledgeling-co/gravity/internal/loop"
 	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/policy"
+	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/runtime"
 	"github.com/fledgeling-co/gravity/internal/sandbox"
+	"github.com/fledgeling-co/gravity/internal/tools"
 )
 
 // newHost builds a GatedHost over a real executor rooted at a temp workspace.
@@ -132,5 +136,71 @@ func TestGatedHostAutoReviewerGuardsCrossingCommands(t *testing.T) {
 	}
 	if _, isErr := h.Call(context.Background(), "run_command", map[string]any{"command": "echo local-ok"}); isErr || reviewed != 0 {
 		t.Fatalf("local sandboxed command should bypass crossing reviewer: reviewed=%d isErr=%v", reviewed, isErr)
+	}
+}
+
+// gap-004: GatedHost.Call must refuse hook execution when CommandRefusal is set
+// (SBX-5) and must redact secrets (SEC-2) and cap output (TOOL-4) on blocking
+// pre_tool / post_tool hooks.
+func TestGatedHostHooksRespectCommandRefusalAndScrubCapOutput(t *testing.T) {
+	// 1. CommandRefusal blocks hook process spawn even on allowed read tools.
+	h, dir := newHost(t, runtime.ModePlan)
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "hook-ran")
+	hookScript := filepath.Join(dir, "pre.sh")
+	if err := os.WriteFile(hookScript, []byte("#!/bin/sh\ntouch "+marker+"\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hooks := ext.NewHooks()
+	hooks.Register(ext.PreTool, hookScript)
+	h.Hooks = hooks
+	h.Exec.CommandRefusal = errors.New("sandbox unavailable")
+
+	out, isErr := h.Call(context.Background(), "view_file", map[string]any{"path": "a.txt"})
+	if !isErr || !strings.Contains(out, "sandbox unavailable") {
+		t.Fatalf("expected CommandRefusal to block hook execution: isErr=%v out=%q", isErr, out)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("SBX-5 violation: pre_tool hook executed despite CommandRefusal")
+	}
+
+	// 2. Blocking pre_tool and post_tool hooks redact secrets and cap large output.
+	secretKey := "AIza" + strings.Repeat("Z", 35)
+	customLit := "super-secret-literal-token-999"
+	bigScript := filepath.Join(dir, "noisy-block.sh")
+	scriptBody := fmt.Sprintf("#!/bin/sh\nprintf 'leaked=%s custom=%s '\npython3 -c 'print(\"X\" * 40000)' 2>/dev/null || dd if=/dev/zero bs=1024 count=40 2>/dev/null | tr '\\0' 'X'\nexit 1\n", secretKey, customLit)
+	if err := os.WriteFile(bigScript, []byte(scriptBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, ev := range []ext.HookEvent{ext.PreTool, ext.PostTool} {
+		t.Run(string(ev), func(t *testing.T) {
+			h2, d2 := newHost(t, runtime.ModePlan)
+			if err := os.WriteFile(filepath.Join(d2, "a.txt"), []byte("hello"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			red := redact.New()
+			red.AddLiteral(customLit)
+			h2.Exec.Redactor = red
+			hk := ext.NewHooks()
+			hk.Register(ev, bigScript)
+			h2.Hooks = hk
+
+			got, isErr := h2.Call(context.Background(), "view_file", map[string]any{"path": "a.txt"})
+			if !isErr {
+				t.Fatalf("expected blocking %s hook to return isErr=true, got %q", ev, got)
+			}
+			if strings.Contains(got, secretKey) || strings.Contains(got, customLit) {
+				t.Fatalf("SEC-2 leak: hook output was not redacted: %q", got[:min(len(got), 200)])
+			}
+			if !strings.Contains(got, redact.Mask) {
+				t.Fatalf("expected redaction mask in hook output: %q", got[:min(len(got), 200)])
+			}
+			if len(got) > tools.DefaultOutputCap+512 {
+				t.Fatalf("TOOL-4 violation: hook output len=%d exceeds cap %d", len(got), tools.DefaultOutputCap)
+			}
+		})
 	}
 }

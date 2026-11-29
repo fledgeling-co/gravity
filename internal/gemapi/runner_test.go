@@ -260,3 +260,65 @@ func TestResearchRunnerParsesPluralErrorsArray(t *testing.T) {
 		t.Fatalf("rep.Error = %q, want code and message", rep.Error)
 	}
 }
+
+// b2-002, b2-010, b2-017: ResearchRunner applies per-poll timeout bounded by
+// remaining Timeout, blocks redirects, and reports body read errors.
+func TestResearchRunnerPollDeadlineRedirectAndReadError(t *testing.T) {
+	// 1. Stalled poll request is aborted within Runner.Timeout.
+	pollRelease := make(chan struct{})
+	stallSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			_, _ = w.Write([]byte(`{"id":"int-stall","status":"running"}`))
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-pollRelease:
+		}
+	}))
+	defer func() {
+		close(pollRelease)
+		stallSrv.Close()
+	}()
+	oldBase := InteractionsBase
+	InteractionsBase = stallSrv.URL
+	defer func() { InteractionsBase = oldBase }()
+
+	start := time.Now()
+	runner := &ResearchRunner{APIKey: "k", Interval: 5 * time.Millisecond, Timeout: 60 * time.Millisecond}
+	rep, err := runner.Run(context.Background(), "q", false)
+	if err != context.DeadlineExceeded {
+		t.Fatalf("stalled poll err = %v, want context.DeadlineExceeded", err)
+	}
+	if rep.ID != "int-stall" {
+		t.Fatalf("rep.ID = %q, want int-stall", rep.ID)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("stalled poll took %v, expected <= 2s", time.Since(start))
+	}
+
+	// 2. Redirect is blocked by default client.
+	var stolen int
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stolen++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer evil.Close()
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evil.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer redir.Close()
+	InteractionsBase = redir.URL
+	if _, err := (&ResearchRunner{APIKey: "k"}).Status(context.Background(), "int-1"); err == nil {
+		t.Fatal("redirect status must fail")
+	}
+	if stolen != 0 {
+		t.Fatalf("ResearchRunner followed redirect (%d hits)", stolen)
+	}
+
+	// 3. Body read error is surfaced.
+	InteractionsBase = "https://example.invalid"
+	if _, err := (&ResearchRunner{APIKey: "k", Client: errBodyDoer{}}).Status(context.Background(), "int-1"); err == nil || !strings.Contains(err.Error(), "mid-body reset") {
+		t.Fatalf("expected body read error, got %v", err)
+	}
+}

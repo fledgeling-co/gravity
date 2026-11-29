@@ -77,7 +77,7 @@ func BrowserLogin(ctx context.Context, creds []Cred, openBrowser func(url string
 		return LoginResult{}, ctx.Err()
 	case cb := <-got:
 		if cb.err != "" {
-			return LoginResult{}, fmt.Errorf("sign-in was refused: %s", cb.err)
+			return LoginResult{}, fmt.Errorf("sign-in was refused: %s", sanitizeRemoteText(cb.err, 200))
 		}
 		return exchangeAndIdentify(ctx, creds, cb.code, redirectURI, pkce.Verifier)
 	}
@@ -114,7 +114,7 @@ func exchangeAndIdentify(ctx context.Context, creds []Cred, code, redirectURI, v
 	defer cancel()
 	var last error
 	for _, c := range creds {
-		tr, err := postToken(ctx, http.DefaultClient, tokenExchangeEndpoint, TokenExchangeForm(c, code, redirectURI, verifier))
+		tr, err := postToken(ctx, defaultHTTPClient, tokenExchangeEndpoint, TokenExchangeForm(c, code, redirectURI, verifier))
 		if err != nil {
 			last = err
 			if isInvalidClient(err) {
@@ -126,7 +126,7 @@ func exchangeAndIdentify(ctx context.Context, creds []Cred, code, redirectURI, v
 			AccessToken:  tr.AccessToken,
 			RefreshToken: tr.RefreshToken,
 			TokenType:    tr.TokenType,
-			Expiry:       time.Now().Add(time.Duration(tr.ExpiresIn) * time.Second),
+			Expiry:       expiryFromExpiresIn(time.Now(), tr.ExpiresIn),
 			AuthMethod:   DefaultAuthMethod,
 		}
 		tok.Email = fetchEmail(ctx, tok.AccessToken)
@@ -146,7 +146,7 @@ func fetchEmail(ctx context.Context, accessToken string) string {
 		return ""
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := defaultHTTPClient.Do(req)
 	if err != nil {
 		return ""
 	}
@@ -157,7 +157,10 @@ func fetchEmail(ctx context.Context, accessToken string) string {
 	var info struct {
 		Email string `json:"email"`
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	if err != nil {
+		return ""
+	}
 	_ = json.Unmarshal(body, &info)
 	return info.Email
 }

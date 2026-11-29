@@ -2,9 +2,11 @@ package model
 
 import (
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Backends and the Cloud Code Assist envelope (PRD §8.1, §8.4). Backends differ
@@ -209,8 +211,39 @@ const (
 // Go SDK path).
 const GeminiAPIHost = "https://generativelanguage.googleapis.com"
 
+// ValidateModelPathSegment reports whether modelID is a single safe URL path
+// segment (non-empty, not "." or "..", and free of path/query/fragment/control
+// or whitespace characters).
+func ValidateModelPathSegment(modelID string) error {
+	if modelID == "" || modelID == "." || modelID == ".." {
+		return fmt.Errorf("invalid model id %q", modelID)
+	}
+	for _, r := range modelID {
+		if r == '/' || r == '\\' || r == '?' || r == '#' || r <= 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.IsSpace(r) {
+			return fmt.Errorf("invalid model id: contains disallowed character")
+		}
+	}
+	return nil
+}
+
+// BuildAPIKeyStreamURL validates and escapes modelID and builds the public
+// generateContent streaming endpoint for a model on the api-key backend
+// (MODEL-1).
+func BuildAPIKeyStreamURL(host, modelID string) (string, error) {
+	if err := ValidateModelPathSegment(modelID); err != nil {
+		return "", err
+	}
+	return strings.TrimRight(host, "/") + "/v1beta/models/" + url.PathEscape(modelID) + ":streamGenerateContent?alt=sse", nil
+}
+
 // APIKeyStreamURL is the public generateContent streaming endpoint for a model
-// on the api-key backend; ?alt=sse requests the SSE stream (MODEL-1).
+// on the api-key backend; ?alt=sse requests the SSE stream (MODEL-1). It
+// returns "" when modelID is not a valid single path segment so callers fail
+// closed before sending any authenticated request.
 func APIKeyStreamURL(host, modelID string) string {
-	return host + "/v1beta/models/" + modelID + ":streamGenerateContent?alt=sse"
+	u, err := BuildAPIKeyStreamURL(host, modelID)
+	if err != nil {
+		return ""
+	}
+	return u
 }

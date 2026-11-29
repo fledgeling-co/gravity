@@ -92,3 +92,19 @@ func TestModel6(t *testing.T) {
 		t.Error("the model HTTP client should time out no sooner than 15 minutes")
 	}
 }
+
+// b2-001: APIKeyStreamURL / BuildAPIKeyStreamURL validate and escape modelID.
+func TestAPIKeyStreamURLValidation(t *testing.T) {
+	u, err := BuildAPIKeyStreamURL(GeminiAPIHost, "gemini-4-hydrogen")
+	if err != nil || u != GeminiAPIHost+"/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse" {
+		t.Fatalf("valid model URL = %q err=%v", u, err)
+	}
+	for _, bad := range []string{"", ".", "..", "../../v1beta/files#", "a/b", "a\\b", "m?x=1", "m#frag", "bad model", "m\x1b"} {
+		if _, err := BuildAPIKeyStreamURL(GeminiAPIHost, bad); err == nil {
+			t.Errorf("BuildAPIKeyStreamURL accepted unsafe modelID %q", bad)
+		}
+		if got := APIKeyStreamURL(GeminiAPIHost, bad); got != "" {
+			t.Errorf("APIKeyStreamURL(%q) = %q, want empty fail-closed URL", bad, got)
+		}
+	}
+}

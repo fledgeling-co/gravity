@@ -9,10 +9,55 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 )
+
+const defaultHTTPTimeout = 2 * time.Minute
+
+func noRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+// defaultHTTPClient is used whenever a caller passes a nil Doer, enforcing a
+// bounded timeout and blocking HTTP redirects so x-goog-api-key cannot leak
+// cross-origin or across HTTPS->HTTP downgrades.
+var defaultHTTPClient = &http.Client{
+	Timeout:       defaultHTTPTimeout,
+	CheckRedirect: noRedirect,
+}
+
+func gemapiHTTPClient(client Doer) Doer {
+	if client == nil {
+		return defaultHTTPClient
+	}
+	if hc, ok := client.(*http.Client); ok {
+		if hc.CheckRedirect != nil {
+			return hc
+		}
+		cp := *hc
+		cp.CheckRedirect = noRedirect
+		return &cp
+	}
+	return client
+}
+
+// validatePathSegment rejects empty, dot-segment, separator, query/fragment,
+// whitespace, and control-character inputs, then escapes the single segment.
+func validatePathSegment(kind, seg string) (string, error) {
+	if seg == "" || seg == "." || seg == ".." {
+		return "", fmt.Errorf("invalid %s %q", kind, seg)
+	}
+	for _, r := range seg {
+		if r == '/' || r == '\\' || r == '?' || r == '#' || r <= 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.IsSpace(r) {
+			return "", fmt.Errorf("invalid %s: contains disallowed character", kind)
+		}
+	}
+	return url.PathEscape(seg), nil
+}
 
 // Native Go Gemini API helpers for GAPI-1/2/4/5 (generate, analyze, image,
 // files, managed agents). Every endpoint uses InteractionsBase (defaulting to
@@ -118,7 +163,11 @@ func GenerateImage(ctx context.Context, client Doer, apiKey, modelID, prompt str
 			"responseModalities": []string{"IMAGE", "TEXT"},
 		},
 	}
-	body, err := postJSON(ctx, client, InteractionsBase+"/models/"+modelID+":generateContent", apiKey, payload)
+	escModel, err := validatePathSegment("model id", modelID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	body, err := postJSON(ctx, client, InteractionsBase+"/models/"+escModel+":generateContent", apiKey, payload)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -184,6 +233,7 @@ func ListFiles(ctx context.Context, client Doer, apiKey string) ([]FileInfo, err
 		resp.Files[i].Name = scrub(resp.Files[i].Name, false)
 		resp.Files[i].DisplayName = scrub(resp.Files[i].DisplayName, false)
 		resp.Files[i].MimeType = scrub(resp.Files[i].MimeType, false)
+		resp.Files[i].SizeBytes = scrub(resp.Files[i].SizeBytes, false)
 		resp.Files[i].State = scrub(resp.Files[i].State, false)
 	}
 	return resp.Files, nil
@@ -198,10 +248,12 @@ func DeleteFile(ctx context.Context, client Doer, apiKey, name string) error {
 	if name == "" {
 		return fmt.Errorf("files delete needs a file name (e.g. files/abc123)")
 	}
-	if !strings.HasPrefix(name, "files/") {
-		name = "files/" + name
+	id := strings.TrimPrefix(name, "files/")
+	escID, err := validatePathSegment("file name", id)
+	if err != nil {
+		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, InteractionsBase+"/"+name, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, InteractionsBase+"/files/"+escID, nil)
 	if err != nil {
 		return err
 	}
@@ -235,7 +287,11 @@ func CancelInteraction(ctx context.Context, client Doer, apiKey, interactionID s
 	if id == "" {
 		return "", fmt.Errorf("agent cancel needs an interaction id")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, InteractionsBase+"/interactions/"+id+":cancel", strings.NewReader("{}"))
+	escID, err := validatePathSegment("interaction id", id)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, InteractionsBase+"/interactions/"+escID+":cancel", strings.NewReader("{}"))
 	if err != nil {
 		return "", err
 	}
@@ -250,7 +306,11 @@ func CancelInteraction(ctx context.Context, client Doer, apiKey, interactionID s
 }
 
 func generateContentText(ctx context.Context, client Doer, apiKey, modelID string, payload any) (string, error) {
-	body, err := postJSON(ctx, client, InteractionsBase+"/models/"+modelID+":generateContent", apiKey, payload)
+	escModel, err := validatePathSegment("model id", modelID)
+	if err != nil {
+		return "", err
+	}
+	body, err := postJSON(ctx, client, InteractionsBase+"/models/"+escModel+":generateContent", apiKey, payload)
 	if err != nil {
 		return "", err
 	}
@@ -295,9 +355,7 @@ func retryableHTTPStatus(code int) bool {
 }
 
 func doRequest(client Doer, req *http.Request) ([]byte, error) {
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client = gemapiHTTPClient(client)
 	var bodyBytes []byte
 	if req.Body != nil {
 		var err error
@@ -319,8 +377,11 @@ func doRequest(client Doer, req *http.Request) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		data, rerr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 		resp.Body.Close()
+		if rerr != nil {
+			return nil, fmt.Errorf("read gemini API response: %w", rerr)
+		}
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return data, nil
 		}

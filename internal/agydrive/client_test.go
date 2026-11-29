@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
+	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -172,7 +175,7 @@ func TestExplicitPermissionAllows(t *testing.T) {
 	go agent.run()
 
 	client, rd := New(clientIn, clientOut)
-	client.OnPermission = func(json.RawMessage) bool { return true } // gate runs downstream
+	client.SetOnPermission(func(json.RawMessage) bool { return true }) // gate runs downstream
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	go func() { _ = rd.Run(ctx) }()
@@ -311,7 +314,7 @@ func TestPermissionStringIDAndDynamicOptionID(t *testing.T) {
 	}()
 
 	client, rd := New(clientIn, clientOut)
-	client.OnPermission = AllowOnly("gravity", "list_dir")
+	client.SetOnPermission(AllowOnly("gravity", "list_dir"))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	go func() { _ = rd.Run(ctx) }()
@@ -421,5 +424,193 @@ func TestApprovalIPCRoundTrip(t *testing.T) {
 	_ = srv.Close()
 	if approve(context.Background(), model.FunctionCall{Name: "edit"}) {
 		t.Error("closed socket must fail closed (false)")
+	}
+}
+
+// b2-005: concurrent SetOnPermission / SetOnUpdate mutations while reader.Run
+// processes incoming permission requests and updates must be race-free.
+func TestClientConcurrentCallbackUpdatesRaceFree(t *testing.T) {
+	agentIn, clientOut := io.Pipe()
+	clientIn, agentOut := io.Pipe()
+	defer agentIn.Close()
+	defer clientOut.Close()
+	defer clientIn.Close()
+	defer agentOut.Close()
+
+	// Drain client responses written to agentIn so respond goroutines never block.
+	go func() { _, _ = io.Copy(io.Discard, agentIn) }()
+
+	client, rd := New(clientIn, clientOut)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rd.Run(ctx) }()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 40; i++ {
+			allow := i%2 == 0
+			client.SetOnPermission(func(json.RawMessage) bool { return allow })
+			client.SetOnUpdate(func(Update) {})
+		}
+	}()
+
+	for i := 0; i < 40; i++ {
+		permReq, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      i + 1,
+			"method":  "session/request_permission",
+			"params":  map[string]any{"sessionId": "s1"},
+		})
+		upd, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "session/update",
+			"params":  chunk("x"),
+		})
+		_, _ = agentOut.Write(append(permReq, '\n'))
+		_, _ = agentOut.Write(append(upd, '\n'))
+	}
+	wg.Wait()
+	_ = agentOut.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reader did not exit after EOF")
+	}
+}
+
+// b2-006: reader.Run exiting on EOF or scanner error must unblock pending calls
+// even when called with context.Background(), and subsequent calls must fail
+// immediately; Session.Close must be idempotent.
+func TestClientUnblocksPendingOnReaderExitAndCloseIdempotent(t *testing.T) {
+	// 1. Clean EOF while Initialize is waiting with context.Background().
+	agentIn, clientOut := io.Pipe()
+	clientIn, agentOut := io.Pipe()
+	defer agentIn.Close()
+	defer clientOut.Close()
+
+	client, rd := New(clientIn, clientOut)
+	go func() { _ = rd.Run(context.Background()) }()
+
+	// Drain client's write so Initialize reaches waiting on <-ch, then close agentOut.
+	go func() {
+		buf := make([]byte, 4096)
+		_, _ = agentIn.Read(buf)
+		_ = agentOut.Close()
+	}()
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := client.Initialize(context.Background())
+		errCh <- err
+	}()
+	select {
+	case err := <-errCh:
+		if err == nil {
+			t.Fatal("expected error when transport hits EOF while call is pending")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Initialize deadlocked after reader EOF")
+	}
+	// Subsequent call after reader exit must fail immediately.
+	if _, err := client.Initialize(context.Background()); err == nil {
+		t.Fatal("expected immediate error on call after reader exit")
+	}
+
+	// 2. Session.Close called twice must not deadlock on <-s.rderr.
+	runCtx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", "sleep 10")
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatalf("start helper process: %v", err)
+	}
+	rderr := make(chan error, 1)
+	rderr <- nil
+	sess := &Session{cmd: cmd, cancel: cancel, rderr: rderr}
+	_ = sess.Close()
+	closed2 := make(chan struct{})
+	go func() {
+		_ = sess.Close()
+		close(closed2)
+	}()
+	select {
+	case <-closed2:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second Session.Close deadlocked")
+	}
+}
+
+// b2-007: ApprovalServer bounds request size, serializes approve callbacks,
+// closes idle connections on deadline/Close, and ApprovalClient bounds responses.
+func TestApprovalIPCHardening(t *testing.T) {
+	// 1. Serialize concurrent approve calls.
+	var inFlight atomic.Int32
+	var maxSeen atomic.Int32
+	srv, err := StartApprovalServer(func(c model.FunctionCall) bool {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxSeen.Load()
+			if cur <= prev || maxSeen.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+		inFlight.Add(-1)
+		return c.Name == "edit"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	approve := ApprovalClient(srv.SocketPath())
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !approve(context.Background(), model.FunctionCall{Name: "edit"}) {
+				t.Errorf("expected serialized approval to succeed")
+			}
+		}()
+	}
+	wg.Wait()
+	if got := maxSeen.Load(); got != 1 {
+		t.Fatalf("max concurrent approve invocations = %d, want 1", got)
+	}
+
+	// 2. Oversized request JSON fails closed instead of exhausting memory.
+	oldMaxReq := maxApprovalRequestBytes
+	maxApprovalRequestBytes = 128
+	srvCap, err := StartApprovalServer(func(c model.FunctionCall) bool { return true })
+	maxApprovalRequestBytes = oldMaxReq
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srvCap.Close()
+
+	big := strings.Repeat("x", 512)
+	if ApprovalClient(srvCap.SocketPath())(context.Background(), model.FunctionCall{Name: "edit", Args: map[string]any{"blob": big}}) {
+		t.Fatal("oversized approval request must fail closed")
+	}
+
+	// 3. Idle client connection is closed immediately by srv.Close().
+	idleConn, err := net.DialTimeout("unix", srv.SocketPath(), time.Second)
+	if err != nil {
+		t.Fatalf("dial idle conn: %v", err)
+	}
+	defer idleConn.Close()
+	// Give serve loop a moment to accept & track the connection.
+	time.Sleep(20 * time.Millisecond)
+	_ = srv.Close()
+	// Calling Close a second time is idempotent.
+	_ = srv.Close()
+
+	_ = idleConn.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 16)
+	if _, err := idleConn.Read(buf); err == nil {
+		t.Fatal("expected idle connection to be closed by srv.Close()")
 	}
 }

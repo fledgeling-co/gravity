@@ -3,12 +3,16 @@ package gemapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 )
+
+// defaultPollRequestTimeout bounds a single poll HTTP request inside pollLoop.
+const defaultPollRequestTimeout = 30 * time.Second
 
 // Running a Deep Research interaction to completion (GAPI-3): create it in
 // background mode, poll its status to a terminal state, and decode the cited
@@ -199,31 +203,41 @@ func (r *ResearchRunner) pollLoop(ctx context.Context, rawID, safeID string, cur
 		if err := r.wait(ctx, interval); err != nil {
 			return ResearchReport{ID: safeID, Status: cur}, err
 		}
-		if r.clockNow().Sub(started) >= timeout {
+		remaining := timeout - r.clockNow().Sub(started)
+		if remaining <= 0 {
 			return ResearchReport{ID: safeID, Status: cur}, context.DeadlineExceeded
 		}
 		poll, err := PollRequest(r.APIKey, rawID)
 		if err != nil {
 			return ResearchReport{ID: safeID, Status: cur}, err
 		}
-		current, err = r.do(ctx, poll)
+		pollTimeout := defaultPollRequestTimeout
+		if remaining < pollTimeout {
+			pollTimeout = remaining
+		}
+		pollCtx, pollCancel := context.WithTimeout(ctx, pollTimeout)
+		current, err = r.do(pollCtx, poll)
+		pollCancel()
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && (r.clockNow().Sub(started) >= timeout || remaining <= pollTimeout) {
+				return ResearchReport{ID: safeID, Status: cur}, context.DeadlineExceeded
+			}
 			return ResearchReport{ID: safeID, Status: cur}, fmt.Errorf("poll the research interaction: %w", err)
 		}
 	}
 }
 
 func (r *ResearchRunner) do(ctx context.Context, req *http.Request) (interactionResponse, error) {
-	client := r.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client := gemapiHTTPClient(r.Client)
 	resp, err := client.Do(req.WithContext(ctx))
 	if err != nil {
 		return interactionResponse{}, err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return interactionResponse{}, fmt.Errorf("read interactions API response: %w", err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return interactionResponse{}, fmt.Errorf("interactions API returned %d: %s", resp.StatusCode, sanitize(string(data)))
 	}

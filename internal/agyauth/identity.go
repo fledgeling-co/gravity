@@ -20,6 +20,7 @@ type AuthMethod string
 
 const (
 	Business     AuthMethod = "business"
+	Consumer     AuthMethod = "consumer"
 	Paygo        AuthMethod = "paygo"
 	StandardTier AuthMethod = "standard-tier"
 	FreeTier     AuthMethod = "free-tier"
@@ -32,7 +33,7 @@ const DefaultAuthMethod = Business
 // Valid reports whether m is one of the known classifications.
 func (m AuthMethod) Valid() bool {
 	switch m {
-	case Business, Paygo, StandardTier, FreeTier:
+	case Business, Consumer, Paygo, StandardTier, FreeTier:
 		return true
 	}
 	return false

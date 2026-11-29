@@ -3,11 +3,14 @@ package model
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // MODEL-1/LOOP-2: the transport POSTs and decodes a streamed generateContent reply.
@@ -67,7 +70,7 @@ func TestHTTPTransportStream(t *testing.T) {
 // AUTH-10: the subscription path wraps each event in {"response": …}.
 func TestDecodeSSEUnwrapResponse(t *testing.T) {
 	body := strings.NewReader(
-		"data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}}\n\n")
+		"data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}]}}\n\n")
 	var got string
 	for ev := range DecodeSSE(context.Background(), body, true) {
 		if ev.Err != nil {
@@ -85,9 +88,12 @@ func TestDecodeSSEUnwrapResponse(t *testing.T) {
 // function calls decode as parts, so the loop can dispatch them.
 func TestDecodeSSEFunctionCall(t *testing.T) {
 	body := strings.NewReader(
-		"data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"view_file\",\"args\":{\"path\":\"main.go\"}}}]}}]}\n\n")
+		"data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"view_file\",\"args\":{\"path\":\"main.go\"}}}]},\"finishReason\":\"STOP\"}]}\n\n")
 	var calls int
 	for ev := range DecodeSSE(context.Background(), body, false) {
+		if ev.Err != nil {
+			t.Fatal(ev.Err)
+		}
 		for _, p := range ev.Parts {
 			if p.IsCall() && p.FunctionCall.Name == "view_file" {
 				calls++
@@ -149,5 +155,111 @@ func TestRetryHonoursServerDelayAndCancellation(t *testing.T) {
 	_, err := tr.Stream(ctx, Request{})
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
 		t.Fatalf("cancellation during a retry wait: err=%v after %s", err, time.Since(start))
+	}
+}
+
+// b2-012: serverDelay prevents int64 overflow on huge Retry-After values,
+// parses RFC 9110 HTTP-dates, and HTTPTransport propagates Retry-After and
+// X-RateLimit-Reset onto MODEL_RATE_LIMITED metadata.
+func TestRetryAfterOverflowHTTPDateAndPropagation(t *testing.T) {
+	// 1. Huge Retry-After (> math.MaxInt64/1e9) clamps positive instead of wrapping negative.
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	d, ok := parseRetryAfter("9999999999999", now)
+	if !ok || d != time.Duration(math.MaxInt64) {
+		t.Fatalf("huge Retry-After = (%v, %v), want (MaxInt64, true)", d, ok)
+	}
+
+	// 2. HTTP-date Retry-After is parsed accurately.
+	future := now.Add(90 * time.Second).Format(http.TimeFormat)
+	d2, ok2 := parseRetryAfter(future, now)
+	if !ok2 || d2 != 90*time.Second {
+		t.Fatalf("HTTP-date Retry-After = (%v, %v), want (90s, true)", d2, ok2)
+	}
+
+	// 3. Overflowing Retry-After exceeds pol.Max so doWithRetry aborts without retrying,
+	//    and HTTPTransport attaches retryAfter/rateLimitReset to errs.Error.Metadata.
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Retry-After", "9999999999999")
+		w.Header().Set("X-RateLimit-Reset", "1799999999")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"code":429,"message":"quota exceeded"}}`))
+	}))
+	defer srv.Close()
+	pol := RetryPolicy{MaxRetries: 4, Base: time.Millisecond, Max: time.Second}
+	tr := &HTTPTransport{URL: srv.URL, Build: func(Request) ([]byte, error) { return []byte("{}"), nil }, Retry: &pol}
+	_, err := tr.Stream(context.Background(), Request{})
+	if calls != 1 {
+		t.Fatalf("overflowing Retry-After was retried (%d calls)", calls)
+	}
+	var ge *errs.Error
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonModelRateLimited {
+		t.Fatalf("expected MODEL_RATE_LIMITED, got %v", err)
+	}
+	if ge.Metadata["retryAfter"] != "9999999999999" || ge.Metadata["rateLimitReset"] != "1799999999" {
+		t.Fatalf("missing rate-limit metadata: %+v", ge.Metadata)
+	}
+}
+
+// b2-002: modelHTTPClient, HTTPTransport, and Catalog must not follow redirects
+// that would leak API keys or bearer tokens cross-origin or downgrade HTTPS.
+func TestModelAndCatalogBlockRedirects(t *testing.T) {
+	var stolen int
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stolen++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer evil.Close()
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evil.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer redir.Close()
+
+	none := RetryPolicy{}
+	tr := &HTTPTransport{
+		URL:        redir.URL,
+		Build:      func(Request) ([]byte, error) { return []byte("{}"), nil },
+		SetHeaders: func(h http.Header) error { h.Set("x-goog-api-key", "secret"); return nil },
+		Retry:      &none,
+	}
+	if _, err := tr.Stream(context.Background(), Request{}); err == nil {
+		t.Fatal("HTTPTransport redirect must not succeed")
+	}
+
+	cat := NewCatalog(CatalogConfig{
+		Endpoint: redir.URL,
+		APIKey:   "secret",
+		Backend:  BackendAPIKey,
+	})
+	if _, fromLive, err := cat.List(context.Background()); fromLive || err == nil {
+		t.Fatalf("Catalog redirect must fail live fetch: fromLive=%v err=%v", fromLive, err)
+	}
+	if stolen != 0 {
+		t.Fatalf("redirect target was hit %d times; credentials leaked", stolen)
+	}
+}
+
+// b2-017: DecodeSSE emits a non-silent truncation error when EOF arrives
+// without any finishReason (including tool-call turns).
+func TestDecodeSSETruncatedStreamErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"text-only", "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"half\"}]}}]}\n\n"},
+		{"tool-call", "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"view_file\",\"args\":{\"path\":\"a.go\"}}}]}}]}\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var truncErr error
+			for ev := range DecodeSSE(context.Background(), strings.NewReader(tc.body), false) {
+				if ev.Err != nil {
+					truncErr = ev.Err
+				}
+			}
+			if truncErr == nil || !strings.Contains(truncErr.Error(), "truncated") {
+				t.Fatalf("%s: expected truncation error, got %v", tc.name, truncErr)
+			}
+		})
 	}
 }

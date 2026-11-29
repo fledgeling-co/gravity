@@ -92,7 +92,11 @@ func PollRequest(apiKey, interactionID string) (*http.Request, error) {
 	if interactionID == "" {
 		return nil, fmt.Errorf("no interaction id to poll")
 	}
-	req, err := http.NewRequest(http.MethodGet, InteractionsBase+"/interactions/"+interactionID, nil)
+	escID, err := validatePathSegment("interaction id", interactionID)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodGet, InteractionsBase+"/interactions/"+escID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -152,9 +156,13 @@ func AgentRequest(apiKey, method string, resource AgentResource, id, body string
 	if strings.TrimSpace(apiKey) == "" {
 		return nil, fmt.Errorf("managed agents need an api-key account with billing (AUTH-16)")
 	}
-	url := InteractionsBase + "/" + string(resource)
+	u := InteractionsBase + "/" + string(resource)
 	if id != "" {
-		url += "/" + id
+		escID, err := validatePathSegment("resource id", id)
+		if err != nil {
+			return nil, err
+		}
+		u += "/" + escID
 	}
 	var rdr *strings.Reader
 	if body != "" {
@@ -162,7 +170,7 @@ func AgentRequest(apiKey, method string, resource AgentResource, id, body string
 	} else {
 		rdr = strings.NewReader("")
 	}
-	req, err := http.NewRequest(method, url, rdr)
+	req, err := http.NewRequest(method, u, rdr)
 	if err != nil {
 		return nil, err
 	}

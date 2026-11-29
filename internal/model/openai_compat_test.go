@@ -179,8 +179,14 @@ func TestOpenAICompatTransport_StreamToolCallsAndZDR(t *testing.T) {
 	if len(calls) != 1 || calls[0].ID != "call_42" || calls[0].Name != "view_file" || calls[0].Args["path"] != "app.go" {
 		t.Fatalf("reassembled tool calls = %+v", calls)
 	}
-	if usage == nil || usage.InputTokens != 120 || usage.CachedInputTokens != 80 || usage.OutputTokens != 35 || usage.ThoughtTokens != 12 {
+	// b2-008: completion_tokens (35) includes reasoning_tokens (12), so
+	// OutputTokens holds non-thought output (23) and ThoughtTokens holds 12,
+	// making OutputTokens + ThoughtTokens == 35 without double-counting.
+	if usage == nil || usage.InputTokens != 120 || usage.CachedInputTokens != 80 || usage.OutputTokens != 23 || usage.ThoughtTokens != 12 {
 		t.Fatalf("usage = %+v", usage)
+	}
+	if usage.Total() != 155 {
+		t.Fatalf("usage.Total() = %d, want 155 (120 prompt + 35 completion)", usage.Total())
 	}
 }
 
@@ -253,8 +259,10 @@ func TestOpenAICompatSSE_ErrorsTruncationAndRefusal(t *testing.T) {
 		t.Fatalf("expected ZDR_UNAVAILABLE for cleartext ZDR endpoint, got %v", err)
 	}
 
-	// 6. HTTP 429 maps to ReasonModelRateLimited.
+	// 6. HTTP 429 maps to ReasonModelRateLimited and propagates Retry-After / X-RateLimit-Reset (b2-012).
 	rlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "120")
+		w.Header().Set("X-RateLimit-Reset", "1799999999")
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = w.Write([]byte(`{"error":{"message":"rate limit hit"}}`))
 	}))
@@ -271,5 +279,46 @@ func TestOpenAICompatSSE_ErrorsTruncationAndRefusal(t *testing.T) {
 	})
 	if !errors.As(rlErr, &ge) || ge.Reason != errs.ReasonModelRateLimited {
 		t.Fatalf("expected ReasonModelRateLimited on 429, got %v", rlErr)
+	}
+	if ge.Metadata["retryAfter"] != "120" || ge.Metadata["rateLimitReset"] != "1799999999" {
+		t.Fatalf("429 metadata missing rate-limit headers: %+v", ge.Metadata)
+	}
+
+	// 7. b2-008: reasoning_tokens > completion_tokens clamps OutputTokens to 0.
+	clampStream := strings.NewReader(
+		"data: {\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":\"stop\"}]}\n\n" +
+			"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"completion_tokens_details\":{\"reasoning_tokens\":9}}}\n\n" +
+			"data: [DONE]\n\n",
+	)
+	var clamped *Usage
+	for ev := range DecodeOpenAICompatSSE(context.Background(), clampStream) {
+		if ev.Err != nil {
+			t.Fatalf("unexpected err: %v", ev.Err)
+		}
+		if ev.Usage != nil {
+			clamped = ev.Usage
+		}
+	}
+	if clamped == nil || clamped.OutputTokens != 0 || clamped.ThoughtTokens != 9 {
+		t.Fatalf("clamped usage = %+v, want OutputTokens=0 ThoughtTokens=9", clamped)
+	}
+
+	// 8. b2-017: cumulative tool call arguments across small chunks are capped.
+	oldCap := maxOpenAIToolArgsBytes
+	maxOpenAIToolArgsBytes = 32
+	defer func() { maxOpenAIToolArgsBytes = oldCap }()
+	bigToolStream := strings.NewReader(
+		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"edit\",\"arguments\":\"12345678901234567890\"}}]}}]}\n\n" +
+			"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"12345678901234567890\"}}]}}]}\n\n" +
+			"data: [DONE]\n\n",
+	)
+	var capErr error
+	for ev := range DecodeOpenAICompatSSE(context.Background(), bigToolStream) {
+		if ev.Err != nil {
+			capErr = ev.Err
+		}
+	}
+	if capErr == nil || !strings.Contains(capErr.Error(), "exceed") {
+		t.Fatalf("expected tool args cap error, got %v", capErr)
 	}
 }

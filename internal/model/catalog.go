@@ -147,7 +147,11 @@ func (c *Catalog) fetchLive(ctx context.Context) ([]CatalogEntry, error) {
 
 	client := c.cfg.Client
 	if client == nil {
-		client = &http.Client{Timeout: defaultCatalogTimeout}
+		client = &http.Client{Timeout: defaultCatalogTimeout, CheckRedirect: noRedirect}
+	} else if client.CheckRedirect == nil {
+		cp := *client
+		cp.CheckRedirect = noRedirect
+		client = &cp
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
 	if err != nil {
