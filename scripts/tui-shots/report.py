@@ -49,27 +49,29 @@ FRAMES = [
      "Nine ✓ ⚠ ✗ checks with fixes and a summary. The gemini-api fix does not name an npm package: the PRD gives no install command."),
 ]
 
-# Interaction scenarios that have no frame of their own.
-INTERACTIONS = [
-    ("03-input-editing", "Input editing: cursor, ←/→ insert mid-line, ctrl+a home, ctrl+u clear"),
-    ("04-multiline-paste", "Multi-line paste grows the input instead of scrolling the first line away"),
-    ("06-help-picker", "/help opens the command list; typing filters it"),
-    ("07-model-picker", "/model picker; the pick shows on the input border"),
-    ("08-think-picker", "/think picker with the levels the model supports"),
-    ("09-mode-cycle", "shift+tab cycles ask → accept edits → auto → plan on the chip"),
-    ("10-keybindings", "? lists every binding (TUI-11)"),
-    ("11-streaming", "A reply streaming in, with the running status line, then rendered markdown"),
-    ("13-todo-list", "update_plan as ☒ ◐ ☐ rows"),
-    ("15-approval-destructive", "A destructive command: only yes / no, flagged, never remembered"),
-    ("18-multi-turn-and-rewind", "A second prompt edits a file read on the first; /rewind undoes the last turn"),
-    ("19-history-recall", "↑ recalls the previous prompt"),
-    ("20-esc-interrupt-and-clear", "Esc interrupts the turn; esc esc clears the input"),
-    ("21-long-output-scrollback", "60 lines of output: the start is kept in the terminal's scrollback"),
-    ("22-resize", "Resizing repaints once at the new width (no duplicate transcript)"),
-    ("23-info-commands", "/usage, /cost and /account"),
-    ("24-plugins-panel", "/plugins in the shared bordered panel"),
-    ("02-first-run-80x24", "First run at the 80×24 floor"),
-]
+# Optional curated descriptions for interaction scenarios. Any scenario
+# directory present in <shots-dir> not covered by FRAMES is auto-discovered, so
+# newly added scenarios appear in the report without manual list edits.
+INTERACTION_DESCS = {
+    "02-first-run-80x24": "First run at the 80×24 floor",
+    "03-input-editing": "Input editing: cursor, ←/→ insert mid-line, ctrl+a home, ctrl+u clear",
+    "04-multiline-paste": "Multi-line paste grows the input instead of scrolling the first line away",
+    "06-help-picker": "/help opens the command list; typing filters it",
+    "07-model-picker": "/model picker; the pick shows on the input border",
+    "08-think-picker": "/think picker with the levels the model supports",
+    "09-mode-cycle": "shift+tab cycles ask → accept edits → auto → plan on the chip",
+    "10-keybindings": "? lists every binding (TUI-11)",
+    "11-streaming": "A reply streaming in, with the running status line, then rendered markdown",
+    "13-todo-list": "update_plan as ☒ ◐ ☐ rows",
+    "15-approval-destructive": "A destructive command: only yes / no, flagged, never remembered",
+    "18-multi-turn-and-rewind": "A second prompt edits a file read on the first; /rewind undoes the last turn",
+    "19-history-recall": "↑ recalls the previous prompt",
+    "20-esc-interrupt-and-clear": "Esc interrupts the turn; esc esc clears the input",
+    "21-long-output-scrollback": "60 lines of output: the start is kept in the terminal's scrollback",
+    "22-resize": "Resizing repaints once at the new width (no duplicate transcript)",
+    "23-info-commands": "/usage, /cost and /account",
+    "24-plugins-panel": "/plugins in the shared bordered panel",
+}
 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -118,8 +120,34 @@ Re-run: <code>scripts/tui-shots/run.sh</code>.</p>
 
 def quantise(src, dst):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    im = Image.open(src).convert("RGB")
-    im.quantize(colors=64, method=Image.Quantize.MEDIANCUT).save(dst, optimize=True)
+    with Image.open(src) as raw:
+        im = raw.convert("RGB")
+        im.quantize(colors=64, method=Image.Quantize.MEDIANCUT).save(dst, optimize=True)
+
+
+def scenario_description(scen):
+    if scen in INTERACTION_DESCS:
+        return INTERACTION_DESCS[scen]
+    label = re.sub(r"^\d+-", "", scen).replace("-", " ").strip()
+    return label[:1].upper() + label[1:] if label else scen
+
+
+def discover_interactions(shots_dir):
+    """Return sorted (scenario_dir_name, description) for every captured
+    scenario directory in shots_dir not already shown as a design frame."""
+    frame_shots = {(scen, shot + ".png") for _, scen, shot, _, _ in FRAMES if scen and shot}
+    entries = []
+    for entry in sorted(os.listdir(shots_dir)):
+        d = os.path.join(shots_dir, entry)
+        if not os.path.isdir(d):
+            continue
+        pngs = sorted(
+            f for f in os.listdir(d)
+            if f.endswith(".png") and f != "CRASH.png" and (entry, f) not in frame_shots
+        )
+        if pngs:
+            entries.append((entry, scenario_description(entry), pngs))
+    return entries
 
 
 def main():
@@ -127,7 +155,8 @@ def main():
     if os.path.isdir(out):
         shutil.rmtree(out)
     os.makedirs(out)
-    text = open(log).read()
+    with open(log) as f:
+        text = f.read()
     passed = len(re.findall(r"^PASS", text, re.M))
     total = passed + len(re.findall(r"^FAIL", text, re.M))
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -139,9 +168,13 @@ def main():
         quantise(os.path.join(design, name + ".png"), os.path.join(out, "design", name + ".png"))
         actual = '<div class="empty">Not built: ' + html.escape(note.split(";")[0]) + "</div>"
         if scen:
-            rel = f"shots/{scen}/{shot}.png"
-            quantise(os.path.join(shots, scen, shot + ".png"), os.path.join(out, rel))
-            actual = f'<figure><figcaption>gty — scenario {scen}, shot “{shot}”</figcaption><img src="{rel}" alt="gty {name}"></figure>'
+            src_png = os.path.join(shots, scen, shot + ".png")
+            if os.path.exists(src_png):
+                rel = f"shots/{scen}/{shot}.png"
+                quantise(src_png, os.path.join(out, rel))
+                actual = f'<figure><figcaption>gty — scenario {scen}, shot “{shot}”</figcaption><img src="{rel}" alt="gty {name}"></figure>'
+            else:
+                actual = f'<div class="empty">Missing shot: <code>{html.escape(scen)}/{html.escape(shot)}.png</code></div>'
         cls = verdict.replace(" ", "")
         frames_html.append(
             f'<section class="frame"><header><h3>{name}</h3><span class="badge {cls}">{verdict}</span></header>'
@@ -150,13 +183,12 @@ def main():
             f"{actual}</div></section>")
 
     inter_html = []
-    for scen, desc in INTERACTIONS:
+    for scen, desc, pngs in discover_interactions(shots):
         d = os.path.join(shots, scen)
-        pngs = sorted(f for f in os.listdir(d) if f.endswith(".png") and f != "CRASH.png")
         for f in pngs:
             rel = f"shots/{scen}/{f}"
             quantise(os.path.join(d, f), os.path.join(out, rel))
-            inter_html.append(f'<figure><figcaption>{html.escape(desc)} — <code>{scen}/{f[:-4]}</code></figcaption>'
+            inter_html.append(f'<figure><figcaption>{html.escape(desc)} — <code>{html.escape(scen)}/{html.escape(f[:-4])}</code></figcaption>'
                               f'<img src="{rel}" alt="{html.escape(desc)}"></figure>')
 
     page = PAGE.format(when=datetime.now().strftime("%-d %b %Y %H:%M"), commit=commit, passed=passed, total=total,

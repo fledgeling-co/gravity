@@ -199,21 +199,6 @@ func NewSkillIndex(entries []SkillEntry) *SkillIndex {
 	return idx
 }
 
-// NewSkillIndexFromSkills adapts a plain []Skill slice (from DiscoverSkills)
-// into a SkillIndex.
-func NewSkillIndexFromSkills(skills []Skill) *SkillIndex {
-	entries := make([]SkillEntry, 0, len(skills))
-	for _, s := range skills {
-		entries = append(entries, SkillEntry{
-			Name:        s.Name,
-			Description: s.Description,
-			Path:        s.Path,
-			Source:      "skill",
-		})
-	}
-	return NewSkillIndex(entries)
-}
-
 // Len returns the number of indexed skill entries.
 func (idx *SkillIndex) Len() int {
 	if idx == nil {

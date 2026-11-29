@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+
+	"github.com/fledgeling-co/gravity/internal/fsutil"
 )
 
 // Policy files (POL-1). Rules are declared in a JSON file — .gravity/policy.json
@@ -124,14 +127,24 @@ func (r Rule) Describe() string {
 	return verb + " (unspecified)"
 }
 
+// appendRuleMu serializes AppendRule's read-modify-write of policy files.
+var appendRuleMu sync.Mutex
+
 // AppendRule adds a rule to the policy file at path, creating it if absent, and
 // writes it back owner-only (POL-6: the approval scope "add an allow rule to
 // policy"). It refuses a rule that matches every action, the same guard LoadFile
 // applies, so an approval can never widen into a blanket allow.
+//
+// The read-modify-write is serialized within the process so concurrent
+// approvals never drop each other's rules, and the write itself is atomic
+// (unpredictable temp name, fsync, rename) so a concurrent reader or another
+// process never sees a torn policy file.
 func AppendRule(path string, r Rule) error {
 	if r.matchesEverything() {
 		return fmt.Errorf("refusing a rule that matches every action")
 	}
+	appendRuleMu.Lock()
+	defer appendRuleMu.Unlock()
 	var pj policyJSON
 	if data, err := os.ReadFile(path); err == nil {
 		if err := json.Unmarshal(data, &pj); err != nil {
@@ -157,35 +170,5 @@ func AppendRule(path string, r Rule) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".policy-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if _, err := f.Write(append(out, '\n')); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return fsutil.WriteFileAtomic(path, append(out, '\n'), 0o600)
 }

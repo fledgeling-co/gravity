@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/fsutil"
 	"github.com/fledgeling-co/gravity/internal/redact"
 )
 
@@ -215,35 +216,8 @@ func savePersistedStore(path string, nextID int, tasks []Task, red *redact.Redac
 	}
 	payload = append(payload, '\n')
 
-	tmp, err := os.CreateTemp(dir, "schedules-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp schedule store: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpPath) }
-
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return fmt.Errorf("chmod schedule store 0600: %w", err)
-	}
-	if _, err := tmp.Write(payload); err != nil {
-		_ = tmp.Close()
-		cleanup()
+	if err := fsutil.WriteFileAtomic(path, payload, 0o600); err != nil {
 		return fmt.Errorf("write schedule store: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return fmt.Errorf("sync schedule store: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		cleanup()
-		return fmt.Errorf("close schedule store: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		cleanup()
-		return fmt.Errorf("rename schedule store: %w", err)
 	}
 	return nil
 }

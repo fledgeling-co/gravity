@@ -66,7 +66,7 @@ if [ "$quick" -eq 0 ]; then
   if command -v govulncheck >/dev/null 2>&1; then
     govulncheck ./... 2>&1 | tee "$vuln_out" || vuln_rc=${PIPESTATUS[0]}
   else
-    go run golang.org/x/vuln/cmd/govulncheck@latest ./... 2>&1 | tee "$vuln_out" || vuln_rc=${PIPESTATUS[0]}
+    go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./... 2>&1 | tee "$vuln_out" || vuln_rc=${PIPESTATUS[0]}
   fi
   if [ "$vuln_rc" -ne 0 ]; then
     if grep -qiE 'dial tcp|no such host|network is unreachable|temporary failure in name resolution|lookup (vuln\.go\.dev|proxy\.golang\.org)|i/o timeout|TLS handshake timeout' "$vuln_out"; then

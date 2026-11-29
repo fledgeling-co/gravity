@@ -34,3 +34,7 @@ __pycache__/
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
+
+# local code review packets and reports (never committed)
+/.code-review/
+/code-review-*.md

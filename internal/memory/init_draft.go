@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/fledgeling-co/gravity/internal/fsutil"
 	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/workspace"
 )
@@ -438,37 +439,9 @@ func WriteInitFile(root, filename, content string, force bool) (string, error) {
 		scrubbed += "\n"
 	}
 
-	tmp, err := os.CreateTemp(ws.Root, ".init-*.tmp")
-	if err != nil {
+	if err := fsutil.WriteFileAtomic(dest, []byte(scrubbed), 0o644); err != nil {
 		return "", err
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return "", err
-	}
-	if _, err := tmp.WriteString(scrubbed); err != nil {
-		_ = tmp.Close()
-		return "", err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmpPath, dest); err != nil {
-		return "", err
-	}
-	cleanup = false
 	return dest, nil
 }
 

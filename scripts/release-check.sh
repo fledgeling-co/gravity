@@ -61,7 +61,7 @@ if [[ ${#containers[@]} -eq 0 ]]; then
   fail=1
 fi
 
-for c in "${containers[@]}"; do
+for c in ${containers[@]+"${containers[@]}"}; do
   note "assessing container $c"
   case "$c" in
     *.pkg) assess_type="install" ;;
@@ -78,11 +78,24 @@ for c in "${containers[@]}"; do
 done
 
 # --- bare gty binaries: Developer ID signature + hardened runtime --------------
+# dist/ holds the Linux ELF builds alongside the macOS universal binary, so only
+# Mach-O gty binaries are codesign-checked. At least one must be present: a
+# release with no macOS binary at all fails rather than passing vacuously.
 macbins=()
-while IFS= read -r -d '' f; do macbins+=("$f"); done \
-  < <(find "$dist" -type f -perm -111 -name 'gty' -print0 2>/dev/null)
+while IFS= read -r -d '' f; do
+  if file -b "$f" | grep -q 'Mach-O'; then
+    macbins+=("$f")
+  else
+    note "skipping non-Mach-O binary $f ($(file -b "$f" | cut -d, -f1))"
+  fi
+done < <(find "$dist" -type f -perm -111 -name 'gty' -print0 2>/dev/null)
 
-for bin in "${macbins[@]}"; do
+if [[ ${#macbins[@]} -eq 0 ]]; then
+  note "FAIL: no Mach-O gty binary in $dist — the macOS build must be present and signed"
+  fail=1
+fi
+
+for bin in ${macbins[@]+"${macbins[@]}"}; do
   note "checking signature of $bin"
   if ! codesign --verify --strict --verbose=1 "$bin" 2>&1; then
     note "FAIL: codesign --verify rejected $bin"

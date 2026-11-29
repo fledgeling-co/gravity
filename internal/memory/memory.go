@@ -16,7 +16,6 @@
 package memory
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -30,6 +29,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/fledgeling-co/gravity/internal/fsutil"
 	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/tools"
 	"github.com/fledgeling-co/gravity/internal/untrusted"
@@ -277,7 +277,7 @@ func (s *Store) Save(scope Scope, slug, title, body string, tags []string) (Entr
 	}
 
 	data := marshalEntry(entry)
-	if err := writeFileAtomic(dir, target, data); err != nil {
+	if err := fsutil.WriteFileAtomic(target, data, 0o600); err != nil {
 		return Entry{}, err
 	}
 	return entry, nil
@@ -794,46 +794,6 @@ func parseEntry(scope Scope, slug, path, content string, modTime time.Time) Entr
 	}
 	e.Body = strings.TrimSpace(content)
 	return e
-}
-
-func writeFileAtomic(dir, target string, data []byte) error {
-	tmp, err := os.CreateTemp(dir, ".memory-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	bw := bufio.NewWriter(tmp)
-	if _, err := bw.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := bw.Flush(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		return err
-	}
-	cleanup = false
-	return os.Chmod(target, 0o600)
 }
 
 func cleanHeaderField(s string) string {

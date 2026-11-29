@@ -112,14 +112,9 @@ func DefaultLSPSpecs() []LSPLanguageSpec {
 	}
 }
 
-// DetectLSPServers scans PATH for installed language servers across all
-// built-in stacks without spawning any subprocess (EDIT-11, PERF-3).
-func DetectLSPServers() []LSPServer {
-	return DetectLSPServersWithLookup(exec.LookPath)
-}
-
-// DetectLSPServersWithLookup is DetectLSPServers with an injectable binary
-// lookup function for deterministic testing.
+// DetectLSPServersWithLookup scans for installed language servers across all
+// built-in stacks without spawning any subprocess (EDIT-11, PERF-3). A nil
+// lookPath defaults to exec.LookPath.
 func DetectLSPServersWithLookup(lookPath func(string) (string, error)) []LSPServer {
 	if lookPath == nil {
 		lookPath = exec.LookPath

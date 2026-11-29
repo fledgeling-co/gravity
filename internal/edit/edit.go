@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/fsutil"
 	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
@@ -328,30 +329,16 @@ func (e *Engine) Apply(path string, edits []Edit) error {
 }
 
 // atomicWrite writes data to path atomically (EDIT-4): a temp file in the same
-// directory, fsync, then rename, preserving the existing mode.
+// directory, fsync, then rename, preserving the existing mode. A new file is
+// created owner-only (0600), the mode os.CreateTemp has always given it here.
 func atomicWrite(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".gty-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
+	perm := os.FileMode(0o600)
 	if fi, err := os.Stat(path); err == nil {
-		os.Chmod(tmp, fi.Mode().Perm())
+		perm = fi.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return err
 	}
-	return os.Rename(tmp, path)
+	return fsutil.WriteFileAtomic(path, data, perm)
 }
 
 // Write creates a file or replaces one that was read this session (EDIT-1 for a

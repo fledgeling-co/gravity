@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/fsutil"
 )
 
 // Managed session git worktrees and `.worktreeinclude` copying (PRD v2 GIT-5).
@@ -234,13 +235,8 @@ func CreateSessionWorktreeIn(ctx context.Context, repoRoot, baseDir, name, ref s
 	}, nil
 }
 
-// ListSessionWorktrees returns all managed session worktrees for repoRoot
-// under DefaultWorktreeRoot() (GIT-5).
-func ListSessionWorktrees(ctx context.Context, repoRoot string) ([]Worktree, error) {
-	return ListSessionWorktreesIn(ctx, repoRoot, DefaultWorktreeRoot())
-}
-
-// ListSessionWorktreesIn returns managed session worktrees for repoRoot under baseDir.
+// ListSessionWorktreesIn returns managed session worktrees for repoRoot under
+// baseDir (falling back to DefaultWorktreeRoot when baseDir is empty) (GIT-5).
 func ListSessionWorktreesIn(ctx context.Context, repoRoot, baseDir string) ([]Worktree, error) {
 	top, err := resolveRepoTopLevel(ctx, repoRoot)
 	if err != nil {
@@ -290,13 +286,9 @@ func ListSessionWorktreesIn(ctx context.Context, repoRoot, baseDir string) ([]Wo
 	return out, nil
 }
 
-// RemoveSessionWorktree removes a managed session worktree by short name or
-// path. When force is false, a dirty worktree is refused with WORKTREE_CONFLICT (GIT-5).
-func RemoveSessionWorktree(ctx context.Context, repoRoot, nameOrPath string, force bool) error {
-	return RemoveSessionWorktreeIn(ctx, repoRoot, DefaultWorktreeRoot(), nameOrPath, force)
-}
-
-// RemoveSessionWorktreeIn is RemoveSessionWorktree with an explicit baseDir.
+// RemoveSessionWorktreeIn removes a managed session worktree under baseDir by
+// short name or path. When force is false, a dirty worktree is refused with
+// WORKTREE_CONFLICT (GIT-5).
 func RemoveSessionWorktreeIn(ctx context.Context, repoRoot, baseDir, nameOrPath string, force bool) error {
 	needle := strings.TrimSpace(nameOrPath)
 	if needle == "" {
@@ -354,13 +346,9 @@ func RemoveSessionWorktreeIn(ctx context.Context, repoRoot, baseDir, nameOrPath 
 	return nil
 }
 
-// PruneSessionWorktrees prunes stale git worktree administrative metadata and
-// removes orphaned directories for repoRoot under DefaultWorktreeRoot() (GIT-5).
-func PruneSessionWorktrees(ctx context.Context, repoRoot string) ([]string, error) {
-	return PruneSessionWorktreesIn(ctx, repoRoot, DefaultWorktreeRoot())
-}
-
-// PruneSessionWorktreesIn is PruneSessionWorktrees with an explicit baseDir.
+// PruneSessionWorktreesIn prunes stale git worktree administrative metadata and
+// removes orphaned directories for repoRoot under baseDir (falling back to
+// DefaultWorktreeRoot when baseDir is empty) (GIT-5).
 func PruneSessionWorktreesIn(ctx context.Context, repoRoot, baseDir string) ([]string, error) {
 	top, err := resolveRepoTopLevel(ctx, repoRoot)
 	if err != nil {
@@ -896,42 +884,16 @@ func copyFileAtomicPreservingMode(src, dst string, mode os.FileMode) error {
 		return fmt.Errorf(".worktreeinclude source %q is not a regular file", src)
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".wtinc-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpName) }
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return err
-	}
-	n, err := io.Copy(tmp, io.LimitReader(in, maxIncludeSingleBytes+1))
-	if err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return err
-	}
-	if n > maxIncludeSingleBytes {
-		_ = tmp.Close()
-		cleanup()
-		return fmt.Errorf(".worktreeinclude file exceeds per-file limit (%d bytes)", maxIncludeSingleBytes)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := os.Rename(tmpName, dst); err != nil {
-		cleanup()
-		return err
-	}
-	return nil
+	return fsutil.WriteAtomic(dst, mode, func(w io.Writer) error {
+		n, err := io.Copy(w, io.LimitReader(in, maxIncludeSingleBytes+1))
+		if err != nil {
+			return err
+		}
+		if n > maxIncludeSingleBytes {
+			return fmt.Errorf(".worktreeinclude file exceeds per-file limit (%d bytes)", maxIncludeSingleBytes)
+		}
+		return nil
+	})
 }
 
 func parseWorktreePorcelain(raw string) []Worktree {

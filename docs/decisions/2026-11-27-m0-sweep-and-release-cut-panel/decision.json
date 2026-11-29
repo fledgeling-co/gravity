@@ -20,7 +20,7 @@
       "needs_confirmation": false
     },
     {
-      "action": "Verify the temporary session-created clone ~/Dev/diolog-swe-bench-gravity-adapter has a clean git status and no unmerged work missing from /Volumes/LLMs/Dev/diolog-swe-bench, then remove it while leaving unrelated dirty files in diolog-swe-bench untouched; commit Gravity changes locally on main (never push) and sync STATUS.html / ARMADA.md labeled 'local RC finalized; M0/1.0 acceptance pending'.",
+      "action": "Verify the temporary session-created clone ~/Dev/diolog-swe-bench-gravity-adapter has a clean git status and no unmerged work missing from <diolog-swe-bench>, then remove it while leaving unrelated dirty files in diolog-swe-bench untouched; commit Gravity changes locally on main (never push) and sync STATUS.html / ARMADA.md labeled 'local RC finalized; M0/1.0 acceptance pending'.",
       "needs_confirmation": false
     },
     {
@@ -90,9 +90,9 @@
   ],
   "dissent": [],
   "evidence": [
-    "/Volumes/LLMs/Dev/diolog-swe-bench/packages/harness/src/db.ts:69-72",
-    "/Volumes/LLMs/Dev/diolog-swe-bench/packages/harness/src/run.ts:2282-2292,2324,2334",
-    "/Volumes/LLMs/Dev/diolog-swe-bench/packages/harness/src/adapters/gravity.ts:218,258-291",
+    "<diolog-swe-bench>/packages/harness/src/db.ts:69-72",
+    "<diolog-swe-bench>/packages/harness/src/run.ts:2282-2292,2324,2334",
+    "<diolog-swe-bench>/packages/harness/src/adapters/gravity.ts:218,258-291",
     "internal/runtime/headless.go:67-95",
     "cmd/gty/eval_cmd.go:256-305",
     "docs/decisions/2026-11-27-release-dmg-and-m0-path-panel/decision.json:14-25",
