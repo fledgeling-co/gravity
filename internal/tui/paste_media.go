@@ -1391,47 +1391,4 @@ func RenderMediaChips(items []MediaAttachment, width int, caps theme.Caps, mode 
 
 // sanitizeMediaText neutralizes ANSI CSI/OSC/DCS escape sequences (including
 // unclosed sequences) and all C0/DEL/C1 control characters (SEC-3).
-func sanitizeMediaText(s string) string {
-	stripped := ansi.Strip(s)
-	// Also strip any unclosed ESC sequences that ansi.Strip leaves behind.
-	if idx := strings.IndexByte(stripped, '\x1b'); idx >= 0 {
-		stripped = stripResidualEscapes(stripped)
-	}
-	return strings.TrimSpace(cleanLine(stripped))
-}
-
-func stripResidualEscapes(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] != '\x1b' {
-			b.WriteByte(s[i])
-			continue
-		}
-		// Unclosed OSC / DCS / APC / PM / SOS: drop until BEL, ST, newline, or end.
-		if i+1 < len(s) {
-			next := s[i+1]
-			if next == ']' || next == 'P' || next == '_' || next == '^' || next == 'X' {
-				i += 2
-				for i < len(s) && s[i] != '\x07' && s[i] != '\n' {
-					if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '\\' {
-						i++
-						break
-					}
-					i++
-				}
-				continue
-			}
-			if next == '[' {
-				i += 2
-				for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
-					i++
-				}
-				continue
-			}
-			// 2-byte ESC sequence.
-			i++
-		}
-	}
-	return b.String()
-}
+func sanitizeMediaText(s string) string { return strings.TrimSpace(cleanLine(s)) }

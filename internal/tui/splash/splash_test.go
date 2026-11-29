@@ -41,3 +41,29 @@ func TestSplashDeterministic(t *testing.T) {
 		}
 	}
 }
+
+// Regression b6-007: particle glyphs must be indexed by rune (not raw UTF-8
+// byte) so RenderANSI never emits Latin-1 mojibake or 8-bit C1 control runes.
+func TestSplashParticleGlyphsAreValidRunesNoMojibakeOrC1(t *testing.T) {
+	allowed := map[rune]bool{}
+	for _, r := range glyphs {
+		allowed[r] = true
+	}
+	a := New(72, 16)
+	if len(a.parts) == 0 {
+		t.Fatal("expected non-empty particle slice")
+	}
+	for i, p := range a.parts {
+		if !allowed[p.ch] {
+			t.Fatalf("particle %d has invalid glyph rune U+%04X (%q), want one of %q", i, p.ch, p.ch, glyphs)
+		}
+	}
+	for f := 0; f < a.Frames(); f++ {
+		plain := a.RenderANSI(f, theme.Caps{NoColor: true})
+		for _, r := range plain {
+			if (r >= 0x80 && r <= 0x9f) || (r >= 0xa0 && r <= 0xff && !allowed[r]) {
+				t.Fatalf("frame %d emitted C1 control or Latin-1 mojibake U+%04X (%q)", f, r, r)
+			}
+		}
+	}
+}

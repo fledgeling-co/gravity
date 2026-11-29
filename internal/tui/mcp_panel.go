@@ -225,7 +225,11 @@ func (p *MCPPanel) Refresh(probe bool) {
 	}
 	ctx := p.opContext(15 * time.Second)
 	defer ctx.cancel()
-	p.servers = p.mgr.Snapshot(ctx.ctx, probe)
+	p.applyServers(p.mgr.Snapshot(ctx.ctx, probe))
+}
+
+func (p *MCPPanel) applyServers(servers []MCPServerStatus) {
+	p.servers = servers
 	if len(p.servers) == 0 {
 		p.idx = 0
 	} else if p.idx >= len(p.servers) {
@@ -238,8 +242,7 @@ type cancelCtx struct {
 	cancel context.CancelFunc
 }
 
-func (p *MCPPanel) opContext(d time.Duration) cancelCtx {
-	base := p.ctx
+func mcpOpContext(base context.Context, d time.Duration) cancelCtx {
 	if base == nil {
 		base = context.Background()
 	}
@@ -247,11 +250,42 @@ func (p *MCPPanel) opContext(d time.Duration) cancelCtx {
 	return cancelCtx{ctx: c, cancel: cancel}
 }
 
+func (p *MCPPanel) opContext(d time.Duration) cancelCtx {
+	return mcpOpContext(p.ctx, d)
+}
+
+// mcpOpDoneMsg delivers the result of an asynchronous MCPManager operation
+// (Reconnect, Login, Snapshot, SetEnabled, ApproveProjectServer) back to Update.
+type mcpOpDoneMsg struct {
+	status  string
+	servers []MCPServerStatus
+	hasList bool
+}
+
+// mcpDoctorDoneMsg delivers asynchronous MCPPanel Doctor checks back to Update.
+type mcpDoctorDoneMsg struct {
+	checks []DoctorCheck
+}
+
 // Update implements tea.Model.
 func (p *MCPPanel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		p.w, p.h = msg.Width, msg.Height
+		return p, nil
+	case mcpOpDoneMsg:
+		if msg.status != "" {
+			p.status = msg.status
+		}
+		if msg.hasList {
+			p.applyServers(msg.servers)
+		}
+		return p, nil
+	case mcpDoctorDoneMsg:
+		p.doctor = msg.checks
+		if p.status == "running doctor…" {
+			p.status = ""
+		}
 		return p, nil
 	case tea.KeyMsg:
 		closed, cmd := p.HandleKey(msg)
@@ -296,8 +330,7 @@ func (p *MCPPanel) handleListKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		}
 		return false, nil
 	case tea.KeySpace:
-		p.toggleSelectedEnabled()
-		return false, nil
+		return false, p.toggleSelectedEnabled()
 	case tea.KeyRunes:
 		if len(msg.Runes) != 1 {
 			return false, nil
@@ -311,15 +344,15 @@ func (p *MCPPanel) handleListKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		case 'j':
 			p.moveSelection(1)
 		case ' ':
-			p.toggleSelectedEnabled()
+			return false, p.toggleSelectedEnabled()
 		case 'r':
-			p.reconnectSelected()
+			return false, p.reconnectSelected()
 		case 'a':
 			p.enterApproveView()
 		case 'l':
-			p.loginSelected()
+			return false, p.loginSelected()
 		case 'd':
-			p.runDoctorView()
+			return false, p.runDoctorView()
 		}
 	}
 	return false, nil
@@ -349,7 +382,7 @@ func (p *MCPPanel) handleInspectKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 			case 'j':
 				p.scroll++
 			case 'r':
-				p.reconnectSelected()
+				return false, p.reconnectSelected()
 			case 'q':
 				p.view = mcpViewList
 				p.scroll = 0
@@ -370,19 +403,15 @@ func (p *MCPPanel) handleApproveKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		p.view = mcpViewList
 		p.status = "approval cancelled"
 		return false, nil
-	case tea.KeyEnter:
-		p.applyProjectDecision(srv.Name, true)
-		p.view = mcpViewList
-		return false, nil
 	case tea.KeyRunes:
 		if len(msg.Runes) == 1 {
 			switch msg.Runes[0] {
 			case 'y', 'Y', 'a':
-				p.applyProjectDecision(srv.Name, true)
 				p.view = mcpViewList
+				return false, p.applyProjectDecision(srv.Name, true)
 			case 'n', 'N', 'x':
-				p.applyProjectDecision(srv.Name, false)
 				p.view = mcpViewList
+				return false, p.applyProjectDecision(srv.Name, false)
 			case 'q':
 				p.view = mcpViewList
 				p.status = "approval cancelled"
@@ -419,7 +448,7 @@ func (p *MCPPanel) handleDoctorKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 				p.view = mcpViewList
 				p.scroll = 0
 			case 'r':
-				p.runDoctorView()
+				return false, p.runDoctorView()
 			}
 		}
 	}
@@ -434,47 +463,73 @@ func (p *MCPPanel) moveSelection(delta int) {
 	p.idx = (p.idx + delta + n) % n
 }
 
-func (p *MCPPanel) toggleSelectedEnabled() {
+func (p *MCPPanel) toggleSelectedEnabled() tea.Cmd {
 	if p.mgr == nil {
 		p.status = "MCP manager is not available"
-		return
+		return nil
 	}
 	srv, ok := p.Selected()
 	if !ok {
-		return
+		return nil
 	}
 	next := !srv.Enabled
-	if err := p.mgr.SetEnabled(srv.Name, next); err != nil {
-		p.status = fmt.Sprintf("could not change %s: %s", srv.Name, err.Error())
-		return
-	}
+	mgr, baseCtx, name := p.mgr, p.ctx, srv.Name
 	if next {
-		p.status = fmt.Sprintf("enabled %s", srv.Name)
+		p.status = fmt.Sprintf("enabling %s…", name)
 	} else {
-		p.status = fmt.Sprintf("disabled %s", srv.Name)
+		p.status = fmt.Sprintf("disabling %s…", name)
 	}
-	p.Refresh(false)
+	return func() tea.Msg {
+		if err := mgr.SetEnabled(name, next); err != nil {
+			return mcpOpDoneMsg{status: fmt.Sprintf("could not change %s: %s", name, err.Error())}
+		}
+		status := fmt.Sprintf("disabled %s", name)
+		if next {
+			status = fmt.Sprintf("enabled %s", name)
+		}
+		c := mcpOpContext(baseCtx, 15*time.Second)
+		defer c.cancel()
+		return mcpOpDoneMsg{status: status, servers: mgr.Snapshot(c.ctx, false), hasList: true}
+	}
 }
 
-func (p *MCPPanel) reconnectSelected() {
+func (p *MCPPanel) reconnectSelected() tea.Cmd {
 	if p.mgr == nil {
 		p.status = "MCP manager is not available"
-		return
+		return nil
 	}
+	mgr, baseCtx := p.mgr, p.ctx
 	srv, ok := p.Selected()
 	if !ok {
-		p.Refresh(true)
-		p.status = "probed MCP servers"
-		return
+		p.status = "probing MCP servers…"
+		return func() tea.Msg {
+			c := mcpOpContext(baseCtx, 15*time.Second)
+			defer c.cancel()
+			return mcpOpDoneMsg{
+				status:  "probed MCP servers",
+				servers: mgr.Snapshot(c.ctx, true),
+				hasList: true,
+			}
+		}
 	}
-	ctx := p.opContext(15 * time.Second)
-	defer ctx.cancel()
-	if err := p.mgr.Reconnect(ctx.ctx, srv.Name); err != nil {
-		p.status = fmt.Sprintf("probe %s failed: %s", srv.Name, err.Error())
-	} else {
-		p.status = fmt.Sprintf("connected to %s", srv.Name)
+	name := srv.Name
+	p.status = fmt.Sprintf("reconnecting %s…", name)
+	return func() tea.Msg {
+		c := mcpOpContext(baseCtx, 15*time.Second)
+		err := mgr.Reconnect(c.ctx, name)
+		c.cancel()
+		status := fmt.Sprintf("connected to %s", name)
+		if err != nil {
+			status = fmt.Sprintf("probe %s failed: %s", name, err.Error())
+		}
+		sc := mcpOpContext(baseCtx, 15*time.Second)
+		defer sc.cancel()
+		return mcpOpDoneMsg{
+			status:  status,
+			servers: mgr.Snapshot(sc.ctx, false),
+			hasList: true,
+		}
 	}
-	p.Refresh(false)
 }
 
 func (p *MCPPanel) enterApproveView() {
@@ -489,57 +544,81 @@ func (p *MCPPanel) enterApproveView() {
 	p.view = mcpViewApprove
 }
 
-func (p *MCPPanel) applyProjectDecision(name string, approve bool) {
+func (p *MCPPanel) applyProjectDecision(name string, approve bool) tea.Cmd {
 	if p.mgr == nil {
 		p.status = "MCP manager is not available"
-		return
+		return nil
 	}
-	if err := p.mgr.ApproveProjectServer(name, approve); err != nil {
-		p.status = fmt.Sprintf("approval update for %s failed: %s", name, err.Error())
-		return
-	}
+	mgr, baseCtx := p.mgr, p.ctx
 	if approve {
-		p.status = fmt.Sprintf("approved project server %s", name)
+		p.status = fmt.Sprintf("approving project server %s…", name)
 	} else {
-		p.status = fmt.Sprintf("rejected project server %s", name)
+		p.status = fmt.Sprintf("rejecting project server %s…", name)
 	}
-	p.Refresh(false)
+	return func() tea.Msg {
+		if err := mgr.ApproveProjectServer(name, approve); err != nil {
+			return mcpOpDoneMsg{status: fmt.Sprintf("approval update for %s failed: %s", name, err.Error())}
+		}
+		status := fmt.Sprintf("rejected project server %s", name)
+		if approve {
+			status = fmt.Sprintf("approved project server %s", name)
+		}
+		sc := mcpOpContext(baseCtx, 15*time.Second)
+		defer sc.cancel()
+		return mcpOpDoneMsg{
+			status:  status,
+			servers: mgr.Snapshot(sc.ctx, false),
+			hasList: true,
+		}
+	}
 }
 
-func (p *MCPPanel) loginSelected() {
+func (p *MCPPanel) loginSelected() tea.Cmd {
 	if p.mgr == nil {
 		p.status = "MCP manager is not available"
-		return
+		return nil
 	}
 	srv, ok := p.Selected()
 	if !ok {
-		return
+		return nil
 	}
 	if srv.Transport != "http" {
 		p.status = fmt.Sprintf("%s uses stdio transport (OAuth applies to http servers)", srv.Name)
-		return
+		return nil
 	}
-	ctx := p.opContext(2 * time.Minute)
-	defer ctx.cancel()
-	msg, err := p.mgr.Login(ctx.ctx, srv.Name)
-	if err != nil {
-		p.status = fmt.Sprintf("OAuth login for %s failed: %s", srv.Name, err.Error())
-		return
+	mgr, baseCtx, name := p.mgr, p.ctx, srv.Name
+	p.status = fmt.Sprintf("logging in to %s…", name)
+	return func() tea.Msg {
+		c := mcpOpContext(baseCtx, 2*time.Minute)
+		msg, err := mgr.Login(c.ctx, name)
+		c.cancel()
+		if err != nil {
+			return mcpOpDoneMsg{status: fmt.Sprintf("OAuth login for %s failed: %s", name, err.Error())}
+		}
+		sc := mcpOpContext(baseCtx, 15*time.Second)
+		defer sc.cancel()
+		return mcpOpDoneMsg{
+			status:  msg,
+			servers: mgr.Snapshot(sc.ctx, false),
+			hasList: true,
+		}
 	}
-	p.status = msg
-	p.Refresh(false)
 }
 
-func (p *MCPPanel) runDoctorView() {
+func (p *MCPPanel) runDoctorView() tea.Cmd {
 	if p.mgr == nil {
 		p.status = "MCP manager is not available"
-		return
+		return nil
 	}
-	ctx := p.opContext(30 * time.Second)
-	defer ctx.cancel()
-	p.doctor = p.mgr.Doctor(ctx.ctx)
+	mgr, baseCtx := p.mgr, p.ctx
 	p.view = mcpViewDoctor
 	p.scroll = 0
+	p.status = "running doctor…"
+	return func() tea.Msg {
+		c := mcpOpContext(baseCtx, 30*time.Second)
+		defer c.cancel()
+		return mcpDoctorDoneMsg{checks: mgr.Doctor(c.ctx)}
+	}
 }
 
 // View implements tea.Model, rendering the modal fitted to its configured size.
@@ -879,7 +958,7 @@ func (p *MCPPanel) boxed(w int, title, right, bottom string, body []string) stri
 }
 
 func sanitizeMCPCell(s string, max int) string {
-	return sanitizeCell(ansi.Strip(s), max)
+	return sanitizeCell(s, max)
 }
 
 func formatCompactCount(n int) string {

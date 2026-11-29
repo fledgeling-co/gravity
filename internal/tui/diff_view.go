@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -9,7 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"unicode/utf8"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -341,7 +340,13 @@ func parseUntrackedStatus(repoRoot, statusZ string) []DiffFile {
 	}
 	var out []DiffFile
 	records := strings.Split(statusZ, "\x00")
-	for i := 0; i < len(records); i++ {
+	// git status --porcelain=v1 -z terminates every record with NUL, so the
+	// last split element is empty unless output was truncated at the byte cap.
+	limit := len(records)
+	if !strings.HasSuffix(statusZ, "\x00") && limit > 0 {
+		limit--
+	}
+	for i := 0; i < limit; i++ {
 		rec := records[i]
 		if len(rec) < 4 {
 			continue
@@ -403,10 +408,46 @@ func parseHunkStart(header string) (oldStart, newStart int) {
 	return oldStart, newStart
 }
 
+const (
+	// Hard memory ceilings for read-only git inspection in /diff (PERF-4).
+	maxReadOnlyGitStdoutBytes = 4 << 20 // 4 MiB
+	maxReadOnlyGitStderrBytes = 64 << 10
+	diffLoadTimeout           = 10 * time.Second
+)
+
+// readOnlyGitHardenedFlags neutralize repo-local hooks, fsmonitor daemons,
+// external diff drivers, pagers, SSH commands, and attribute files when
+// inspecting an untrusted workspace.
+var readOnlyGitHardenedFlags = []string{
+	"-c", "core.fsmonitor=false",
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "diff.external=",
+	"-c", "core.pager=cat",
+	"-c", "core.sshCommand=false",
+	"-c", "core.attributesFile=/dev/null",
+}
+
+func readOnlyGitArgs(dir string, args ...string) []string {
+	full := make([]string, 0, len(readOnlyGitHardenedFlags)+2+len(args))
+	full = append(full, readOnlyGitHardenedFlags...)
+	full = append(full, "-C", dir)
+	full = append(full, args...)
+	return full
+}
+
+func readOnlyGitEnv() []string {
+	return append(allowlistedStatuslineEnv(), "GIT_TERMINAL_PROMPT=0")
+}
+
 func runReadOnlyGit(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	var out, errBuf bytes.Buffer
+	return runReadOnlyGitWithLimit(ctx, dir, maxReadOnlyGitStdoutBytes, maxReadOnlyGitStderrBytes, args...)
+}
+
+func runReadOnlyGitWithLimit(ctx context.Context, dir string, stdoutLimit, stderrLimit int, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", readOnlyGitArgs(dir, args...)...)
+	cmd.Env = readOnlyGitEnv()
+	out := limitedBuffer{limit: stdoutLimit}
+	errBuf := limitedBuffer{limit: stderrLimit}
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
@@ -417,6 +458,22 @@ func runReadOnlyGit(ctx context.Context, dir string, args ...string) (string, er
 		return "", err
 	}
 	return out.String(), nil
+}
+
+// diffLoadedMsg delivers the result of loading `/diff` asynchronously off the
+// Bubble Tea Update loop.
+type diffLoadedMsg struct {
+	snap DiffSnapshot
+	err  error
+}
+
+func loadDiffCmd(cwd string, red *redact.Redactor) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), diffLoadTimeout)
+		defer cancel()
+		snap, err := LoadGitDiffWithRedactor(ctx, cwd, red)
+		return diffLoadedMsg{snap: snap, err: err}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1024,38 +1081,8 @@ func buildCommitDraftPrompt(snap DiffSnapshot) string {
 
 // sanitizeDiffCodeLine strips all 7-bit and 8-bit ANSI/OSC/CSI/DCS/C0/C1/DEL
 // and bidi escapes while preserving leading and internal code indentation.
-func sanitizeDiffCodeLine(s string) string {
-	if s == "" {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] == 0x1b {
-			i = pickerSkip7BitEscape(s, i)
-			continue
-		}
-		if c1, w, ok := pickerPeekC1(s, i); ok {
-			i = pickerSkip8BitEscape(s, i, c1, w)
-			continue
-		}
-		r, sz := utf8.DecodeRuneInString(s[i:])
-		i += sz
-		if r == utf8.RuneError && sz == 1 {
-			continue
-		}
-		switch {
-		case r == '\t':
-			b.WriteString("    ")
-		case r == '\r' || r == '\n':
-			b.WriteByte(' ')
-		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
-			continue
-		case (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0x200e || r == 0x200f || r == 0xfeff:
-			continue
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
+func sanitizeDiffCodeLine(s string) string { return sanitizeTerminal(s, diffCodeLineOpts) }
+
+// diffCodeLineOpts keeps code indentation: tabs expand, CR/LF become spaces,
+// invalid UTF-8 is dropped.
+var diffCodeLineOpts = sanitizeOpts{Newline: " ", CR: " ", Tab: "    "}

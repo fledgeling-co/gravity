@@ -11,9 +11,11 @@ import (
 	"strings"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/fledgeling-co/gravity/internal/theme"
+	tuistrings "github.com/fledgeling-co/gravity/internal/tui/strings"
 )
 
 // Wave 1C /context breakdown, /copy clipboard helper, and live /theme switcher
@@ -141,7 +143,10 @@ func formatIntComma(n int) string {
 // LastAssistantText returns the concatenated markdown text of the most recent
 // assistant reply in the transcript, or ("", false) if none exists (TUI-29 /copy).
 func (m Model) LastAssistantText() (string, bool) {
-	return lastAssistantEntryText(m.entries)
+	// Only the current conversation: entries before clearBoundary belong to a
+	// cleared or switched-away session.
+	start := clampInt(m.clearBoundary, 0, len(m.entries))
+	return lastAssistantEntryText(m.entries[start:])
 }
 
 func lastAssistantEntryText(entries []entry) (string, bool) {
@@ -170,6 +175,27 @@ func joinReversed(parts []string) string {
 	return strings.Join(parts, "\n\n")
 }
 
+// copyTimeout bounds the OS clipboard helper (pbcopy, wl-copy, xclip, xsel).
+const copyTimeout = 5 * time.Second
+
+// copyDoneMsg reports the outcome of an asynchronous /copy.
+type copyDoneMsg struct {
+	bytes  int
+	method string
+	err    error
+}
+
+// copyCmd copies text off the Bubble Tea event loop: the clipboard helper is
+// an external process that can hang, and Update must stay responsive.
+func copyCmd(text string, opts CopyOptions) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), copyTimeout)
+		defer cancel()
+		method, err := CopyToClipboard(ctx, text, opts)
+		return copyDoneMsg{bytes: len(text), method: method, err: err}
+	}
+}
+
 // FormatOSC52 encodes text into a standard OSC 52 clipboard write sequence.
 func FormatOSC52(text string) (string, error) {
 	if text == "" {
@@ -196,7 +222,7 @@ type CopyOptions struct {
 // It returns the method(s) that succeeded or an error when neither path succeeded.
 func CopyToClipboard(ctx context.Context, text string, opts CopyOptions) (string, error) {
 	if text == "" {
-		return "", errors.New("nothing to copy — no assistant reply yet")
+		return "", errors.New(tuistrings.CopyEmptyNote)
 	}
 	var methods []string
 	var errsList []string

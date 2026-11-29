@@ -6,6 +6,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/fledgeling-co/gravity/internal/theme"
 )
 
 // Line diffs (TUI-4, TUI-8): an edit's receipt shows +added −removed and expands
@@ -107,6 +109,18 @@ const diffContext = 2
 // renderDiff renders the changed hunks of d, numbered and banded to width, at
 // most max lines; omitted regions show as ⋯. The first line carries the ⎿
 // receipt connector.
+func (m Model) diffBands() (addBand, delBand lipgloss.Style) {
+	if m.caps.NoColor {
+		return lipgloss.NewStyle(), lipgloss.NewStyle()
+	}
+	if m.lightTheme() {
+		return lipgloss.NewStyle().Foreground(theme.LightDiffAdd.Lip()).Background(theme.LightDiffAddBG.Lip()),
+			lipgloss.NewStyle().Foreground(theme.LightDiffRemove.Lip()).Background(theme.LightDiffRemoveBG.Lip())
+	}
+	return lipgloss.NewStyle().Foreground(theme.DiffAdd.Lip()).Background(theme.DiffAddBG.Lip()),
+		lipgloss.NewStyle().Foreground(theme.DiffRemove.Lip()).Background(theme.DiffRemoveBG.Lip())
+}
+
 func (m Model) renderDiff(d []DiffLine, width, max int) []string {
 	keep := make([]bool, len(d))
 	for i, l := range d {
@@ -118,11 +132,7 @@ func (m Model) renderDiff(d []DiffLine, width, max int) []string {
 			}
 		}
 	}
-	addBand := lipgloss.NewStyle().Foreground(lipgloss.Color("#81C995")).Background(lipgloss.Color("#18331F"))
-	delBand := lipgloss.NewStyle().Foreground(lipgloss.Color("#F28B82")).Background(lipgloss.Color("#3F2420"))
-	if m.caps.NoColor {
-		addBand, delBand = lipgloss.NewStyle(), lipgloss.NewStyle()
-	}
+	addBand, delBand := m.diffBands()
 	bandW := width - 5
 	if bandW > 96 {
 		bandW = 96

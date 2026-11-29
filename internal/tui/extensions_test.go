@@ -238,9 +238,13 @@ func TestExtensionPanel(t *testing.T) {
 		}
 	}
 
-	// u updates
-	nm, _ := m.handlePluginsKey(runes("u"))
+	// u updates asynchronously via tea.Cmd
+	nm, cmd := m.handlePluginsKey(runes("u"))
 	m = nm.(Model)
+	if cmd == nil {
+		t.Fatal("u should return an async update tea.Cmd")
+	}
+	m = upd(m, cmd())
 	if f.updated != 1 {
 		t.Errorf("u should call UpdateAll, updated=%d", f.updated)
 	}
@@ -300,9 +304,14 @@ func TestExtensionPanelV2FourTabsAndActions(t *testing.T) {
 	if !strings.Contains(vSearch, "sec-scan@acme") || strings.Contains(vSearch, "design-kit@fledgeling") {
 		t.Fatalf("search did not filter to sec-scan:\n%s", vSearch)
 	}
-	// Enter confirms filter; Space installs sec-scan!
+	// Enter confirms filter; Space installs sec-scan asynchronously!
 	m = upd(m, tea.KeyMsg{Type: tea.KeyEnter})
-	m = upd(m, tea.KeyMsg{Type: tea.KeySpace})
+	var cmd tea.Cmd
+	m, cmd = updC(m, tea.KeyMsg{Type: tea.KeySpace})
+	if cmd == nil {
+		t.Fatal("Space should return async install cmd")
+	}
+	m = upd(m, cmd())
 	if !f.catalog[1].Installed || !f.catalog[1].Enabled {
 		t.Fatalf("Space should install highlighted sec-scan: %+v", f.catalog[1])
 	}
@@ -321,8 +330,12 @@ func TestExtensionPanelV2FourTabsAndActions(t *testing.T) {
 			t.Errorf("details drawer missing %q:\n%s", want, vDet)
 		}
 	}
-	// `i` inside drawer uninstalls sec-scan; Esc closes drawer back to list.
-	m = upd(m, runes("i"))
+	// `i` inside drawer uninstalls sec-scan asynchronously; Esc closes drawer back to list.
+	m, cmd = updC(m, runes("i"))
+	if cmd == nil {
+		t.Fatal("i inside drawer should return async uninstall cmd")
+	}
+	m = upd(m, cmd())
 	if f.catalog[1].Installed {
 		t.Fatalf("i inside drawer should uninstall sec-scan")
 	}
@@ -337,13 +350,17 @@ func TestExtensionPanelV2FourTabsAndActions(t *testing.T) {
 		t.Fatalf("Esc with active search should clear filter and keep modal open")
 	}
 
-	// Tab 2 (Marketplaces): `u` updates, `a` toggles auto-update.
+	// Tab 2 (Marketplaces): `u` updates asynchronously, `a` toggles auto-update.
 	m = upd(m, runes("2"))
 	vMkt := ansiRe.ReplaceAllString(m.viewPlugins(), "")
 	if !strings.Contains(vMkt, "fledgeling") || !strings.Contains(vMkt, "acme") {
 		t.Fatalf("Marketplaces tab missing entries:\n%s", vMkt)
 	}
-	m = upd(m, runes("u"))
+	m, cmd = updC(m, runes("u"))
+	if cmd == nil {
+		t.Fatal("u should return async UpdateAll cmd")
+	}
+	m = upd(m, cmd())
 	m = upd(m, runes("a"))
 	if f.updated != 1 || !f.autoUpdate {
 		t.Fatalf("expected updated=1 autoUpdate=true, got %d %v", f.updated, f.autoUpdate)
@@ -356,13 +373,17 @@ func TestExtensionPanelV2FourTabsAndActions(t *testing.T) {
 		t.Fatalf("Installed tab missing installed plugin/skills:\n%s", vInst)
 	}
 
-	// Tab 4 (Doctor): shows failing check and `f` repairs it.
+	// Tab 4 (Doctor): shows failing check and `f` repairs it asynchronously.
 	m = upd(m, runes("4"))
 	vDoc := ansiRe.ReplaceAllString(m.viewPlugins(), "")
 	if !strings.Contains(vDoc, "✗ fail") || !strings.Contains(vDoc, "broken symlink") {
 		t.Fatalf("Doctor tab missing failure check:\n%s", vDoc)
 	}
-	m = upd(m, runes("f"))
+	m, cmd = updC(m, runes("f"))
+	if cmd == nil {
+		t.Fatal("f should return async doctor fix cmd")
+	}
+	m = upd(m, cmd())
 	vDocFixed := ansiRe.ReplaceAllString(m.viewPlugins(), "")
 	if f.doctorFixes != 1 || !strings.Contains(vDocFixed, "✓ fixed") {
 		t.Fatalf("f should run Doctor(true) and render fixed badge:\n%s", vDocFixed)
@@ -400,7 +421,11 @@ func TestExtensionPanelV2SameNameAcrossMarketplacesScopedByRef(t *testing.T) {
 
 	// Open details for deploy@mkt-a and uninstall via `i`: deploy@mkt-b must stay installed.
 	m = upd(m, tea.KeyMsg{Type: tea.KeyEnter})
-	m = upd(m, runes("i"))
+	m, cmd := updC(m, runes("i"))
+	if cmd == nil {
+		t.Fatal("i inside drawer should return async uninstall cmd")
+	}
+	m = upd(m, cmd())
 	if f.catalog[0].Installed || !f.catalog[1].Installed {
 		t.Fatalf("drawer uninstall should only uninstall deploy@mkt-a: mkt-a=%+v mkt-b=%+v", f.catalog[0], f.catalog[1])
 	}

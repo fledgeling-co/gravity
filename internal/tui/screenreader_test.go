@@ -44,3 +44,31 @@ func TestScreenReaderStripsControl(t *testing.T) {
 		t.Errorf("visible text lost: %q", out)
 	}
 }
+
+// Regression b6-001: strip 8-bit C1 CSI/OSC (raw & UTF-8), ST-terminated OSC
+// without leaking trailing '\', DCS/APC/PM/SOS sequences, and BiDi overrides,
+// while preserving newlines and tabs.
+func TestScreenReaderStripsC1STOSCAndDCSAPC(t *testing.T) {
+	var b strings.Builder
+	sr := NewScreenReader(&b)
+	poison := "ok1\u009b2J\u009b31m" +
+		"ok2\x9b1m" +
+		"ok3\u009d52;c;ZXY=\u009c" +
+		"ok4\x1b]0;st-title\x1b\\" +
+		"ok5\x1bPdcs-payload\x1b\\" +
+		"ok6\x1b_apc-payload\x1b\\" +
+		"ok7\x1b^pm-payload\x1b\\" +
+		"ok8\x1bXsos-payload\x1b\\" +
+		"ok9\u202e\u2066\tkept\nnext"
+	sr.Line("gravity", poison)
+	out := b.String()
+	want := "gravity: ok1ok2ok3ok4ok5ok6ok7ok8ok9\tkept\nnext\n"
+	if out != want {
+		t.Fatalf("screenreader output mismatch:\ngot:  %q\nwant: %q", out, want)
+	}
+	for _, r := range out {
+		if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x202e || r == 0x2066 {
+			t.Fatalf("forbidden control/bidi rune U+%04X leaked: %q", r, out)
+		}
+	}
+}

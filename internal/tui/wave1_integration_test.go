@@ -324,10 +324,14 @@ func TestWave1_SessionRenameResumeForkExportContextCopyTheme(t *testing.T) {
 		t.Fatalf("/context missing breakdown:\n%s", m.transcriptText())
 	}
 
-	// 6. /copy copies last assistant reply via OSC 52.
+	// 6. /copy copies last assistant reply asynchronously via OSC 52.
 	m.entries = append(m.entries, entry{kind: entText, text: "Final assistant answer"})
 	m = typeStr(m, "/copy")
-	m, _ = updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	m, copyCmd := updC(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if copyCmd == nil {
+		t.Fatal("/copy did not return async copy cmd")
+	}
+	m, _ = updC(m, copyCmd())
 	if !strings.Contains(oscBuf.String(), "\x1b]52;c;") {
 		t.Fatalf("/copy did not write OSC 52 sequence: %q", oscBuf.String())
 	}

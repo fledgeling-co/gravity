@@ -10,6 +10,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/theme"
+	tuistrings "github.com/fledgeling-co/gravity/internal/tui/strings"
 )
 
 // Transcript entries (TUI-6/8, design of record docs/design/tui/specs/main-*.json).
@@ -101,7 +103,9 @@ func displayName(name string) string {
 	case "mcp_invoke":
 		return "MCP"
 	}
-	return name
+	// Unknown names come from MCP servers, plugins and extensions; strip any
+	// escape sequence before it reaches the terminal (SEC-3).
+	return sanitizeInline(name)
 }
 
 func argStr(args map[string]any, k string) string {
@@ -295,25 +299,39 @@ func (m Model) todoRows(args map[string]any) []string {
 	return rows
 }
 
+// lightTheme reports whether the session's resolved palette is light (TUI-3).
+func (m Model) lightTheme() bool {
+	return theme.ResolveMode(m.themeMode) == theme.ModeLight
+}
+
 func (m Model) okStyle() lipgloss.Style {
 	if m.caps.NoColor {
 		return lipgloss.NewStyle()
 	}
-	return lipgloss.NewStyle().Foreground(lipgloss.Color("#81C995"))
+	if m.lightTheme() {
+		return lipgloss.NewStyle().Foreground(theme.LightOK.Lip())
+	}
+	return lipgloss.NewStyle().Foreground(theme.OK.Lip())
 }
 
 func (m Model) errStyle() lipgloss.Style {
 	if m.caps.NoColor {
 		return lipgloss.NewStyle()
 	}
-	return lipgloss.NewStyle().Foreground(lipgloss.Color("#F28B82"))
+	if m.lightTheme() {
+		return lipgloss.NewStyle().Foreground(theme.LightDanger.Lip())
+	}
+	return lipgloss.NewStyle().Foreground(theme.Danger.Lip())
 }
 
 func (m Model) warnStyle() lipgloss.Style {
 	if m.caps.NoColor {
 		return lipgloss.NewStyle()
 	}
-	return lipgloss.NewStyle().Foreground(lipgloss.Color("#F6C445"))
+	if m.lightTheme() {
+		return lipgloss.NewStyle().Foreground(theme.LightWarn.Lip())
+	}
+	return lipgloss.NewStyle().Foreground(theme.Warn.Lip())
 }
 
 // connect prefixes a receipt's body lines with the ⎿ connector on the first.
@@ -340,7 +358,7 @@ func (m Model) renderTool(t *toolEntry, w int) []string {
 	if t.isErr {
 		bullet = m.errStyle().Render("✗ ")
 	}
-	headLine := bullet + m.st.Accent.Render(ansi.Truncate(head, w-14, "…"))
+	headLine := bullet + m.st.Accent.Render(ansi.Truncate(head, max(8, w-14), "…"))
 	if t.expandable() && t.expanded {
 		headLine += m.st.Dim.Render("   ctrl+o to collapse")
 	}
@@ -354,8 +372,10 @@ func (m Model) renderTool(t *toolEntry, w int) []string {
 	case t.expanded:
 		var body []string
 		if t.name == "run_command" {
+			// Plain status: every body line is cleaned and styled exactly
+			// once below, so pre-rendered SGR never reaches cleanLine.
 			status, out := commandOutput(t.output)
-			body = append(body, m.st.Dim.Render(status))
+			body = append(body, status)
 			body = append(body, out...)
 		} else {
 			body = strings.Split(strings.TrimRight(t.output, "\n"), "\n")
@@ -364,12 +384,12 @@ func (m Model) renderTool(t *toolEntry, w int) []string {
 			body = append(body[:40], fmt.Sprintf("… %d more lines", len(body)-40))
 		}
 		for i := range body {
-			body[i] = m.st.Dim.Render(ansi.Truncate(cleanLine(body[i]), w-6, "…"))
+			body[i] = m.st.Dim.Render(ansi.Truncate(cleanLine(body[i]), max(8, w-6), "…"))
 		}
 		return append(lines, m.connect(body)...)
 	}
 
-	sum := ansi.Truncate(t.summary(), w-24, "…")
+	sum := ansi.Truncate(t.summary(), max(8, w-24), "…")
 	var res string
 	switch {
 	case t.isErr:
@@ -388,7 +408,11 @@ func (m Model) renderTool(t *toolEntry, w int) []string {
 }
 
 // renderOutcome renders the turn's §7.2 outcome line (design main-done).
-func (m Model) renderOutcome(d *EvDone) []string {
+func (m Model) renderOutcome(src *EvDone) []string {
+	// Outcome, reason and the verifying command come from the runtime and the
+	// model (a run_command argument); sanitize before styling (SEC-3).
+	d := *src
+	d.Outcome, d.Reason, d.Verified = sanitizeInline(d.Outcome), sanitizeInline(d.Reason), sanitizeInline(d.Verified)
 	var head string
 	switch d.Outcome {
 	case "done":
@@ -455,7 +479,7 @@ func (m Model) renderEntry(e entry, w int) []string {
 	case entUser:
 		return wrapTo(m.st.Accent.Render("› ")+m.st.Strong.Render(clean(e.text)), w)
 	case entText:
-		return strings.Split(m.md.render(clean(e.text), w, m.caps.NoColor), "\n")
+		return strings.Split(m.md.renderMode(e.text, w, m.caps.NoColor, m.lightTheme()), "\n")
 	case entTool:
 		return m.renderTool(e.tool, w)
 	case entTopic:
@@ -469,12 +493,12 @@ func (m Model) renderEntry(e entry, w int) []string {
 	case entError:
 		return m.renderError(e.errv, w)
 	case entInterrupted:
-		return []string{m.st.Dim.Render("⏹ interrupted — the session is kept; type to continue")}
+		return []string{m.st.Dim.Render(tuistrings.InterruptedNote)}
 	case entBtw:
 		lines := []string{m.st.Accent.Render("▸ btw: ") + m.st.Strong.Render(cleanLine(e.sub))}
 		body := strings.TrimSpace(e.text)
 		if body != "" {
-			for _, l := range strings.Split(m.md.render(clean(body), max(16, w-4), m.caps.NoColor), "\n") {
+			for _, l := range strings.Split(m.md.renderMode(body, max(16, w-4), m.caps.NoColor, m.lightTheme()), "\n") {
 				lines = append(lines, m.st.Dim.Render("  │ ")+l)
 			}
 		}

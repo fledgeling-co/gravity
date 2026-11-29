@@ -29,6 +29,10 @@ const (
 
 const glyphs = "·•∙⋅"
 
+// glyphRunes indexes the particle glyphs by rune: indexing the string itself
+// yields raw UTF-8 bytes, which widen into mojibake and C1 controls.
+var glyphRunes = []rune(glyphs)
+
 type cell struct {
 	ch     rune
 	fg, bg theme.Color
@@ -86,7 +90,7 @@ func New(w, h int) *Anim {
 		ang := rng.Float64() * 2 * math.Pi
 		d := 14 + rng.Float64()*16
 		a.parts = append(a.parts, particle{
-			ch:    rune(glyphs[rng.Intn(len(glyphs))]),
+			ch:    glyphRunes[rng.Intn(len(glyphRunes))],
 			sx:    clampF(cx+math.Cos(ang)*d, 1, float64(w-2)),
 			sy:    clampF(cy+math.Sin(ang)*d*0.55, 0, float64(h-2)),
 			start: rng.Float64() * 9,

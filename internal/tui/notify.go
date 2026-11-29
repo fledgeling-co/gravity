@@ -265,29 +265,10 @@ func defaultNotifyTitle(kind NotifyKind) string {
 	}
 }
 
-// SanitizeNotificationText strips ANSI CSI/OSC sequences and all remaining
-// C0/C1 control characters (including ESC, BEL, and NUL), collapses whitespace
-// and newlines to single spaces, and caps length.
+// SanitizeNotificationText strips every 7-bit/8-bit terminal escape sequence,
+// C0/C1 control character (including ESC, BEL, and NUL) and bidi control,
+// collapses whitespace and newlines to single spaces, and caps the result at
+// max runes (0 = no cap).
 func SanitizeNotificationText(s string, max int) string {
-	s = stripTerminalSequences(s)
-	var b strings.Builder
-	prevSpace := false
-	for _, r := range s {
-		switch {
-		case r == '\n' || r == '\r' || r == '\t' || r == ' ':
-			if !prevSpace && b.Len() > 0 {
-				b.WriteByte(' ')
-				prevSpace = true
-			}
-		case r < 0x20 || (r >= 0x7f && r <= 0x9f):
-			// drop C0, DEL, and C1 controls including ESC (0x1b) and BEL (0x07)
-		default:
-			b.WriteRune(r)
-			prevSpace = false
-		}
-		if max > 0 && b.Len() >= max {
-			break
-		}
-	}
-	return strings.TrimSpace(b.String())
+	return sanitizeInlineMax(s, max, "")
 }

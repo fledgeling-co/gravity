@@ -183,15 +183,22 @@ func TestMCPPanelBadgesAndKeyboardActions(t *testing.T) {
 		t.Fatal("Esc from inspect view should return to list, not close modal")
 	}
 
-	// Space toggles github enabled -> disabled.
-	p.Update(tea.KeyMsg{Type: tea.KeySpace})
+	runKey := func(msg tea.KeyMsg) {
+		_, cmd := p.Update(msg)
+		if cmd != nil {
+			p.Update(cmd())
+		}
+	}
+
+	// Space toggles github enabled -> disabled asynchronously.
+	runKey(tea.KeyMsg{Type: tea.KeySpace})
 	if got, ok := mgr.toggled["github"]; !ok || got != false {
 		t.Fatalf("Space should disable github, toggled=%+v", mgr.toggled)
 	}
 
-	// Move down to local-fs and press r to probe/reconnect.
+	// Move down to local-fs and press r to probe/reconnect asynchronously.
 	p.Update(tea.KeyMsg{Type: tea.KeyDown})
-	p.Update(runes("r"))
+	runKey(runes("r"))
 	if len(mgr.reconn) != 1 || mgr.reconn[0] != "local-fs" {
 		t.Fatalf("r should reconnect local-fs, reconn=%+v", mgr.reconn)
 	}
@@ -203,26 +210,26 @@ func TestMCPPanelBadgesAndKeyboardActions(t *testing.T) {
 	if !strings.Contains(promptView, "project trust") || !strings.Contains(promptView, "y approve") || !strings.Contains(promptView, "n reject") {
 		t.Fatalf("approve prompt missing expected guidance:\n%s", promptView)
 	}
-	p.Update(runes("n"))
+	runKey(runes("n"))
 	if got, ok := mgr.approvals["repo-tools"]; !ok || got != false {
 		t.Fatalf("n should reject repo-tools, approvals=%+v", mgr.approvals)
 	}
 	p.Update(runes("a"))
-	p.Update(runes("y"))
+	runKey(runes("y"))
 	if got, ok := mgr.approvals["repo-tools"]; !ok || got != true {
 		t.Fatalf("y should approve repo-tools, approvals=%+v", mgr.approvals)
 	}
 
-	// Move down twice to broken-http and press l for OAuth login.
+	// Move down twice to broken-http and press l for async OAuth login.
 	p.Update(tea.KeyMsg{Type: tea.KeyDown})
 	p.Update(tea.KeyMsg{Type: tea.KeyDown})
-	p.Update(runes("l"))
+	runKey(runes("l"))
 	if len(mgr.logins) != 1 || mgr.logins[0] != "broken-http" {
 		t.Fatalf("l should trigger OAuth login on broken-http, logins=%+v", mgr.logins)
 	}
 
-	// Press d to run doctor and view findings; Esc returns to list.
-	p.Update(runes("d"))
+	// Press d to run doctor asynchronously and view findings; Esc returns to list.
+	runKey(runes("d"))
 	docView := p.View()
 	for _, want := range []string{"mcp doctor", "✓ ok", "! warn", "✗ fail", "run gty mcp login broken-http"} {
 		if !strings.Contains(docView, want) {
@@ -395,7 +402,10 @@ func TestMCPPanelStripsTerminalEscapes(t *testing.T) {
 		{"doctor", &tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")}},
 	} {
 		if step.key != nil {
-			p.Update(*step.key)
+			_, cmd := p.Update(*step.key)
+			if cmd != nil {
+				p.Update(cmd())
+			}
 		}
 		out := p.View()
 		if strings.ContainsRune(out, 0x1b) || strings.ContainsRune(out, 0x07) {
@@ -406,5 +416,97 @@ func TestMCPPanelStripsTerminalEscapes(t *testing.T) {
 				t.Fatalf("%s view leaked ANSI/OSC payload %q:\n%s", step.name, seq, out)
 			}
 		}
+	}
+}
+
+// Regression b6-011: pressing Enter in the project-trust approval prompt MUST
+// NOT auto-approve the project MCP server; explicit 'y'/'Y'/'a' is required.
+func TestMCPPanelApproveDoesNotAutoApproveOnEnter(t *testing.T) {
+	mgr := newFakeMCPMgr()
+	p := NewMCPPanel(mgr,
+		WithMCPPanelSize(120, 24),
+		WithMCPPanelTheme(theme.Caps{NoColor: true}, theme.ModeDark),
+	)
+	// Select repo-tools (index 2, scope=project) and open approve prompt.
+	p.Update(tea.KeyMsg{Type: tea.KeyDown})
+	p.Update(tea.KeyMsg{Type: tea.KeyDown})
+	p.Update(runes("a"))
+	if p.view != mcpViewApprove {
+		t.Fatalf("expected mcpViewApprove, got %v", p.view)
+	}
+	// Accidental Enter must NOT approve and must NOT emit an approval cmd.
+	_, cmd := p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd != nil {
+		p.Update(cmd())
+	}
+	if _, decided := mgr.approvals["repo-tools"]; decided {
+		t.Fatalf("Enter auto-approved project MCP server: approvals=%+v", mgr.approvals)
+	}
+	if p.view != mcpViewApprove {
+		t.Fatalf("Enter should leave approve prompt open awaiting explicit y/n/esc, got view=%v", p.view)
+	}
+	// Explicit 'y' approves asynchronously.
+	_, cmd = p.Update(runes("y"))
+	if cmd == nil {
+		t.Fatal("explicit 'y' did not return approval cmd")
+	}
+	p.Update(cmd())
+	if got, ok := mgr.approvals["repo-tools"]; !ok || !got {
+		t.Fatalf("explicit 'y' should approve repo-tools: approvals=%+v", mgr.approvals)
+	}
+}
+
+type blockingMCPMgr struct {
+	fakeMCPMgr
+	gate chan struct{}
+}
+
+func (b *blockingMCPMgr) Reconnect(ctx context.Context, name string) error {
+	<-b.gate
+	return b.fakeMCPMgr.Reconnect(ctx, name)
+}
+
+func (b *blockingMCPMgr) Login(ctx context.Context, name string) (string, error) {
+	<-b.gate
+	return b.fakeMCPMgr.Login(ctx, name)
+}
+
+func (b *blockingMCPMgr) Doctor(ctx context.Context) []DoctorCheck {
+	<-b.gate
+	return b.fakeMCPMgr.Doctor(ctx)
+}
+
+// Regression b6-008: Reconnect ('r'), Login ('l'), and Doctor ('d') must run
+// asynchronously in tea.Cmd so Update never blocks on slow network/OAuth I/O.
+func TestMCPPanelAsyncOperationsDoNotBlockUpdate(t *testing.T) {
+	gate := make(chan struct{})
+	mgr := &blockingMCPMgr{fakeMCPMgr: *newFakeMCPMgr(), gate: gate}
+	p := NewMCPPanel(mgr,
+		WithMCPPanelSize(120, 24),
+		WithMCPPanelTheme(theme.Caps{NoColor: true}, theme.ModeDark),
+	)
+
+	// Move to broken-http (index 4, transport=http) so Login/Reconnect/Doctor all trigger.
+	for i := 0; i < 4; i++ {
+		p.Update(tea.KeyMsg{Type: tea.KeyDown})
+	}
+	// Update must return immediately even though gate is still open/blocking!
+	_, reconnCmd := p.Update(runes("r"))
+	_, loginCmd := p.Update(runes("l"))
+	_, docCmd := p.Update(runes("d"))
+	if reconnCmd == nil || loginCmd == nil || docCmd == nil {
+		t.Fatalf("expected non-nil async cmds: reconn=%v login=%v doc=%v", reconnCmd, loginCmd, docCmd)
+	}
+	if len(mgr.reconn) != 0 || len(mgr.logins) != 0 || mgr.doctorRuns != 0 {
+		t.Fatalf("Update invoked blocking MCP calls synchronously: reconn=%v logins=%v doc=%d", mgr.reconn, mgr.logins, mgr.doctorRuns)
+	}
+
+	// Unblock and run each tea.Cmd, feeding results back into Update.
+	close(gate)
+	p.Update(reconnCmd())
+	p.Update(loginCmd())
+	p.Update(docCmd())
+	if len(mgr.reconn) != 1 || len(mgr.logins) != 1 || mgr.doctorRuns != 1 {
+		t.Fatalf("async cmds did not execute manager calls: reconn=%v logins=%v doc=%d", mgr.reconn, mgr.logins, mgr.doctorRuns)
 	}
 }

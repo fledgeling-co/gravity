@@ -53,50 +53,10 @@ func (s *ScreenReader) ensureLineStart() {
 	}
 }
 
-// stripControl removes ANSI escape sequences and other control characters except
-// tab, so nothing in the output moves the cursor or repaints (TUI-13).
-func stripControl(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	runes := []rune(s)
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
-		if r == 0x1b { // ESC: skip a CSI/OSC sequence
-			i = skipEscape(runes, i)
-			continue
-		}
-		if r == '\n' || r == '\t' {
-			b.WriteRune(r)
-			continue
-		}
-		if r < 0x20 || r == 0x7f {
-			continue // other control characters are dropped
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
+// stripControl removes every 7-bit and 8-bit escape sequence (CSI, OSC, DCS,
+// SOS, PM, APC including ST-terminated strings), C0/C1 control characters and
+// bidi controls except newline and tab, so nothing in the output moves the
+// cursor, repaints, or writes the clipboard (TUI-13, SEC-3).
+func stripControl(s string) string { return sanitizeTerminal(s, screenReaderOpts) }
 
-// skipEscape advances past an ANSI escape sequence beginning at i (the ESC), and
-// returns the index of its last consumed rune.
-func skipEscape(runes []rune, i int) int {
-	if i+1 >= len(runes) {
-		return i
-	}
-	switch runes[i+1] {
-	case '[': // CSI: ESC [ ... final-byte in @-~
-		j := i + 2
-		for j < len(runes) && !(runes[j] >= 0x40 && runes[j] <= 0x7e) {
-			j++
-		}
-		return j
-	case ']': // OSC: ESC ] ... BEL or ST
-		j := i + 2
-		for j < len(runes) && runes[j] != 0x07 && runes[j] != 0x1b {
-			j++
-		}
-		return j
-	default:
-		return i + 1
-	}
-}
+var screenReaderOpts = sanitizeOpts{Newline: "\n", Tab: "\t", KeepInvalid: true}

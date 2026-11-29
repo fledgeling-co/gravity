@@ -35,6 +35,8 @@ import (
 	"github.com/fledgeling-co/gravity/internal/theme"
 	"github.com/fledgeling-co/gravity/internal/tui/firstrun"
 	"github.com/fledgeling-co/gravity/internal/tui/splash"
+	tuistrings "github.com/fledgeling-co/gravity/internal/tui/strings"
+	"github.com/fledgeling-co/gravity/internal/usage"
 	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
@@ -112,10 +114,13 @@ type turnClosedMsg struct{}
 // from the main running turn (TUI-26).
 type btwEventMsg struct {
 	ev SessionEvent
+	ch <-chan SessionEvent // the side query it came from; stale ones are drained
 }
 
 // btwClosedMsg fires if a `/btw` side-query channel closes cleanly.
-type btwClosedMsg struct{}
+type btwClosedMsg struct {
+	ch <-chan SessionEvent
+}
 
 // shellEscapeDoneMsg delivers the async result of a `!cmd` / `!!cmd` escape (TUI-22).
 type shellEscapeDoneMsg struct {
@@ -127,6 +132,13 @@ type shellEscapeDoneMsg struct {
 type statuslineResultMsg struct {
 	out string
 	err error
+}
+
+// bgAttachDoneMsg delivers the async result of attaching to a detached daemon session.
+type bgAttachDoneMsg struct {
+	id   string
+	note string
+	err  error
 }
 
 // ForkTurnProvider is optionally implemented by a SessionManager to list turns
@@ -244,10 +256,15 @@ type Model struct {
 	gitBranch        string
 	copyOpts         CopyOptions
 	// autoApprove is "yes, and don't ask again this session" — never for a
-	// destructive command, and cleared on any mode change.
+	// destructive command, and cleared on any mode change or session switch.
 	autoApprove bool
+	// clearBoundary is the index of the first entry of the current
+	// conversation: entries before it belong to a cleared or switched-away
+	// session and are invisible to /copy.
+	clearBoundary int
 
-	// usage shelves (TUI-7)
+	// usage shelves (TUI-7) & AUTH-15/16/16a funding/quota report
+	usageReport      *usage.Report
 	sessionTokens    int
 	sessionCost      float64
 	priced           bool
@@ -286,6 +303,19 @@ type Model struct {
 
 // Option configures the model.
 type Option func(*Model)
+
+// WithUsageReport attaches a live usage/quota report (AUTH-15/16/16a) so /usage
+// renders honest billing-link + quota status and paid-tool slash commands gate
+// free-tier accounts cleanly.
+func WithUsageReport(r usage.Report) Option {
+	return func(m *Model) {
+		cp := r
+		if cp.BillingLink == "" {
+			cp.BillingLink = usage.BillingURL
+		}
+		m.usageReport = &cp
+	}
+}
 
 // WithRunner wires the loop runner that a turn is dispatched to.
 func WithRunner(r Runner) Option { return func(m *Model) { m.runner = r } }
@@ -723,6 +753,13 @@ func (m Model) currentSessionTitle() string {
 }
 
 func (m Model) quitCmd() tea.Cmd {
+	// Cancel any in-flight turn or /btw side query so neither outlives the UI.
+	if m.cancel != nil {
+		m.cancel()
+	}
+	if m.btwCancel != nil {
+		m.btwCancel()
+	}
 	if m.suggestions != nil {
 		m.suggestions.Close()
 	}
@@ -930,9 +967,35 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m.flush(tcmd)
+	case copyDoneMsg:
+		if msg.err != nil {
+			m.note("copy failed: " + msg.err.Error())
+			if m.toasts != nil {
+				_, tcmd := m.toasts.Error(msg.err.Error())
+				return m.flush(tcmd)
+			}
+			return m.flush(nil)
+		}
+		copied := fmt.Sprintf("copied last reply (%d bytes via %s)", msg.bytes, msg.method)
+		m.note(copied)
+		if m.toasts != nil {
+			_, tcmd := m.toasts.Success(copied)
+			return m.flush(tcmd)
+		}
+		return m.flush(nil)
 	case statuslineResultMsg:
 		if msg.err == nil {
 			m.statuslineCustom = msg.out
+		}
+		return m, nil
+	case extOpDoneMsg:
+		m.extStatus = msg.status
+		if msg.hasDoctor {
+			m.extSnap.doctor = msg.doctor
+			m.extSnap.doctorLoaded = true
+		}
+		if m.ext != nil {
+			m.refreshExt(msg.reloadDoctor)
 		}
 		return m, nil
 	case MCPPanelCloseMsg:
@@ -945,16 +1008,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.sessions == nil {
 			return m, nil
 		}
+		if m.running {
+			m.note("cannot resume while a turn is running — press esc to stop it first")
+			return m.flush(nil)
+		}
 		note, err := m.sessions.Resume(msg.Session.ID)
 		if err != nil {
 			m.note("resume failed: " + err.Error())
 			return m.flush(nil)
 		}
+		drain := m.resetForSessionSwitch()
 		m.sessionTitle = m.sessions.Title()
-		m.lastInputTokens = 0
-		m.lastCachedTokens = 0
+		m.priced = isModelPriced(m.activeModelForPricing())
 		m.note(note)
-		return m.flush(WindowTitleCmd(m.setWindowTitle, m.sessionTitle, m.repoName))
+		return m.flush(batchNonNil(drain, WindowTitleCmd(m.setWindowTitle, m.sessionTitle, m.repoName)))
 	case ResumeCancelledMsg:
 		m.phase = phaseFirstRun
 		m.resumePicker = nil
@@ -979,6 +1046,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.forkPicker = nil
 		m.forkPendingName = ""
 		return m, nil
+	case diffLoadedMsg:
+		if msg.err != nil {
+			m.note("diff failed: " + msg.err.Error())
+			return m.flush(nil)
+		}
+		if m.phase != phaseFirstRun {
+			return m, nil
+		}
+		dv := NewDiffView(
+			msg.snap,
+			WithDiffSize(m.width(), m.h),
+			WithDiffTheme(m.caps, m.themeMode),
+		)
+		m.turnRanDiff = true
+		m.diffView = &dv
+		m.phase = phaseDiff
+		return m, m.diffView.Init()
 	case DiffClosedMsg:
 		m.phase = phaseFirstRun
 		m.diffView = nil
@@ -1001,29 +1085,39 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.phase = phaseFirstRun
 		m.agentsDash = nil
 		if msg.Item.Detached && m.bgMgr != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			note, err := m.bgMgr.Attach(ctx, msg.Item.ID)
-			cancel()
-			if err != nil {
-				m.note("attach failed: " + err.Error())
-			} else {
-				m.note(note + " — run `gty attach " + msg.Item.ID + "` in a terminal to stream interactively")
+			bgMgr := m.bgMgr
+			id := msg.Item.ID
+			return m, func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				note, err := bgMgr.Attach(ctx, id)
+				return bgAttachDoneMsg{id: id, note: note, err: err}
 			}
-			return m.flush(nil)
 		}
 		if m.sessions != nil && strings.TrimSpace(msg.Item.ID) != "" {
+			if m.running {
+				m.note("cannot open a session while a turn is running — press esc to stop it first")
+				return m.flush(nil)
+			}
 			note, err := m.sessions.Resume(msg.Item.ID)
 			if err != nil {
 				m.note("resume failed: " + err.Error())
 				return m.flush(nil)
 			}
+			drain := m.resetForSessionSwitch()
 			m.sessionTitle = m.sessions.Title()
-			m.lastInputTokens = 0
-			m.lastCachedTokens = 0
+			m.priced = isModelPriced(m.activeModelForPricing())
 			m.note(note)
-			return m.flush(WindowTitleCmd(m.setWindowTitle, m.sessionTitle, m.repoName))
+			return m.flush(batchNonNil(drain, WindowTitleCmd(m.setWindowTitle, m.sessionTitle, m.repoName)))
 		}
 		return m, nil
+	case bgAttachDoneMsg:
+		if msg.err != nil {
+			m.note("attach failed: " + msg.err.Error())
+		} else {
+			m.note(msg.note + " — run `gty attach " + msg.id + "` in a terminal to stream interactively")
+		}
+		return m.flush(nil)
 	case AgentsDashStoppedMsg:
 		if strings.TrimSpace(msg.ID) != "" {
 			m.note("stopped background session " + msg.ID)
@@ -1100,10 +1194,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		mm, cmd := m.runPrompt(msg.text)
 		return mm.flush(cmd)
 	case btwEventMsg:
+		if msg.ch != m.btwCh {
+			// A side query abandoned by /clear or a session switch: keep
+			// draining it so its goroutine can exit, but never render it.
+			return m, drainEvents(msg.ch)
+		}
 		mm, cmd := m.handleBtwEvent(msg.ev)
 		return mm.flush(cmd)
 	case btwClosedMsg:
-		if m.btwRunning {
+		if msg.ch == m.btwCh && m.btwRunning {
 			m.finishBtw("")
 		}
 		return m.flush(nil)
@@ -1183,11 +1282,16 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		}
 	}
 	if msg.Type == tea.KeyCtrlC {
-		resume := false
+		// EvApproval paused the event pump until the user answers; declining
+		// here must restart it on every branch that keeps the TUI running,
+		// or the turn wedges with backend events unread on evCh.
+		var resumeCmd tea.Cmd
 		if m.approval != nil {
 			m.approval.ev.Reply <- Decline
 			m.approval = nil
-			resume = true
+			if m.evCh != nil {
+				resumeCmd = waitForEvent(m.evCh)
+			}
 		}
 		switch {
 		case m.voiceRecording:
@@ -1196,7 +1300,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			}
 			m.voiceRecording = false
 			m.note("voice recording cancelled")
-			return m, nil
+			return m, resumeCmd
 		case m.phase == phasePlugins || m.phase == phaseMCP || m.phase == phaseResumePicker || m.phase == phaseForkPicker || m.phase == phaseDiff || m.phase == phaseAgentsDash:
 			m.phase = phaseFirstRun
 			m.mcpPanel = nil
@@ -1205,18 +1309,15 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			m.diffView = nil
 			m.agentsDash = nil
 			m.forkPendingName = ""
-			return m, nil
+			return m, resumeCmd
 		case m.reverseSearch != nil && m.reverseSearch.Active():
 			_, orig := m.reverseSearch.HandleKey(tea.KeyMsg{Type: tea.KeyEsc})
 			m.ta.SetValue(orig)
 			m.ta.CursorEnd()
-			return m, nil
+			return m, resumeCmd
 		case m.running && m.cancel != nil: // ctrl+c stops a running turn
 			m.cancel()
-			if resume {
-				return m, waitForEvent(m.evCh)
-			}
-			return m, nil
+			return m, resumeCmd
 		case m.ta.Value() != "" || (m.mediaTray != nil && m.mediaTray.Count() > 0): // then clears the input & media tray
 			m.ta.Reset()
 			m.pastes = nil
@@ -1227,7 +1328,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			if m.popup != nil {
 				m.popup.Close()
 			}
-			return m, nil
+			return m, resumeCmd
 		}
 		return m, m.quitCmd() // and on an empty idle input, quits
 	}
@@ -1393,6 +1494,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 			m.capturingKey = false
 			m.authStatus = ""
 			m.ta.Reset()
+			m.pastes = nil // never keep a pasted key after cancelling /login
 		case m.popup != nil && m.popup.Active():
 			tok := m.popup.Token()
 			if tok.Kind == TriggerSlash && tok.AtStart && !strings.ContainsRune(m.ta.Value(), ' ') {
@@ -1566,7 +1668,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 				return m, nil
 			}
 		}
-		m.pastes = append(m.pastes, rawPaste)
+		// While the key-entry prompt is up the paste is an API key: it goes
+		// to the textarea only and is never retained for the model (CTX-9).
+		if !m.showKeyEntry() {
+			m.pastes = append(m.pastes, rawPaste)
+		}
 	}
 	if msg.Type == tea.KeySpace && len(msg.Runes) == 0 {
 		msg.Runes = []rune{' '} // some sources send the space key without its rune
@@ -1581,20 +1687,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 }
 
 func (m *Model) cursorRune() int {
-	val := m.ta.Value()
-	if val == "" {
-		return 0
-	}
-	lines := strings.Split(val, "\n")
-	lineIdx := clampInt(m.ta.Line(), 0, len(lines)-1)
-	li := m.ta.LineInfo()
-	col := li.StartColumn + li.CharOffset
-	offset := 0
-	for i := 0; i < lineIdx; i++ {
-		offset += len([]rune(lines[i])) + 1
-	}
-	offset += clampInt(col, 0, len([]rune(lines[lineIdx])))
-	return offset
+	// Shared with the vim controller: LineInfo.ColumnOffset is the rune offset
+	// (CharOffset counts display cells and overcounts wide CJK/emoji runes).
+	return taCursorRune(m.ta)
 }
 
 func (m *Model) setValueAndCursor(v string, targetRune int) {
@@ -1815,9 +1910,12 @@ func (m Model) submitOrQueuePrompt(text string) (Model, tea.Cmd) {
 		if m.popup != nil {
 			m.popup.Close()
 		}
+		queued := fmt.Sprintf("queued (%d) — will send after current turn", m.promptQueue.Len())
 		var tcmd tea.Cmd
 		if m.toasts != nil {
-			_, tcmd = m.toasts.Info(fmt.Sprintf("queued (%d) — will send after current turn", m.promptQueue.Len()))
+			_, tcmd = m.toasts.Info(queued)
+		} else {
+			m.note(queued)
 		}
 		return m, tcmd
 	}
@@ -1979,9 +2077,9 @@ func waitForBtwEvent(ch <-chan SessionEvent) tea.Cmd {
 	return func() tea.Msg {
 		ev, ok := <-ch
 		if !ok {
-			return btwClosedMsg{}
+			return btwClosedMsg{ch: ch}
 		}
-		return btwEventMsg{ev: ev}
+		return btwEventMsg{ev: ev, ch: ch}
 	}
 }
 
@@ -2016,9 +2114,86 @@ func (m *Model) finishBtw(body string) {
 	m.entries = append(m.entries, entry{kind: entBtw, sub: m.btwQuestion, text: body})
 	m.btwBuf.Reset()
 	m.btwRunning = false
+	if m.btwCancel != nil {
+		m.btwCancel() // release the side query's context resources
+	}
 	m.btwCancel = nil
 	m.btwCh = nil
 	m.btwQuestion = ""
+}
+
+// abandonBtw cancels an in-flight /btw side query without rendering its
+// result: its remaining events are drained (see btwEventMsg) and dropped.
+func (m *Model) abandonBtw() tea.Cmd {
+	ch := m.btwCh
+	if m.btwCancel != nil {
+		m.btwCancel()
+	}
+	m.btwRunning = false
+	m.btwCancel = nil
+	m.btwCh = nil
+	m.btwQuestion = ""
+	if m.btwBuf != nil {
+		m.btwBuf.Reset()
+	}
+	if ch == nil {
+		return nil
+	}
+	return drainEvents(ch)
+}
+
+// drainEvents reads ch to closure in the background, discarding every event,
+// so an abandoned producer never blocks on a full channel.
+func drainEvents(ch <-chan SessionEvent) tea.Cmd {
+	if ch == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		for range ch {
+		}
+		return nil
+	}
+}
+
+// resetForSessionSwitch clears every piece of per-session state when the
+// conversation changes underneath the TUI — /clear, /resume (picker or
+// argument) and opening a session from /agents — so trust granted in one
+// session ("don't ask again"), queued !!cmd notes, usage meters, attachments
+// and copy/suggestion context never leak into another (POL-6, SESS-9). It
+// returns a command draining any abandoned /btw side query.
+func (m *Model) resetForSessionSwitch() tea.Cmd {
+	m.autoApprove = false
+	m.pendingShellNotes = nil
+	m.pastes = nil
+	m.queuedPastes = nil
+	m.queuedMedia = nil
+	if m.promptQueue != nil {
+		m.promptQueue.Clear()
+	}
+	m.sessionTokens = 0
+	m.sessionCost = 0
+	m.contextPct = 0
+	m.lastInputTokens = 0
+	m.lastCachedTokens = 0
+	m.turnUsage = false
+	m.lastUserPrompt = ""
+	m.lastAssistantText = ""
+	m.turnRanDiff = false
+	m.turnTestsFailed = false
+	m.turnTestsPassed = false
+	m.turnCreatedPlan = false
+	if m.mediaTray != nil {
+		m.mediaTray.Clear()
+	}
+	if m.suggestions != nil {
+		m.suggestions.Dismiss()
+	}
+	if m.vim != nil {
+		m.vim.ResetForNewPrompt()
+	}
+	// /copy must never reach a reply from the previous conversation.
+	m.clearBoundary = len(m.entries)
+	return m.abandonBtw()
 }
 
 // runPrompt dispatches a prompt to the model: the typed text, or a Markdown
@@ -2039,7 +2214,7 @@ func (m Model) runPromptWithMedia(text string, pastes []string, attachments []Me
 		return m, nil // callers use submitOrQueuePrompt to enqueue while running
 	}
 	if m.runner == nil && m.turnCtrl == nil && m.mediaRunner == nil {
-		m.note("no model is connected — run /login to add a Gemini API key")
+		m.note(tuistrings.NoModelConnectedNote)
 		return m, nil
 	}
 	if len(attachments) > 0 {
@@ -2369,6 +2544,10 @@ func (m Model) handleEvent(ev SessionEvent) (Model, tea.Cmd) {
 func (m *Model) endTurn() {
 	m.running = false
 	m.retrySeq++
+	if m.cancel != nil {
+		// The terminal event has arrived; release the turn context.
+		m.cancel()
+	}
 	m.cancel = nil
 	m.evCh = nil
 	m.approval = nil
@@ -2687,7 +2866,7 @@ func (m Model) liveLines() []string {
 		if len(top) > 0 {
 			top = append(top, "")
 		}
-		top = append(top, strings.Split(m.md.render(clean(m.cur.String()), w, m.caps.NoColor), "\n")...)
+		top = append(top, strings.Split(m.md.renderMode(m.cur.String(), w, m.caps.NoColor, m.lightTheme()), "\n")...)
 	}
 	if m.btwRunning {
 		if len(top) > 0 {
@@ -2695,7 +2874,7 @@ func (m Model) liveLines() []string {
 		}
 		top = append(top, m.st.Accent.Render("◐ btw: ")+m.st.Strong.Render(cleanLine(m.btwQuestion)))
 		if m.btwBuf != nil && m.btwBuf.Len() > 0 {
-			for _, l := range strings.Split(m.md.render(clean(m.btwBuf.String()), max(16, w-4), m.caps.NoColor), "\n") {
+			for _, l := range strings.Split(m.md.renderMode(m.btwBuf.String(), max(16, w-4), m.caps.NoColor, m.lightTheme()), "\n") {
 				top = append(top, m.st.Dim.Render("  │ ")+l)
 			}
 		}
@@ -2781,10 +2960,10 @@ func (m Model) footerLines() []string {
 		}
 	}
 	if m.showKeyEntry() {
-		parts = append(parts, m.st.Text.Render("Paste your Gemini API key and press enter — create one at https://aistudio.google.com/apikey"))
+		parts = append(parts, m.st.Text.Render(tuistrings.KeyEntryPrompt))
 		parts = append(parts, strings.Split(m.inputBox([]string{m.st.Accent.Render("› ") + m.st.Text.Render(strings.Repeat("•", len([]rune(m.ta.Value()))))}), "\n")...)
 		if m.authStatus != "" {
-			parts = append(parts, m.st.Dim.Render(m.authStatus))
+			parts = append(parts, m.st.Dim.Render(cleanLine(m.authStatus)))
 		}
 	} else {
 		body := strings.Split(m.ta.View(), "\n")

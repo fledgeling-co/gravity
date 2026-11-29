@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/fledgeling-co/gravity/internal/theme"
+	tuistrings "github.com/fledgeling-co/gravity/internal/tui/strings"
 )
 
 // The prompt input (TUI-6): a Bubbles textarea, so it has a visible cursor,
@@ -24,7 +25,7 @@ func newInput(st theme.Styles) textarea.Model {
 	ta.CharLimit = 0
 	ta.MaxHeight = 0
 	ta.EndOfBufferCharacter = ' '
-	ta.Placeholder = "ask gravity to build, fix or explain something"
+	ta.Placeholder = tuistrings.InputPlaceholder
 	ta.SetPromptFunc(2, func(line int) string {
 		if line == 0 {
 			return "› "

@@ -7,6 +7,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	tuistrings "github.com/fledgeling-co/gravity/internal/tui/strings"
 )
 
 // Input chrome (TUI-6, design of record docs/design/tui/specs/main-*.json): the
@@ -31,26 +33,26 @@ func modeChip(mode string, narrow bool) string {
 	switch mode {
 	case "accept-edits":
 		if narrow {
-			return "accept"
+			return tuistrings.ModeAcceptEditsShort
 		}
-		return "accept edits"
+		return tuistrings.ModeAcceptEdits
 	case "auto", "plan":
 		return mode
 	default:
 		if narrow {
-			return "ask"
+			return tuistrings.ModeAskShort
 		}
-		return "ask every edit"
+		return tuistrings.ModeAsk
 	}
 }
 
 func (m Model) rightShelf(narrow bool) string {
-	model := m.model
+	model := sanitizeInline(m.model)
 	if model == "" {
 		model = "gemini"
 	}
-	if m.think != "" && !narrow {
-		return model + " · " + m.think
+	if think := sanitizeInline(m.think); think != "" && !narrow {
+		return model + " · " + think
 	}
 	return model
 }

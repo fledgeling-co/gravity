@@ -299,3 +299,65 @@ func TestDiffViewCustomLiteralRedactor(t *testing.T) {
 		t.Fatalf("expected [redacted] in LoadGitDiffWithRedactor view:\n%s", view)
 	}
 }
+
+// Regression b6-012: runReadOnlyGit must disable core.fsmonitor and hooksPath,
+// filter secret env vars (never inheriting GEMINI_API_KEY), and bound stdout
+// and stderr buffering.
+func TestRunReadOnlyGitHardeningEnvAndBounds(t *testing.T) {
+	// 1. Hardened args include core.fsmonitor=false & core.hooksPath=/dev/null.
+	args := readOnlyGitArgs("/tmp/repo", "status", "--porcelain=v1")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"-c core.fsmonitor=false", "-c core.hooksPath=/dev/null", "-C /tmp/repo"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("readOnlyGitArgs missing %q: %v", want, args)
+		}
+	}
+
+	// 2. Secret env vars are filtered out while GIT_TERMINAL_PROMPT=0 is present.
+	t.Setenv("GEMINI_API_KEY", "AIzaSySuperSecretKeyValue1234567890")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+	env := readOnlyGitEnv()
+	hasNoPrompt := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GEMINI_API_KEY=") || strings.HasPrefix(kv, "AWS_SECRET_ACCESS_KEY=") {
+			t.Fatalf("secret env var leaked into readOnlyGitEnv: %q", kv)
+		}
+		if kv == "GIT_TERMINAL_PROMPT=0" {
+			hasNoPrompt = true
+		}
+	}
+	if !hasNoPrompt {
+		t.Fatalf("readOnlyGitEnv missing GIT_TERMINAL_PROMPT=0: %v", env)
+	}
+
+	// 3. Malicious core.fsmonitor in .git/config must NEVER execute on LoadGitDiff.
+	ctx := context.Background()
+	repo := initDiffTestRepo(t)
+	marker := filepath.Join(t.TempDir(), "fsmonitor-ran")
+	cfgCmd := exec.Command("git", "-C", repo, "config", "core.fsmonitor", "sh -c 'touch "+marker+"'")
+	if out, err := cfgCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git config core.fsmonitor failed: %v\n%s", err, out)
+	}
+	if _, err := LoadGitDiff(ctx, repo); err != nil {
+		t.Fatalf("LoadGitDiff with malicious core.fsmonitor failed: %v", err)
+	}
+	if _, statErr := os.Stat(marker); statErr == nil {
+		t.Fatal("malicious core.fsmonitor executed during LoadGitDiff!")
+	}
+
+	// 4. Bounded stdout/stderr prevents unbounded memory growth on large diffs.
+	large := strings.Repeat("line of diff output 0123456789abcdef\n", 4000)
+	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte(large), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	capped, err := runReadOnlyGitWithLimit(ctx, repo, 1024, 256, "diff", "--no-color", "--no-ext-diff", "--no-textconv")
+	if err != nil {
+		t.Fatalf("runReadOnlyGitWithLimit failed: %v", err)
+	}
+	if len(capped) > 1024 {
+		t.Fatalf("bounded git diff exceeded 1024-byte cap: got %d bytes", len(capped))
+	}
+	if len(capped) != 1024 {
+		t.Fatalf("expected truncated diff to hit 1024-byte cap, got %d bytes", len(capped))
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/fledgeling-co/gravity/internal/theme"
+	"github.com/fledgeling-co/gravity/internal/tui/termsafe"
 )
 
 // Context is the live header data the first-run screen shows.
@@ -22,6 +23,10 @@ type Context struct {
 
 // View renders the first-run header. width is the terminal width.
 func View(st theme.Styles, width int, c Context) string {
+	// Model, thinking level and directory come from config, flags and the
+	// filesystem (a cloned repo's path can embed escapes): strip every escape
+	// sequence and control rune before styling (SEC-3).
+	c.Model, c.Thinking, c.Dir = termsafe.Inline(c.Model), termsafe.Inline(c.Thinking), termsafe.Inline(c.Dir)
 	model := c.Model
 	if model == "" {
 		model = "gemini"

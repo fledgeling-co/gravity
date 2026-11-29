@@ -75,6 +75,16 @@ func dashSendKey(d AgentsDash, msg tea.KeyMsg) (AgentsDash, tea.Cmd) {
 	return m.(AgentsDash), cmd
 }
 
+// dashSendKeyAsync dispatches a key and feeds back one async completion cmd.
+func dashSendKeyAsync(d AgentsDash, msg tea.KeyMsg) (AgentsDash, tea.Cmd) {
+	d, cmd := dashSendKey(d, msg)
+	if cmd != nil {
+		m, next := d.Update(cmd())
+		return m.(AgentsDash), next
+	}
+	return d, nil
+}
+
 func dashType(d AgentsDash, s string) AgentsDash {
 	for _, r := range s {
 		if r == ' ' {
@@ -239,7 +249,7 @@ func TestAgentsDashSettleUnsettleAndSnoozeAutoResurface(t *testing.T) {
 	if !ok || sel.ID != "bg-1" {
 		t.Fatalf("expected initial selection bg-1, got %+v ok=%v", sel, ok)
 	}
-	d, _ = dashSendKey(d, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	d, _ = dashSendKeyAsync(d, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
 	if !store.settledCalls["bg-1"] {
 		t.Fatal("expected store.SetSettled(bg-1, true)")
 	}
@@ -255,7 +265,7 @@ func TestAgentsDashSettleUnsettleAndSnoozeAutoResurface(t *testing.T) {
 	if !strings.Contains(d.View(), "Tomorrow 9:00 AM") || !strings.Contains(d.View(), "Next Monday 9:00 AM") {
 		t.Fatalf("snooze picker missing presets:\n%s", d.View())
 	}
-	d, _ = dashSendKey(d, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	d, _ = dashSendKeyAsync(d, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
 	if d.InSnoozePicker() {
 		t.Fatal("expected snooze picker closed after pressing '2'")
 	}
@@ -275,7 +285,7 @@ func TestAgentsDashSettleUnsettleAndSnoozeAutoResurface(t *testing.T) {
 		t.Fatal("expected selected settled row")
 	}
 	unsettledID := sel.ID
-	d, _ = dashSendKey(d, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	d, _ = dashSendKeyAsync(d, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
 	if store.settledCalls[unsettledID] {
 		t.Fatalf("expected store.SetSettled(%s, false)", unsettledID)
 	}
@@ -285,7 +295,7 @@ func TestAgentsDashSettleUnsettleAndSnoozeAutoResurface(t *testing.T) {
 
 	// Advance clock past tomorrow 9am and refresh: snoozed sessions auto-resurface!
 	curNow = wantTomorrow.Add(5 * time.Minute)
-	d, _ = dashSendKey(d, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	d, _ = dashSendKeyAsync(d, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
 	if d.ActiveCount() < 2 {
 		t.Fatalf("expected snoozed sessions to auto-resurface after deadline, active=%d", d.ActiveCount())
 	}
@@ -356,8 +366,8 @@ func TestAgentsDashOpenAndStopDetached(t *testing.T) {
 		WithDashNow(func() time.Time { return now }),
 	)
 
-	// Press 'x' on bg-1 (detached) -> stops it via store.
-	d, cmd := dashSendKey(d, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	// Press 'x' on bg-1 (detached) -> stops it asynchronously via store, then emits AgentsDashStoppedMsg.
+	d, cmd := dashSendKeyAsync(d, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 	if len(store.stoppedIDs) != 1 || store.stoppedIDs[0] != "bg-1" {
 		t.Fatalf("expected store.Stop(bg-1), got %v", store.stoppedIDs)
 	}
@@ -421,9 +431,9 @@ func TestAgentsDashNestedSubagentThreadInspector(t *testing.T) {
 		t.Fatalf("thread inspector #2 missing worker audit log:\n%s", v2)
 	}
 
-	// 'r' refreshes live threads from store.
+	// 'r' refreshes live threads asynchronously from store.
 	store.threadsByID["bg-1"][1].Output = "updated live worker diff"
-	d, _ = dashSendKey(d, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	d, _ = dashSendKeyAsync(d, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
 	if !strings.Contains(d.View(), "updated live worker diff") {
 		t.Fatalf("thread refresh did not load updated output:\n%s", d.View())
 	}
