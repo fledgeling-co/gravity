@@ -31,9 +31,83 @@ var DefaultPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*`),                                     // truncated PEM private key without END footer
 }
 
+// patternSpec pairs a compiled regex with an optional mathematically necessary
+// fast prefilter. Whenever mayMatch is non-nil and returns false, re is
+// guaranteed not to match s (avoiding byte-by-byte RE2 NFA scans for patterns
+// that begin with \b or (?i) and therefore have no regexp.LiteralPrefix).
+type patternSpec struct {
+	re       *regexp.Regexp
+	mayMatch func(string) bool
+}
+
+var defaultPatternSpecs = []patternSpec{
+	{re: DefaultPatterns[0], mayMatch: func(s string) bool { return strings.Contains(s, "GOCSPX-") }},
+	{re: DefaultPatterns[1], mayMatch: func(s string) bool { return strings.Contains(s, "AIza") }},
+	{re: DefaultPatterns[2], mayMatch: func(s string) bool { return strings.Contains(s, "ya29.") }},
+	{re: DefaultPatterns[3], mayMatch: func(s string) bool { return strings.Contains(s, "1//") }},
+	{re: DefaultPatterns[4], mayMatch: func(s string) bool { return strings.Contains(s, "sk-ant-") }},
+	{re: DefaultPatterns[5], mayMatch: func(s string) bool { return strings.Contains(s, "sk-") }},
+	{re: DefaultPatterns[6], mayMatch: containsGitHubClassicPrefix},
+	{re: DefaultPatterns[7], mayMatch: func(s string) bool { return strings.Contains(s, "github_pat_") }},
+	{re: DefaultPatterns[8], mayMatch: func(s string) bool { return strings.Contains(s, "AKIA") }},
+	{re: DefaultPatterns[9], mayMatch: containsBearer},
+	{re: DefaultPatterns[10], mayMatch: func(s string) bool { return strings.Contains(s, "-----BEGIN ") }},
+	{re: DefaultPatterns[11], mayMatch: func(s string) bool { return strings.Contains(s, "-----BEGIN ") }},
+}
+
+func containsGitHubClassicPrefix(s string) bool {
+	if !strings.Contains(s, "gh") {
+		return false
+	}
+	return strings.Contains(s, "ghp_") ||
+		strings.Contains(s, "gho_") ||
+		strings.Contains(s, "ghu_") ||
+		strings.Contains(s, "ghs_") ||
+		strings.Contains(s, "ghr_")
+}
+
+// containsBearer reports whether s contains ASCII "bearer" in any letter case.
+// None of b/e/a/r have non-ASCII Unicode case-fold equivalents, so this is a
+// mathematically necessary condition for (?i)bearer\s+... while scanning via
+// assembly strings.IndexByte.
+func containsBearer(s string) bool {
+	if len(s) < 6 {
+		return false
+	}
+	for _, first := range [...]byte{'b', 'B'} {
+		for off := 0; off <= len(s)-6; {
+			idx := strings.IndexByte(s[off:], first)
+			if idx < 0 {
+				break
+			}
+			p := off + idx
+			if p+6 <= len(s) &&
+				(s[p+1]|0x20) == 'e' &&
+				(s[p+2]|0x20) == 'a' &&
+				(s[p+3]|0x20) == 'r' &&
+				(s[p+4]|0x20) == 'e' &&
+				(s[p+5]|0x20) == 'r' {
+				return true
+			}
+			off = p + 1
+		}
+	}
+	return false
+}
+
+func prefilterForDefault(i int, re *regexp.Regexp) func(string) bool {
+	if i >= 0 && i < len(defaultPatternSpecs) && defaultPatternSpecs[i].re == re {
+		return defaultPatternSpecs[i].mayMatch
+	}
+	return nil
+}
+
 // Matches reports whether s contains a default secret shape (CFG-5).
 func Matches(s string) bool {
-	for _, re := range DefaultPatterns {
+	for i, re := range DefaultPatterns {
+		if fn := prefilterForDefault(i, re); fn != nil && !fn(s) {
+			continue
+		}
 		if re.MatchString(s) {
 			return true
 		}
@@ -47,15 +121,17 @@ func Matches(s string) bool {
 // values of a secret file that just changed.
 type Redactor struct {
 	mu       sync.RWMutex
-	patterns []*regexp.Regexp
+	patterns []patternSpec
 	literals []string
 	seen     map[string]bool
 }
 
 // New returns a redactor seeded with the default patterns.
 func New() *Redactor {
-	p := make([]*regexp.Regexp, len(DefaultPatterns))
-	copy(p, DefaultPatterns)
+	p := make([]patternSpec, len(DefaultPatterns))
+	for i, re := range DefaultPatterns {
+		p[i] = patternSpec{re: re, mayMatch: prefilterForDefault(i, re)}
+	}
 	return &Redactor{patterns: p}
 }
 
@@ -63,7 +139,7 @@ func New() *Redactor {
 func (r *Redactor) AddPattern(re *regexp.Regexp) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.patterns = append(r.patterns, re)
+	r.patterns = append(r.patterns, patternSpec{re: re})
 }
 
 // AddLiteral adds an exact value to redact (SEC-2: a token, or a named env var's
@@ -95,11 +171,22 @@ func (r *Redactor) Redact(s string) string {
 	for _, lit := range r.literals {
 		s = strings.ReplaceAll(s, lit, Mask)
 	}
-	for _, re := range r.patterns {
-		s = re.ReplaceAllString(s, Mask)
+	for _, ps := range r.patterns {
+		if ps.mayMatch != nil && !ps.mayMatch(s) {
+			continue
+		}
+		s = ps.re.ReplaceAllString(s, Mask)
 	}
 	return s
 }
 
 // Redact scrubs s with the default patterns only.
-func Redact(s string) string { return New().Redact(s) }
+func Redact(s string) string {
+	for i, re := range DefaultPatterns {
+		if fn := prefilterForDefault(i, re); fn != nil && !fn(s) {
+			continue
+		}
+		s = re.ReplaceAllString(s, Mask)
+	}
+	return s
+}
