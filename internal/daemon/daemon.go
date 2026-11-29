@@ -776,14 +776,17 @@ func supervisorOwnedAlive(sdir string, m Meta) bool {
 	if m.PID <= 0 || !processAlive(m.PID) {
 		return false
 	}
+	// During Serve's brief startup window (between NewSupervisor writing
+	// StatusStarting and Serve acquiring the flock + binding the socket +
+	// flushing StatusRunning/StatusIdle), avoid probing the lockfile so
+	// concurrent List/Inspect callers cannot race with acquireLock or unlink
+	// the newly bound socket.
+	if m.Status == StatusStarting && time.Since(m.UpdatedAt) < 10*time.Second {
+		return true
+	}
 	lockPath := filepath.Join(sdir, lockFileName)
 	if _, err := os.Lstat(lockPath); err == nil {
 		return supervisorLockHeld(sdir)
-	}
-	// No lock file on disk yet (e.g. during StartDetached's brief startup window
-	// before Serve acquires the flock, or a legacy meta.json without a lockfile).
-	if m.Status == StatusStarting && time.Since(m.UpdatedAt) < 10*time.Second {
-		return true
 	}
 	if m.SocketPath == "" {
 		return false
@@ -804,7 +807,10 @@ func supervisorLockHeld(sdir string) bool {
 		return false
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	// Use a shared non-blocking probe (LOCK_SH) so concurrent readers never
+	// block each other while still failing with EWOULDBLOCK/EAGAIN whenever a
+	// live supervisor holds LOCK_EX.
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
 		return errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN)
 	}
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)

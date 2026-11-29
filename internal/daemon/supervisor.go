@@ -243,11 +243,19 @@ func (s *Supervisor) acquireLock() (*os.File, error) {
 		_ = f.Close()
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("background session %q lock already held: %w", s.meta.ID, err)
+	var lockErr error
+	for i := 0; i < 10; i++ {
+		lockErr = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if lockErr == nil {
+			return f, nil
+		}
+		if !errors.Is(lockErr, syscall.EWOULDBLOCK) && !errors.Is(lockErr, syscall.EAGAIN) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	return f, nil
+	_ = f.Close()
+	return nil, fmt.Errorf("background session %q lock already held: %w", s.meta.ID, lockErr)
 }
 
 // Serve binds the 0600 Unix domain control socket, runs the prompt queue worker,

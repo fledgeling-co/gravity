@@ -194,3 +194,49 @@ func TestDaemonLogBoundsThrottledMetaAndLargeLogsRPC(t *testing.T) {
 		}
 	}
 }
+
+// Regression test: concurrent List/Inspect polling during Supervisor.Serve
+// startup must never race with acquireLock or unlink the live control socket.
+func TestDaemonStartupFlockNoRaceWithConcurrentList(t *testing.T) {
+	for i := 0; i < 15; i++ {
+		root := t.TempDir()
+		sup, err := NewSupervisor(SupervisorOptions{
+			Root:     root,
+			ID:       "bg-startup-race",
+			KeepIdle: true,
+			RunTurn:  func(ctx context.Context, prompt string, emit func(string)) error { return nil },
+		})
+		if err != nil {
+			t.Fatalf("iter %d NewSupervisor: %v", i, err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- sup.Serve(ctx) }()
+
+		// Hammer List + Ping immediately while Serve acquires the flock and binds.
+		deadline := time.Now().Add(3 * time.Second)
+		ready := false
+		for time.Now().Before(deadline) {
+			_, _ = List(root)
+			if _, perr := Ping(context.Background(), root, "bg-startup-race"); perr == nil {
+				ready = true
+				break
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		if !ready {
+			cancel()
+			serveErr := <-done
+			t.Fatalf("iter %d: supervisor never became pingable during concurrent List (serveErr=%v)", i, serveErr)
+		}
+		if err := Stop(context.Background(), root, "bg-startup-race"); err != nil {
+			cancel()
+			<-done
+			t.Fatalf("iter %d: Stop: %v", i, err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("iter %d: Serve returned err: %v", i, err)
+		}
+		cancel()
+	}
+}
