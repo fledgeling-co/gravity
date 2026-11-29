@@ -51,6 +51,9 @@ const (
 // line). It refuses a secret-shaped value (SEC-1), so a credential can never be
 // serialised into a config file.
 func (c Configuration) Marshal() ([]byte, error) {
+	if strings.ContainsAny(c.Name, "\r\n\x00") || hasControlRune(c.Name) {
+		return nil, fmt.Errorf("invalid configuration name %q", c.Name)
+	}
 	m := map[string]string{}
 	for k, v := range c.Settings {
 		m[k] = v
@@ -62,6 +65,16 @@ func (c Configuration) Marshal() ([]byte, error) {
 		m[keyModel] = c.Model
 	}
 	for k, v := range m {
+		if k == "" || strings.ContainsAny(k, ":\r\n\x00") || hasControlRune(k) {
+			return nil, errs.New(errs.ReasonInvalidConfigValue,
+				fmt.Sprintf("invalid config key %q", k),
+				map[string]string{"key": k})
+		}
+		if strings.ContainsAny(v, "\r\n\x00") {
+			return nil, errs.New(errs.ReasonInvalidConfigValue,
+				"value for "+k+" contains unsupported control characters",
+				map[string]string{"key": k})
+		}
 		if LooksLikeSecret(v) {
 			return nil, errs.New(errs.ReasonSecretInConfig,
 				"value for "+k+" looks like a secret and must not be written to config",
@@ -107,21 +120,24 @@ func ParseConfiguration(name string, data []byte) (Configuration, error) {
 	return c, nil
 }
 
-// Save writes a configuration to its file, creating the directory (CFG-2). The
-// secret guard in Marshal runs first (SEC-1).
+// Save writes a configuration atomically to its file, creating the directory
+// (CFG-2). The name check and secret guard in Marshal run first (SEC-1).
 func (c Configuration) Save() error {
+	if err := validName(c.Name); err != nil {
+		return err
+	}
 	data, err := c.Marshal()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(ConfigurationsDir(), 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(ConfigurationsDir(), c.Name+".yaml"), data, 0o600)
+	return writeFileAtomic(filepath.Join(ConfigurationsDir(), c.Name+".yaml"), data, 0o700, 0o600)
 }
 
 // LoadConfiguration reads a named configuration from disk (CFG-2).
 func LoadConfiguration(name string) (Configuration, error) {
+	if err := validName(name); err != nil {
+		return Configuration{}, err
+	}
 	data, err := os.ReadFile(filepath.Join(ConfigurationsDir(), name+".yaml"))
 	if err != nil {
 		return Configuration{}, err
@@ -142,15 +158,79 @@ func (c Configuration) ApplyTo(r *Resolver) error {
 }
 
 func quoteYAML(v string) string {
-	if v == "" || strings.ContainsAny(v, ":#\"' ") {
-		return `"` + strings.ReplaceAll(v, `"`, `\"`) + `"`
+	if v == "" || strings.ContainsAny(v, ":#\"' \\\t\r\n") || hasControlRune(v) {
+		r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\t", `\t`)
+		return `"` + r.Replace(v) + `"`
 	}
 	return v
 }
 
 func unquoteYAML(v string) string {
-	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
-		return strings.ReplaceAll(v[1:len(v)-1], `\"`, `"`)
+	if len(v) < 2 || v[0] != '"' || v[len(v)-1] != '"' {
+		return v
 	}
-	return v
+	inner := v[1 : len(v)-1]
+	var b strings.Builder
+	b.Grow(len(inner))
+	for i := 0; i < len(inner); i++ {
+		if inner[i] == '\\' && i+1 < len(inner) {
+			i++
+			switch inner[i] {
+			case '\\':
+				b.WriteByte('\\')
+			case '"':
+				b.WriteByte('"')
+			case 'n':
+				b.WriteByte('\n')
+			case 'r':
+				b.WriteByte('\r')
+			case 't':
+				b.WriteByte('\t')
+			default:
+				b.WriteByte('\\')
+				b.WriteByte(inner[i])
+			}
+			continue
+		}
+		b.WriteByte(inner[i])
+	}
+	return b.String()
+}
+
+func writeFileAtomic(path string, data []byte, dirPerm, filePerm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".gravity-config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(filePerm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

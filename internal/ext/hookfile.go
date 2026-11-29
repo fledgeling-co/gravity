@@ -57,43 +57,121 @@ func LoadHooksInto(h *Hooks, path, root string) error {
 			if e.Command == "" {
 				continue
 			}
-			cmd, err := resolveHookCommand(e.Command, root)
+			argv, display, err := resolveHookArgv(e.Command, root)
 			if err != nil {
 				return fmt.Errorf("hook file %s: %w", path, err)
 			}
-			if e.Required {
-				h.RegisterRequired(ev, cmd)
-			} else {
-				h.Register(ev, cmd)
-			}
+			h.add(ev, hookEntry{
+				command:    display,
+				argv:       argv,
+				failClosed: e.Required,
+			})
 		}
 	}
 	return nil
 }
 
-// resolveHookCommand resolves a relative hook command (one whose first token
-// carries a path separator) against the plugin root and rejects one that escapes
-// it. A bare command or an absolute path is returned unchanged.
-func resolveHookCommand(command, root string) (string, error) {
-	fields := strings.Fields(command)
-	if len(fields) == 0 {
-		return command, nil
+// splitHookCommand splits command into argv elements respecting single quotes,
+// double quotes, and backslash escapes outside single quotes so paths or
+// arguments containing spaces keep intact argv boundaries.
+func splitHookCommand(command string) []string {
+	var args []string
+	var cur strings.Builder
+	inToken := false
+	var quote byte
+	escaped := false
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		if escaped {
+			cur.WriteByte(c)
+			inToken = true
+			escaped = false
+			continue
+		}
+		if quote != 0 {
+			if c == '\\' && quote == '"' {
+				escaped = true
+				continue
+			}
+			if c == quote {
+				quote = 0
+				continue
+			}
+			cur.WriteByte(c)
+			inToken = true
+			continue
+		}
+		switch c {
+		case '\\':
+			escaped = true
+			inToken = true
+		case '\'', '"':
+			quote = c
+			inToken = true
+		case ' ', '\t', '\r', '\n':
+			if inToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		default:
+			cur.WriteByte(c)
+			inToken = true
+		}
 	}
-	first := fields[0]
+	if escaped {
+		cur.WriteByte('\\')
+		inToken = true
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+	return args
+}
+
+// resolveHookArgv resolves a relative hook command (one whose first token
+// carries a path separator) against the plugin root, verifying both lexical
+// and symlink containment inside root without destroying argv boundaries when
+// root contains spaces. A bare command or an absolute path passes through.
+func resolveHookArgv(command, root string) ([]string, string, error) {
+	argv := splitHookCommand(command)
+	if len(argv) == 0 {
+		return nil, command, nil
+	}
+	first := argv[0]
 	if filepath.IsAbs(first) || !strings.ContainsRune(first, filepath.Separator) {
-		return command, nil // absolute, or a bare PATH lookup: the plugin's explicit choice
+		return argv, command, nil // absolute, or a bare PATH lookup: the plugin's explicit choice
 	}
 	if root == "" {
-		return command, nil // no root to resolve against
+		return argv, command, nil // no root to resolve against
 	}
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
+	rootReal := evalPathReal(rootAbs)
 	resolved := filepath.Clean(filepath.Join(rootAbs, first))
-	if resolved != rootAbs && !strings.HasPrefix(resolved, rootAbs+string(filepath.Separator)) {
-		return "", fmt.Errorf("hook command %q resolves outside the plugin root", first)
+	if !pathWithin(rootAbs, resolved) {
+		return nil, "", fmt.Errorf("hook command %q resolves outside the plugin root", first)
 	}
-	fields[0] = resolved
-	return strings.Join(fields, " "), nil
+	if resolvedReal, rerr := filepath.EvalSymlinks(resolved); rerr == nil {
+		if !pathWithin(rootReal, resolvedReal) {
+			return nil, "", fmt.Errorf("hook command %q symlink resolves outside the plugin root", first)
+		}
+	} else {
+		// Reject dangling symlinks and verify the nearest existing ancestor stays inside rootReal.
+		if lfi, lerr := os.Lstat(resolved); lerr == nil && lfi.Mode()&os.ModeSymlink != 0 {
+			return nil, "", fmt.Errorf("hook command %q is an unresolvable symlink", first)
+		}
+		for anc := filepath.Dir(resolved); pathWithin(rootAbs, anc) && anc != rootAbs; anc = filepath.Dir(anc) {
+			if ancReal, aerr := filepath.EvalSymlinks(anc); aerr == nil {
+				if !pathWithin(rootReal, ancReal) {
+					return nil, "", fmt.Errorf("hook command %q ancestor symlink resolves outside the plugin root", first)
+				}
+				break
+			}
+		}
+	}
+	argv[0] = resolved
+	return argv, strings.Join(argv, " "), nil
 }

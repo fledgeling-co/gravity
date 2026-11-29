@@ -71,15 +71,47 @@ func LoadManifest(dir string, s ServerConfig) (tools []ToolDef, ok bool) {
 	return tools, true
 }
 
-// SaveManifest writes a server's tool list to the cache (0600).
+// SaveManifest writes a server's tool list atomically to the cache (0600).
 func SaveManifest(dir string, s ServerConfig, tools []ToolDef) error {
 	data, err := json.MarshalIndent(tools, "", "  ")
 	if err != nil {
 		return err
 	}
+	data = append(data, '\n')
 	path := manifestFile(dir, ManifestKey(s))
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	parent := filepath.Dir(path)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	tmp, err := os.CreateTemp(parent, ".mcp-manifest-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

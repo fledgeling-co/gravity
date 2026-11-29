@@ -5,13 +5,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	// maxStdioFrameBytes bounds a single newline-delimited JSON-RPC stdout frame
+	// from a stdio MCP server (matching httpClient's 8 MiB response cap).
+	maxStdioFrameBytes = 8 << 20
+	stdioCloseTimeout  = 2 * time.Second
 )
 
 // MCP client (PRD §15.1, EXT-1). Gravity speaks JSON-RPC 2.0 to an MCP server
@@ -100,6 +109,7 @@ var ClientVersion = "0.2.0"
 func DialStdio(ctx context.Context, command string, args []string, env []string) (Client, error) {
 	cmd := exec.Command(command, args...)
 	cmd.Env = env
+	configureStdioCmd(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -118,7 +128,7 @@ func DialStdio(ctx context.Context, command string, args []string, env []string)
 		pending:  map[int]chan rpcOutcome{},
 		readDone: make(chan struct{}),
 	}
-	go c.readLoop(bufio.NewReaderSize(out, 1<<20))
+	go c.readLoop(bufio.NewReaderSize(out, 64<<10))
 	if _, err := c.rpc(ctx, "initialize", map[string]any{
 		"protocolVersion": "2025-06-18",
 		"capabilities":    map[string]any{},
@@ -131,15 +141,38 @@ func DialStdio(ctx context.Context, command string, args []string, env []string)
 	return c, nil
 }
 
+// readBoundedLine reads a single '\n'-terminated line up to limit bytes without
+// unbounded memory growth. Returns an error immediately if a frame exceeds limit.
+func readBoundedLine(r *bufio.Reader, limit int) ([]byte, error) {
+	var buf []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if len(buf)+len(frag) > limit {
+			return nil, fmt.Errorf("mcp stdio frame exceeded %d bytes", limit)
+		}
+		buf = append(buf, frag...)
+		if err == nil {
+			return buf, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return nil, err
+	}
+}
+
 // readLoop is the sole reader on stdout, routing JSON-RPC replies by request ID
 // and discarding unsolicited notifications or replies to cancelled calls so
 // cancelling one call never leaves a competing ReadBytes goroutine behind.
 func (c *stdioClient) readLoop(r *bufio.Reader) {
 	defer close(c.readDone)
 	for {
-		raw, err := r.ReadBytes('\n')
+		raw, err := readBoundedLine(r, maxStdioFrameBytes)
 		if err != nil {
 			c.failPending(err)
+			if strings.Contains(err.Error(), "exceeded") {
+				go func() { _ = c.Close() }()
+			}
 			return
 		}
 		var resp rpcResponse
@@ -198,7 +231,13 @@ func (c *stdioClient) rpc(ctx context.Context, method string, params any) (json.
 	c.pendingMu.Unlock()
 
 	req := rpcRequest{JSONRPC: "2.0", ID: reqID, Method: method, Params: params}
-	line, _ := json.Marshal(req)
+	line, err := json.Marshal(req)
+	if err != nil {
+		c.pendingMu.Lock()
+		delete(c.pending, reqID)
+		c.pendingMu.Unlock()
+		return nil, fmt.Errorf("mcp %s: marshal request: %w", method, err)
+	}
 	c.writeMu.Lock()
 	_, werr := c.in.Write(append(line, '\n'))
 	c.writeMu.Unlock()
@@ -224,10 +263,13 @@ func (c *stdioClient) rpc(ctx context.Context, method string, params any) (json.
 }
 
 func (c *stdioClient) notify(method string, params any) error {
-	line, _ := json.Marshal(rpcRequest{JSONRPC: "2.0", Method: method, Params: params})
+	line, err := json.Marshal(rpcRequest{JSONRPC: "2.0", Method: method, Params: params})
+	if err != nil {
+		return fmt.Errorf("mcp %s: marshal notification: %w", method, err)
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	_, err := c.in.Write(append(line, '\n'))
+	_, err = c.in.Write(append(line, '\n'))
 	return err
 }
 
@@ -258,11 +300,27 @@ func (c *stdioClient) Call(ctx context.Context, name string, args map[string]any
 func (c *stdioClient) Close() error {
 	c.closeOnce.Do(func() {
 		_ = c.in.Close()
-		if c.cmd.Process != nil {
-			_ = c.cmd.Process.Kill()
+		killStdioProcess(c.cmd)
+		// Wait for readLoop to drain stdout before cmd.Wait (StdoutPipe contract),
+		// bounded so a detached grandchild holding stdout can never deadlock Close.
+		// Re-signal the process group periodically in case a child was mid-fork
+		// when the initial SIGKILL scanned the process group table.
+		deadline := time.NewTimer(stdioCloseTimeout)
+		defer deadline.Stop()
+		rekill := time.NewTicker(25 * time.Millisecond)
+		defer rekill.Stop()
+		for {
+			select {
+			case <-c.readDone:
+				_ = c.cmd.Wait()
+				return
+			case <-rekill.C:
+				killStdioProcess(c.cmd)
+			case <-deadline.C:
+				c.failPending(errors.New("mcp stdio client closed"))
+				return
+			}
 		}
-		_ = c.cmd.Wait()
-		<-c.readDone
 	})
 	return nil
 }
@@ -296,10 +354,18 @@ func DialHTTP(url string) Client {
 
 // DialHTTPWithHeaders connects to an HTTP MCP endpoint attaching a defensive
 // copy of headers on every request (MCP-1). If client is nil, a bounded 60s
-// HTTP client is used.
-func DialHTTPWithHeaders(url string, headers map[string]string, client *http.Client) Client {
+// HTTP client with redirect hardening is used.
+func DialHTTPWithHeaders(rawURL string, headers map[string]string, client *http.Client) Client {
+	checkRedir := mcpCheckRedirect(rawURL)
 	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+		client = &http.Client{
+			Timeout:       60 * time.Second,
+			CheckRedirect: checkRedir,
+		}
+	} else if client.CheckRedirect == nil {
+		cp := *client
+		cp.CheckRedirect = checkRedir
+		client = &cp
 	}
 	var hdrCopy map[string]string
 	if len(headers) > 0 {
@@ -308,7 +374,43 @@ func DialHTTPWithHeaders(url string, headers map[string]string, client *http.Cli
 			hdrCopy[k] = v
 		}
 	}
-	return &httpClient{url: url, client: client, headers: hdrCopy}
+	return &httpClient{url: rawURL, client: client, headers: hdrCopy}
+}
+
+// mcpCheckRedirect refuses unsafe HTTP redirects on MCP JSON-RPC calls: scheme
+// downgrades (HTTPS→HTTP), embedded credentials, SSRF into loopback/link-local/
+// private addresses from remote servers, and cross-origin redirects that would
+// leak Authorization or custom auth headers.
+func mcpCheckRedirect(initialRaw string) func(req *http.Request, via []*http.Request) error {
+	initURL, initErr := url.Parse(initialRaw)
+	initLoopback := initErr == nil && isLoopbackHost(initURL.Hostname())
+	initOrigin := ""
+	if initErr == nil && initURL.Host != "" {
+		initOrigin = strings.ToLower(initURL.Scheme) + "://" + strings.ToLower(initURL.Host)
+	}
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("mcp: stopped after %d redirects", len(via))
+		}
+		u := req.URL
+		if u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("mcp: redirect target has unsupported URL")
+		}
+		if u.User != nil {
+			return fmt.Errorf("mcp: redirect target embeds credentials")
+		}
+		if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(u.Scheme, "https") {
+			return fmt.Errorf("mcp: refusing HTTPS-to-HTTP redirect downgrade")
+		}
+		if !initLoopback && (initErr != nil || !strings.EqualFold(u.Hostname(), initURL.Hostname())) && isPrivateOrLocalHost(u.Hostname()) {
+			return fmt.Errorf("mcp: refusing redirect to private or local address")
+		}
+		targetOrigin := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+		if initOrigin != "" && targetOrigin != initOrigin {
+			return fmt.Errorf("mcp: refusing cross-origin redirect from %s to %s", initOrigin, targetOrigin)
+		}
+		return nil
+	}
 }
 
 func (c *httpClient) rpc(ctx context.Context, method string, params any) (json.RawMessage, error) {
@@ -316,7 +418,10 @@ func (c *httpClient) rpc(ctx context.Context, method string, params any) (json.R
 	c.next++
 	id := c.next
 	c.mu.Unlock()
-	body, _ := json.Marshal(rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params})
+	body, err := json.Marshal(rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params})
+	if err != nil {
+		return nil, fmt.Errorf("mcp %s: marshal request: %w", method, err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err

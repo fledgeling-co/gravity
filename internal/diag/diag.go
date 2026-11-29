@@ -61,12 +61,13 @@ func (l Level) String() string {
 
 // Logger writes redacted JSON-line diagnostics at or above its level.
 type Logger struct {
-	mu    sync.Mutex
-	w     io.Writer
-	level Level
-	red   *redact.Redactor
-	redFn func() *redact.Redactor
-	now   func() time.Time
+	mu        sync.Mutex
+	redInitMu sync.Mutex
+	w         io.Writer
+	level     Level
+	red       *redact.Redactor
+	redFn     func() *redact.Redactor
+	now       func() time.Time
 }
 
 // New builds a logger. A nil redactor uses the defaults; a nil writer discards.
@@ -114,17 +115,23 @@ func (l *Logger) log(level Level, msg string, fields map[string]string) {
 		return
 	}
 	l.mu.Lock()
-	fn := l.redFn
-	if fn != nil {
-		l.redFn = nil
-	}
+	needsInit := l.redFn != nil
 	l.mu.Unlock()
-	if fn != nil {
-		if r := fn(); r != nil {
+	if needsInit {
+		l.redInitMu.Lock()
+		l.mu.Lock()
+		fn := l.redFn
+		l.mu.Unlock()
+		if fn != nil {
+			r := fn()
 			l.mu.Lock()
-			l.red = r
+			if r != nil {
+				l.red = r
+			}
+			l.redFn = nil
 			l.mu.Unlock()
 		}
+		l.redInitMu.Unlock()
 	}
 	l.mu.Lock()
 	red := l.red
@@ -141,10 +148,10 @@ func (l *Logger) log(level Level, msg string, fields map[string]string) {
 	if err != nil {
 		return
 	}
+	b = append(b, '\n')
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.w.Write(b)
-	l.w.Write([]byte{'\n'})
+	_, _ = l.w.Write(b)
 }
 
 // Debug, Info, Warn, Error write at their level. fields may be nil.

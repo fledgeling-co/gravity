@@ -50,16 +50,13 @@ type SkillSource struct {
 //     unique namespace:name key even if a higher-precedence skill owns the same
 //     short name, so "/plugin:skill" always remains directly reachable (TUI-20).
 func DiscoverIndexedSkills(sources []SkillSource) []SkillEntry {
+	home, _ := os.UserHomeDir()
 	seenShort := map[string]bool{}
 	seenQualified := map[string]bool{}
 	var out []SkillEntry
 
 	for _, src := range sources {
 		if src.Dir == "" {
-			continue
-		}
-		entries, err := os.ReadDir(src.Dir)
-		if err != nil {
 			continue
 		}
 		ns := strings.TrimSpace(src.Namespace)
@@ -71,12 +68,22 @@ func DiscoverIndexedSkills(sources []SkillSource) []SkillEntry {
 				provenance = "local"
 			}
 		}
+		dirUntrusted, boundary := isUntrustedExtensionDir(src.Dir, home)
+		untrusted := dirUntrusted || ns != "" || strings.EqualFold(provenance, "repo")
+		dirReal, ok := resolveExtensionDir(src.Dir, untrusted, boundary)
+		if !ok {
+			continue
+		}
+		entries, err := os.ReadDir(src.Dir)
+		if err != nil {
+			continue
+		}
 		for _, e := range entries {
-			if !e.IsDir() {
+			if !e.IsDir() && e.Type()&os.ModeSymlink == 0 {
 				continue
 			}
-			md := filepath.Join(src.Dir, e.Name(), "SKILL.md")
-			if fi, err := os.Stat(md); err != nil || fi.IsDir() {
+			md, ok := resolveSafeSkillMD(src.Dir, e.Name(), untrusted, dirReal, home)
+			if !ok {
 				continue
 			}
 			absPath := md

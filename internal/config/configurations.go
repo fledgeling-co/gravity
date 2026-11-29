@@ -53,13 +53,13 @@ func CreateConfiguration(name string) error {
 // ActivateConfiguration sets the active configuration (CFG-2). The configuration
 // must exist.
 func ActivateConfiguration(name string) error {
+	if err := validName(name); err != nil {
+		return err
+	}
 	if _, err := LoadConfiguration(name); err != nil {
 		return fmt.Errorf("configuration %q does not exist", name)
 	}
-	if err := os.MkdirAll(ConfigDir(), 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(activePath(), []byte(name+"\n"), 0o600)
+	return writeFileAtomic(activePath(), []byte(name+"\n"), 0o700, 0o600)
 }
 
 // ActiveConfigurationName returns the active configuration's name, defaulting to
@@ -69,16 +69,26 @@ func ActiveConfigurationName() string {
 	if err != nil {
 		return defaultConfigName
 	}
-	if n := strings.TrimSpace(string(data)); n != "" {
+	if n := strings.TrimSpace(string(data)); n != "" && validName(n) == nil {
 		return n
 	}
 	return defaultConfigName
 }
 
-// validName keeps a configuration name a safe single path segment.
+// validName keeps a configuration name a safe single path segment without
+// control runes or surrounding whitespace.
 func validName(name string) error {
-	if name == "" || strings.ContainsAny(name, "/\\.") || strings.Contains(name, "..") {
+	if name == "" || strings.TrimSpace(name) != name || strings.ContainsAny(name, "/\\.") || strings.Contains(name, "..") || hasControlRune(name) {
 		return fmt.Errorf("invalid configuration name %q", name)
 	}
 	return nil
+}
+
+func hasControlRune(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+			return true
+		}
+	}
+	return false
 }

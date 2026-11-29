@@ -66,13 +66,13 @@ type Spec struct {
 // registry is every known key. An unknown key is an error (CFG-4).
 var registry = map[string]Spec{
 	"model.default":  {Default: "", Doc: "default model id; empty means the backend's default (MODEL-11)"},
-	"thinking.level": {Default: "", Doc: "the session's thinking level; empty uses the model's own default (MODEL-5)", Enum: []string{"", "low", "medium", "high", "xhigh"}},
+	"thinking.level": {Default: "", Doc: "the session's thinking level; empty uses the model's own default (MODEL-5)", Enum: []string{"", "xhigh", "high", "medium", "low"}, Sensitive: true},
 	"permission.mode": {Default: "ask", Doc: "permission mode (§12.2)", Sensitive: true,
 		Enum: []string{"auto", "accept-edits", "ask", "plan"}}, // loosest→strictest
 	"sandbox.mode": {Default: "auto", Doc: "sandbox (SBX)", Sensitive: true,
 		Enum: []string{"none", "host", "partial", "auto", "bwrap"}}, // loosest→strictest
 	"concurrency.max":          {Default: "4", Doc: "max concurrent in-flight model calls (MODEL-13)"},
-	"mcp.idle_timeout_minutes": {Default: "10", Doc: "stop idle stdio MCP servers after N minutes (EXT-2)"},
+	"mcp.idle_timeout_minutes": {Default: "10", Doc: "stop idle stdio MCP servers after N minutes (EXT-2)", Sensitive: true},
 	"budget.tokens":            {Default: "0", Doc: "per-run token budget; 0 is unlimited (MODEL-7)", Sensitive: true},
 	"budget.dollars":           {Default: "0", Doc: "per-run dollar budget; 0 is unlimited (MODEL-7)", Sensitive: true},
 	"tui.splash":               {Default: "true", Doc: "play the launch sequence on an interactive start (TUI-19)", Enum: []string{"true", "false"}},
@@ -93,9 +93,9 @@ var registry = map[string]Spec{
 	"tools.gemini_api":         {Default: "false", Doc: "declare the Gemini API tools (gemini_research, gemini_analyze, gemini_generate, gemini_image, gemini_files, and CLI media tools) to the model; off by default because they spend credit (GAPI-1/2)", Enum: []string{"true", "false"}, Sensitive: true},
 	"policy.auto_reviewer":     {Default: "crossing", Doc: "POL-3 auto-mode reviewer scope: crossing (PRD §12.2: sandboxed local commands run; anything crossing or outside the sandbox is reviewed), all (every command), or false (off)", Enum: []string{"false", "crossing", "all"}, Sensitive: true},
 	"plan.offer_models":        {Default: "", Doc: "per-model update_plan offering, e.g. gemini-4-neon=false,gemini-4-argon=true (PLAN-2)"},
-	"thinking.plan":            {Default: "", Doc: "thinking level while planning (the run's first call, or plan mode); empty uses the session level (LOOP-8)", Enum: []string{"", "low", "medium", "high", "xhigh"}},
-	"thinking.act":             {Default: "", Doc: "thinking level while acting; empty uses the session level (LOOP-8)", Enum: []string{"", "low", "medium", "high", "xhigh"}},
-	"thinking.verify":          {Default: "", Doc: "thinking level after an edit, while the change is unverified; empty uses the session level (LOOP-8)", Enum: []string{"", "low", "medium", "high", "xhigh"}},
+	"thinking.plan":            {Default: "", Doc: "thinking level while planning (the run's first call, or plan mode); empty uses the session level (LOOP-8)", Enum: []string{"", "xhigh", "high", "medium", "low"}, Sensitive: true},
+	"thinking.act":             {Default: "", Doc: "thinking level while acting; empty uses the session level (LOOP-8)", Enum: []string{"", "xhigh", "high", "medium", "low"}, Sensitive: true},
+	"thinking.verify":          {Default: "", Doc: "thinking level after an edit, while the change is unverified; empty uses the session level (LOOP-8)", Enum: []string{"", "xhigh", "high", "medium", "low"}, Sensitive: true},
 
 	// Wave 1–2 pre-registered settings (PRD v2 §3, §8.2).
 	"ui.set_window_title":             {Default: "true", Doc: "update the terminal window title via OSC 0/2 with the active repo or session title (SESS-8)", Enum: []string{"true", "false"}},
@@ -107,8 +107,8 @@ var registry = map[string]Spec{
 	"notifications.min_seconds":       {Default: "15", Doc: "minimum turn duration in seconds before emitting a completion notification (TUI-27)"},
 	"skills.discover_other_harnesses": {Default: "false", Doc: "opt-in discovery of skills from ~/.claude/skills and ~/.gemini/skills (EXT-13)", Enum: []string{"true", "false"}, Sensitive: true},
 	"skills.extra_dirs":               {Default: "", Doc: "user-only comma-separated extra directories scanned for SKILL.md skills (EXT-13)", Sensitive: true},
-	"context.auto_compact":            {Default: "true", Doc: "automatically compact conversation history when working view nears budget (CTX-11)", Enum: []string{"true", "false"}},
-	"context.compact_threshold_pct":   {Default: "80", Doc: "working-view fill percentage (1..100) that triggers auto-compaction (CTX-11)"},
+	"context.auto_compact":            {Default: "true", Doc: "automatically compact conversation history when working view nears budget (CTX-11)", Enum: []string{"false", "true"}, Sensitive: true},
+	"context.compact_threshold_pct":   {Default: "80", Doc: "working-view fill percentage (1..100) that triggers auto-compaction (CTX-11)", Sensitive: true},
 	"context.working_view_tokens":     {Default: "128000", Doc: "target working-view token budget before compaction (CTX-11)", Sensitive: true},
 	"auth.auto_resume_on_reset":       {Default: "false", Doc: "automatically resume a rate-limited turn when single-account quota resets (MODEL-14)", Enum: []string{"true", "false"}, Sensitive: true},
 	"memory.enabled":                  {Default: "true", Doc: "load and expose cross-project and per-repo persistent memory (MEM-1)", Enum: []string{"true", "false"}, Sensitive: true},
@@ -197,10 +197,21 @@ func isIntBudget(key string) bool {
 
 // validValue reports whether v is allowed for the key's spec (enum, numeric, retry, and budget checks).
 func validValue(key string, spec Spec, v string) bool {
+	if strings.ContainsAny(v, "\r\n\x00") {
+		return false
+	}
 	s := strings.TrimSpace(v)
 	if isIntBudget(key) || key == "model.retries" || key == "notifications.min_seconds" {
 		n, err := strconv.ParseInt(s, 10, 64)
 		return err == nil && n >= 0
+	}
+	if key == "concurrency.max" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		return err == nil && n >= 1 && n <= 64
+	}
+	if key == "mcp.idle_timeout_minutes" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		return err == nil && n >= 1 && n <= 1440
 	}
 	if key == "context.compact_threshold_pct" {
 		n, err := strconv.ParseInt(s, 10, 64)
@@ -251,21 +262,23 @@ func (r *Resolver) Resolve(key string) (Resolved, error) {
 		trusted = Resolved{key, v, LayerUser}
 	}
 
+	// CFG-1: explicit flag and env layers always outrank repo, user, and default.
+	if trusted.Source == LayerFlag || trusted.Source == LayerEnv {
+		return trusted, nil
+	}
 	rv, hasRepo := r.repo[key]
 	if !hasRepo || !validValue(key, spec, rv) {
 		return trusted, nil
 	}
 	if spec.Sensitive {
-		// The repo layer may only make a security-sensitive key stricter.
+		// CFG-3: the repo layer may only make a security-sensitive key stricter
+		// than the user/default layer.
 		if repoStricter(key, spec, rv, trusted.Value) {
 			return Resolved{key, rv, LayerRepo}, nil
 		}
 		return trusted, nil
 	}
-	// Non-sensitive: the repo layer outranks user/default but not flag/env.
-	if trusted.Source == LayerFlag || trusted.Source == LayerEnv {
-		return trusted, nil
-	}
+	// Non-sensitive: the repo layer outranks user/default.
 	return Resolved{key, rv, LayerRepo}, nil
 }
 
@@ -277,6 +290,15 @@ func (r *Resolver) Resolve(key string) (Resolved, error) {
 // are never stricter). Non-enum, non-numeric sensitive keys (such as redact.env
 // or failover) cannot be overridden by repo.
 func repoStricter(key string, spec Spec, rv, tv string) bool {
+	if isThinkingKey(key) {
+		if rv == "" {
+			return false
+		}
+		if tv == "" {
+			return rv == "low"
+		}
+		return thinkingRank(rv) > thinkingRank(tv)
+	}
 	if len(spec.Enum) > 0 {
 		ri, ti := enumRank(spec.Enum, rv), enumRank(spec.Enum, tv)
 		return ri > ti
@@ -286,7 +308,7 @@ func repoStricter(key string, spec Spec, rv, tv string) bool {
 		tn, err2 := strconv.ParseInt(strings.TrimSpace(tv), 10, 64)
 		return err1 == nil && err2 == nil && rn >= 0 && tn >= 0 && rn < tn
 	}
-	if key == "context.working_view_tokens" || key == "schedule.max_iterations" || key == "media.max_attachment_mb" {
+	if key == "context.working_view_tokens" || key == "context.compact_threshold_pct" || key == "mcp.idle_timeout_minutes" || key == "schedule.max_iterations" || key == "media.max_attachment_mb" {
 		rn, err1 := strconv.ParseInt(strings.TrimSpace(rv), 10, 64)
 		tn, err2 := strconv.ParseInt(strings.TrimSpace(tv), 10, 64)
 		return err1 == nil && err2 == nil && rn > 0 && tn > 0 && rn < tn
@@ -325,6 +347,25 @@ func enumRank(enum []string, v string) int {
 		}
 	}
 	return 0 // unknown treated as loosest
+}
+
+func isThinkingKey(key string) bool {
+	return key == "thinking.level" || key == "thinking.plan" || key == "thinking.act" || key == "thinking.verify"
+}
+
+func thinkingRank(v string) int {
+	switch v {
+	case "xhigh":
+		return 0
+	case "high":
+		return 1
+	case "medium":
+		return 2
+	case "low":
+		return 3
+	default:
+		return 0
+	}
 }
 
 // Get is Resolve returning just the value.

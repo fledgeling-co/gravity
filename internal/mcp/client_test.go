@@ -250,7 +250,7 @@ func TestHTTPClientResolvedHeadersOAuthAndSSE(t *testing.T) {
 	defer srv.Close()
 
 	kr := keyring.NewMemory()
-	_ = kr.Set(context.Background(), keyring.Service, "mcp-custom", "secret-from-keyring")
+	_ = kr.Set(context.Background(), KeyringSecretService, "mcp-custom", "secret-from-keyring")
 
 	sc := ServerConfig{
 		Name:      "hdrsrv",

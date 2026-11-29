@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +19,13 @@ import (
 	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/sandbox"
 )
+
+// KeyringSecretService is the dedicated OS keyring service name for MCP
+// `keyring:<entry>` header and stdio env secret references (SEC-1). It is
+// structurally separate from keyring.Service ("dev.gravity.cli"), preventing
+// any plugin, project, or user MCP config from reading Gravity's own Gemini
+// API key, Google OAuth subscription tokens, or cross-server mcp-oauth:* entries.
+const KeyringSecretService = "dev.gravity.cli.mcp"
 
 // MCP server configuration (§15.1, EXT-1, MCP-1). Servers are declared in a
 // JSON file so `gty mcp` manages them and a run connects to them. No secret is
@@ -69,11 +77,44 @@ type Config struct {
 }
 
 var (
-	headerNameRe = regexp.MustCompile(`^[!#$%&'*+\-.^_` + "`" + `|~0-9A-Za-z]+$`)
-	envRefRe     = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$`)
-	keyringRefRe = regexp.MustCompile(`^keyring:([A-Za-z0-9._:@/\-]+)$`)
-	authHeaderRe = regexp.MustCompile(`(?i)^(Bearer|Basic|Token)\s+(\$\{[A-Za-z_][A-Za-z0-9_]*\}|keyring:[A-Za-z0-9._:@/\-]+)$`)
+	headerNameRe     = regexp.MustCompile(`^[!#$%&'*+\-.^_` + "`" + `|~0-9A-Za-z]+$`)
+	envRefRe         = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$`)
+	keyringAccountRe = regexp.MustCompile(`^[A-Za-z0-9._:@/\-]+$`)
+	keyringRefRe     = regexp.MustCompile(`^keyring:([A-Za-z0-9._:@/\-]+)$`)
+	authHeaderRe     = regexp.MustCompile(`(?i)^(Bearer|Basic|Token)\s+(\$\{[A-Za-z_][A-Za-z0-9_]*\}|keyring:[A-Za-z0-9._:@/\-]+)$`)
 )
+
+// validateKeyringSecretAccount enforces that a `keyring:<entry>` reference
+// cannot target reserved Gravity or MCP OAuth keyring namespaces (SEC-1).
+func validateKeyringSecretAccount(account string) error {
+	if account == "" || !keyringAccountRe.MatchString(account) || hasControlRune(account) {
+		return errs.New(errs.ReasonInvalidConfigValue,
+			"invalid MCP keyring secret account name", nil)
+	}
+	lower := strings.ToLower(account)
+	if lower == "gemini-api-key" ||
+		strings.HasPrefix(lower, "mcp-oauth:") ||
+		strings.HasPrefix(lower, "mcp-oauth-client:") {
+		return errs.New(errs.ReasonInvalidConfigValue,
+			fmt.Sprintf("MCP keyring reference %q targets a reserved credential namespace", sanitizeMeta(account)),
+			map[string]string{"account": sanitizeMeta(account)})
+	}
+	return nil
+}
+
+// IsSecretRef reports whether val is strictly an anchored `${ENV_VAR}` or
+// `keyring:<entry>` secret reference (with no surrounding literal text or
+// reserved Gravity credential account).
+func IsSecretRef(val string) bool {
+	trimmed := strings.TrimSpace(val)
+	if envRefRe.MatchString(trimmed) {
+		return true
+	}
+	if m := keyringRefRe.FindStringSubmatch(trimmed); len(m) == 2 {
+		return validateKeyringSecretAccount(m[1]) == nil
+	}
+	return false
+}
 
 // ValidateHeaderName verifies that name is a legal HTTP header field name
 // without control characters or whitespace.
@@ -97,7 +138,16 @@ func ValidateHeaderValue(name, val string) error {
 			map[string]string{"header": sanitizeMeta(name)})
 	}
 	trimmed := strings.TrimSpace(val)
-	if envRefRe.MatchString(trimmed) || keyringRefRe.MatchString(trimmed) || authHeaderRe.MatchString(trimmed) {
+	if envRefRe.MatchString(trimmed) {
+		return nil
+	}
+	if m := keyringRefRe.FindStringSubmatch(trimmed); len(m) == 2 {
+		return validateKeyringSecretAccount(m[1])
+	}
+	if m := authHeaderRe.FindStringSubmatch(trimmed); len(m) == 3 {
+		if km := keyringRefRe.FindStringSubmatch(m[2]); len(km) == 2 {
+			return validateKeyringSecretAccount(km[1])
+		}
 		return nil
 	}
 	return errs.New(errs.ReasonSecretInConfig,
@@ -156,9 +206,9 @@ func ValidateServerConfig(s ServerConfig) error {
 			return fmt.Errorf("an http MCP server needs a url")
 		}
 		u, err := url.Parse(s.URL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if err != nil || u.Host == "" || (u.Scheme != "https" && !isLoopbackHTTP(u)) {
 			return errs.New(errs.ReasonInvalidConfigValue,
-				fmt.Sprintf("http MCP server %q has invalid URL", s.Name),
+				fmt.Sprintf("http MCP server %q must use https (or loopback http)", s.Name),
 				map[string]string{"server": s.Name})
 		}
 		if u.User != nil {
@@ -183,9 +233,19 @@ func ValidateServerConfig(s ServerConfig) error {
 				fmt.Sprintf("invalid env variable name %q on server %q", sanitizeMeta(k), s.Name),
 				map[string]string{"server": s.Name})
 		}
-		if redact.Matches(v) {
+		trimmed := strings.TrimSpace(v)
+		if m := keyringRefRe.FindStringSubmatch(trimmed); len(m) == 2 {
+			if err := validateKeyringSecretAccount(m[1]); err != nil {
+				return err
+			}
+			continue
+		}
+		if envRefRe.MatchString(trimmed) {
+			continue
+		}
+		if redact.Matches(v) || (trimmed != "" && LooksLikeSecretEnvKey(k)) {
 			return errs.New(errs.ReasonSecretInConfig,
-				fmt.Sprintf("env variable %q on server %q looks like a secret and must not be stored in mcp.json", k, s.Name),
+				fmt.Sprintf("env variable %q on server %q looks like a secret and must not be stored in mcp.json; use ${ENV_VAR} or keyring:<entry>", k, s.Name),
 				map[string]string{"server": s.Name, "key": k})
 		}
 	}
@@ -197,14 +257,15 @@ func ValidateServerConfig(s ServerConfig) error {
 		}
 	}
 	if s.OAuth != nil {
-		if err := validateOAuthConfig(s.Name, s.OAuth); err != nil {
+		if err := validateOAuthConfig(s.Name, s.Scope, s.URL, s.OAuth); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateOAuthConfig(serverName string, oc *OAuthConfig) error {
+func validateOAuthConfig(serverName, scope, serverURL string, oc *OAuthConfig) error {
+	allowLoopback := isLoopbackURL(serverURL)
 	for _, pair := range []struct {
 		field string
 		val   string
@@ -218,9 +279,14 @@ func validateOAuthConfig(serverName string, oc *OAuthConfig) error {
 			continue
 		}
 		u, err := url.Parse(pair.val)
-		if err != nil || u.Host == "" || (u.Scheme != "https" && !isLoopbackHTTP(u)) {
+		if err != nil || u.Host == "" || (u.Scheme != "https" && !(allowLoopback && isLoopbackHTTP(u))) {
 			return errs.New(errs.ReasonInvalidConfigValue,
-				fmt.Sprintf("OAuth %s for server %q must be an https URL (or loopback http)", pair.field, serverName),
+				fmt.Sprintf("OAuth %s for server %q must be an https URL (or loopback http for loopback servers)", pair.field, serverName),
+				map[string]string{"server": serverName, "field": pair.field})
+		}
+		if !allowLoopback && isLoopbackOrLinkLocalHost(u.Hostname()) {
+			return errs.New(errs.ReasonInvalidConfigValue,
+				fmt.Sprintf("OAuth %s for remote server %q cannot target loopback or link-local addresses", pair.field, serverName),
 				map[string]string{"server": serverName, "field": pair.field})
 		}
 		if u.User != nil || redact.Matches(pair.val) {
@@ -234,20 +300,75 @@ func validateOAuthConfig(serverName string, oc *OAuthConfig) error {
 			fmt.Sprintf("OAuth client_id for server %q looks like a secret", serverName),
 			map[string]string{"server": serverName})
 	}
-	if strings.ContainsAny(oc.KeyringAccount, "\r\n\x00") {
-		return errs.New(errs.ReasonInvalidConfigValue,
-			fmt.Sprintf("OAuth keyring_account for server %q contains invalid characters", serverName),
-			map[string]string{"server": serverName})
+	if acct := strings.TrimSpace(oc.KeyringAccount); acct != "" {
+		if scope == ScopeProject || scope == ScopePlugin {
+			return errs.New(errs.ReasonInvalidConfigValue,
+				fmt.Sprintf("OAuth keyring_account override is not allowed on %s-scoped server %q", scope, serverName),
+				map[string]string{"server": serverName})
+		}
+		if !isValidOAuthKeyringAccount(acct) {
+			return errs.New(errs.ReasonInvalidConfigValue,
+				fmt.Sprintf("OAuth keyring_account for server %q must use the mcp-oauth: namespace", serverName),
+				map[string]string{"server": serverName})
+		}
 	}
 	return nil
 }
 
-func isLoopbackHTTP(u *url.URL) bool {
-	if u.Scheme != "http" {
+func isValidOAuthKeyringAccount(acct string) bool {
+	if acct == "" || strings.ContainsAny(acct, "\r\n\x00") || hasControlRune(acct) {
 		return false
 	}
-	h := u.Hostname()
-	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+	if !strings.HasPrefix(acct, "mcp-oauth:") || len(acct) <= len("mcp-oauth:") {
+		return false
+	}
+	return keyringAccountRe.MatchString(acct)
+}
+
+func isLoopbackHost(h string) bool {
+	h = strings.ToLower(strings.TrimSpace(h))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func isLoopbackOrLinkLocalHost(h string) bool {
+	if isLoopbackHost(h) {
+		return true
+	}
+	if ip := net.ParseIP(strings.TrimSpace(h)); ip != nil {
+		return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+	}
+	return false
+}
+
+func isPrivateOrLocalHost(h string) bool {
+	if isLoopbackOrLinkLocalHost(h) {
+		return true
+	}
+	if ip := net.ParseIP(strings.TrimSpace(h)); ip != nil {
+		return ip.IsPrivate()
+	}
+	return false
+}
+
+func isLoopbackURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return isLoopbackHost(u.Hostname())
+}
+
+func isLoopbackHTTP(u *url.URL) bool {
+	if u == nil || u.Scheme != "http" {
+		return false
+	}
+	return isLoopbackHost(u.Hostname())
 }
 
 func hasControlRune(s string) bool {
@@ -350,6 +471,9 @@ func resolveSecretRef(ctx context.Context, ref string, envMap map[string]string,
 	}
 	if m := keyringRefRe.FindStringSubmatch(ref); len(m) == 2 {
 		account := m[1]
+		if err := validateKeyringSecretAccount(account); err != nil {
+			return "", err
+		}
 		if *kr == nil {
 			osKR, err := keyring.OS()
 			if err != nil {
@@ -357,7 +481,7 @@ func resolveSecretRef(ctx context.Context, ref string, envMap map[string]string,
 			}
 			*kr = osKR
 		}
-		val, err := (*kr).Get(ctx, keyring.Service, account)
+		val, err := (*kr).Get(ctx, KeyringSecretService, account)
 		if err != nil {
 			return "", fmt.Errorf("keyring lookup %q failed: %w", account, err)
 		}
@@ -600,24 +724,29 @@ func DialServerWithOptions(ctx context.Context, s ServerConfig, baseEnv []string
 				if err != nil {
 					return nil, err
 				}
+				hdrVal, err := formatOAuthAuthorizationHeader(s.Name, tok)
+				if err != nil {
+					return nil, err
+				}
 				if resolvedHeaders == nil {
 					resolvedHeaders = map[string]string{}
 				}
-				scheme := tok.TokenType
-				if scheme == "" {
-					scheme = "Bearer"
-				}
-				resolvedHeaders["Authorization"] = scheme + " " + tok.AccessToken
+				resolvedHeaders["Authorization"] = hdrVal
 			} else if opts.Keyring != nil {
+				// Support `gty mcp add --http` + `gty mcp login` where s.OAuth is nil
+				// in mcp.json: LoadValidOAuthToken strictly enforces canonical
+				// ResourceURL/origin + ServerScope binding and scope-isolated keyring
+				// accounts, so name-colliding plugin/project servers or URL changes
+				// can never inherit another server's token.
 				if tok, err := LoadValidOAuthToken(ctx, opts.Keyring, opts.HTTPClient, s); err == nil {
+					hdrVal, herr := formatOAuthAuthorizationHeader(s.Name, tok)
+					if herr != nil {
+						return nil, herr
+					}
 					if resolvedHeaders == nil {
 						resolvedHeaders = map[string]string{}
 					}
-					scheme := tok.TokenType
-					if scheme == "" {
-						scheme = "Bearer"
-					}
-					resolvedHeaders["Authorization"] = scheme + " " + tok.AccessToken
+					resolvedHeaders["Authorization"] = hdrVal
 				}
 			}
 		}

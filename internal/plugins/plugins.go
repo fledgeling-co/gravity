@@ -63,8 +63,12 @@ func ReadMarketplaceManifest(root string) (MarketplaceManifest, error) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return m, err
 	}
-	if strings.TrimSpace(m.Name) == "" {
+	name := strings.TrimSpace(m.Name)
+	if name == "" {
 		return m, fmt.Errorf("marketplace manifest missing name")
+	}
+	if name != m.Name || name == "." || name == ".." || strings.ContainsAny(name, `/\@`+" \t") || hasUnsafeControl(name) {
+		return m, fmt.Errorf("marketplace manifest has invalid name %q", m.Name)
 	}
 	return m, nil
 }

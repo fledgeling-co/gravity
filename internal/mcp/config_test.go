@@ -162,7 +162,7 @@ func TestValidateHeadersRejectsLiteralSecrets(t *testing.T) {
 
 func TestResolveHeadersEnvAndKeyring(t *testing.T) {
 	kr := keyring.NewMemory()
-	if err := kr.Set(context.Background(), keyring.Service, "mcp-linear", "lin_secret_value"); err != nil {
+	if err := kr.Set(context.Background(), KeyringSecretService, "mcp-linear", "lin_secret_value"); err != nil {
 		t.Fatal(err)
 	}
 	headers := map[string]string{
