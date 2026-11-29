@@ -1,15 +1,17 @@
 package tui
 
 import (
-	"context"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/fledgeling-co/gravity/internal/redact"
+	tuistrings "github.com/fledgeling-co/gravity/internal/tui/strings"
+	"github.com/fledgeling-co/gravity/internal/usage"
 )
 
 // Slash commands (TUI-14): the palette's command set, its filter, and the
@@ -57,7 +59,7 @@ var commandHelp = map[string]string{
 	"/memory":       "list, view, add, recall, forget, or toggle persistent memory",
 	"/init":         "analyze this repo and preview/write AGENTS.md or GEMINI.md",
 	"/fast":         "toggle low-latency fast routing for this session",
-	"/zdr":          "toggle Zero Data Retention routing (fail closed)",
+	"/zdr":          "toggle zero data retention routing (fail closed)",
 	"/voice":        "push-to-talk voice dictation or transcribe an audio file (opt-in)",
 	"/vim":          "toggle vim modal composer keybindings (/vim on|off|toggle)",
 	"/schedule":     "manage bounded recurring session tasks (list|add|pause|resume|stop)",
@@ -266,21 +268,9 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 			return m, m.mcpPanel.Init()
 		}
 	case "/diff":
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		dv, err := NewDiffViewFromRepoWithRedactor(
-			ctx, m.cwd, m.redactor,
-			WithDiffSize(m.width(), m.h),
-			WithDiffTheme(m.caps, m.themeMode),
-		)
-		if err != nil {
-			m.note("diff failed: " + err.Error())
-			return m, nil
-		}
-		m.turnRanDiff = true
-		m.diffView = &dv
-		m.phase = phaseDiff
-		return m, m.diffView.Init()
+		// Run git diff/status asynchronously off Bubble Tea's Update loop so
+		// keys, resizes, and streaming updates stay responsive (b6-008).
+		return m, loadDiffCmd(m.cwd, m.redactor)
 	case "/agents":
 		if (strings.TrimSpace(arg) == "" || strings.EqualFold(strings.TrimSpace(arg), "dash")) && (m.agentsStore != nil || m.bgMgr != nil) {
 			return m.openAgentsDash()
@@ -340,11 +330,11 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 					m.note("resume failed: " + err.Error())
 					return m, nil
 				}
+				drain := m.resetForSessionSwitch()
 				m.sessionTitle = m.sessions.Title()
-				m.lastInputTokens = 0
-				m.lastCachedTokens = 0
+				m.priced = isModelPriced(m.activeModelForPricing())
 				m.note(msg)
-				return m, WindowTitleCmd(m.setWindowTitle, m.sessionTitle, m.repoName)
+				return m, batchNonNil(drain, WindowTitleCmd(m.setWindowTitle, m.sessionTitle, m.repoName))
 			}
 			p := NewResumePicker(
 				m.sessions,
@@ -440,27 +430,16 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 	case "/copy":
 		text, ok := m.LastAssistantText()
 		if !ok {
-			m.note("nothing to copy — no assistant reply yet")
+			m.note(tuistrings.CopyEmptyNote)
 			return m, nil
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		method, err := CopyToClipboard(ctx, text, m.copyOpts)
-		if err != nil {
-			m.note("copy failed: " + err.Error())
-			if m.toasts != nil {
-				_, tcmd := m.toasts.Error(err.Error())
-				return m, tcmd
-			}
-			return m, nil
+		// Secrets a reply echoes must never reach the OS clipboard or an OSC 52
+		// buffer (SEC-2); the clipboard helper runs off the event loop.
+		red := m.redactor
+		if red == nil {
+			red = redact.New()
 		}
-		msg := fmt.Sprintf("copied last reply (%d bytes via %s)", len(text), method)
-		m.note(msg)
-		if m.toasts != nil {
-			_, tcmd := m.toasts.Success(msg)
-			return m, tcmd
-		}
-		return m, nil
+		return m, copyCmd(red.Redact(text), m.copyOpts)
 	case "/theme":
 		if arg == "" {
 			cur := m.themeMode
@@ -506,33 +485,13 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 		}
 		m.entries = m.entries[:m.committed]
 		m.cur.Reset()
-		m.pastes = nil
-		m.queuedPastes = nil
-		m.queuedMedia = nil
-		if m.mediaTray != nil {
-			m.mediaTray.Clear()
-		}
-		if m.vim != nil {
-			m.vim.ResetForNewPrompt()
-		}
-		if m.suggestions != nil {
-			m.suggestions.Dismiss()
-		}
-		m.pendingShellNotes = nil
-		if m.promptQueue != nil {
-			m.promptQueue.Clear()
-		}
+		// One reset for every session boundary: trust, queued notes, usage,
+		// attachments, copy context and any in-flight /btw (POL-6, SESS-9).
+		drain := m.resetForSessionSwitch()
 		m.sessionTitle = ""
-		m.sessionTokens = 0
-		m.sessionCost = 0
 		m.priced = isModelPriced(m.activeModelForPricing())
-		m.contextPct = 0
-		m.lastInputTokens = 0
-		m.lastCachedTokens = 0
-		m.autoApprove = false
-		m.turnUsage = false
-		m.note("cleared — conversation reset; scrollback above stays intact")
-		return m, WindowTitleCmd(m.setWindowTitle, "", m.repoName)
+		m.note(tuistrings.ClearDoneNote)
+		return m, batchNonNil(drain, WindowTitleCmd(m.setWindowTitle, "", m.repoName))
 	case "/quit":
 		return m, m.quitCmd()
 	case "/mode":
@@ -602,6 +561,17 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// AUTH-16a: gate paid-tool slash commands when a usage report indicates a
+	// free-tier account without billing enabled.
+	if m.usageReport != nil && isPaidToolCommand(name) && !m.usageReport.CanRunPaidTools() {
+		billing := m.usageReport.BillingLink
+		if billing == "" {
+			billing = usage.BillingURL
+		}
+		m.note(fmt.Sprintf("%s requires billing — enable billing at %s", name, sanitizeInline(billing)))
+		return m, nil
+	}
+
 	// A command backed by cmd-layer data is answered by the info provider and
 	// shown as a transcript note (so it reads with the conversation).
 	if m.info != nil {
@@ -619,13 +589,23 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
+	if name == "/usage" {
+		rep := usage.NewReport()
+		if m.usageReport != nil {
+			rep = *m.usageReport
+		}
+		m.note(FormatUsageReport(rep))
+		return m, nil
+	}
 	// A Markdown slash command (EXT-8): send its body to the model as a prompt.
 	if cmd, ok := m.mdCommands[name]; ok {
 		body := cmd.Body
 		if arg != "" {
 			body = body + "\n\n" + arg
 		}
-		return m.runPrompt(body)
+		// Queue behind a running turn like a typed prompt; runPrompt alone
+		// refuses while running and would silently drop the command.
+		return m.submitOrQueuePrompt(body)
 	}
 	if help, ok := commandHelp[name]; ok {
 		m.note(name + " — " + help)
@@ -633,6 +613,14 @@ func (m Model) runCommand(input string) (tea.Model, tea.Cmd) {
 	}
 	m.note("unknown command " + name + " — type /help for the list")
 	return m, nil
+}
+
+func isPaidToolCommand(name string) bool {
+	switch name {
+	case "/research", "/image", "/tts", "/video", "/analyze", "/transcribe", "/files":
+		return true
+	}
+	return false
 }
 
 // paletteWindow is how many command rows show at once: three, by the owner's
@@ -648,7 +636,8 @@ func (m Model) commandDesc(c string) string {
 		return h
 	}
 	if cmd, ok := m.mdCommands[c]; ok {
-		return cmd.Description
+		// Plugin and project Markdown commands are untrusted (SEC-3).
+		return sanitizeInline(cmd.Description)
 	}
 	return ""
 }
@@ -668,11 +657,13 @@ func (m Model) viewPalette() string {
 	}
 	var rows []string
 	for i := start; i < end; i++ {
-		c := m.palette[i]
+		raw := m.palette[i]
+		c := sanitizeInline(raw)
+		desc := m.commandDesc(raw)
 		if i == m.paletteIdx {
-			rows = append(rows, m.st.Accent.Render("❯ ")+m.st.Strong.Render(pad(c, 14))+m.st.Text.Render(m.commandDesc(c)))
+			rows = append(rows, m.st.Accent.Render("❯ ")+m.st.Strong.Render(pad(c, 14))+m.st.Text.Render(desc))
 		} else {
-			rows = append(rows, "  "+m.st.Accent.Render(pad(c, 14))+m.st.Dim.Render(m.commandDesc(c)))
+			rows = append(rows, "  "+m.st.Accent.Render(pad(c, 14))+m.st.Dim.Render(desc))
 		}
 	}
 	bottom := ""

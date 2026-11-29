@@ -34,6 +34,22 @@ type Entry struct {
 	Text string
 }
 
+// Live TUI copy constants (COPY-1..4). Both internal/tui renderers and
+// Catalogue reference these constants so there is a single source of truth
+// checked by Lint in CI.
+const (
+	InputPlaceholder     = "ask gravity to build, fix or explain something"
+	ModeAsk              = "ask every edit"
+	ModeAskShort         = "ask"
+	ModeAcceptEdits      = "accept edits"
+	ModeAcceptEditsShort = "accept"
+	KeyEntryPrompt       = "Paste your Gemini API key and press enter — create one at https://aistudio.google.com/apikey"
+	InterruptedNote      = "⏹ interrupted — the session is kept; type to continue"
+	ClearDoneNote        = "cleared — conversation reset; scrollback above stays intact"
+	CopyEmptyNote        = "nothing to copy — no assistant reply yet"
+	NoModelConnectedNote = "no model is connected — run /login to add a Gemini API key"
+)
+
 // Catalogue is every user-visible string. New surfaces add their strings here so
 // the CI lint (Lint) sees them.
 var Catalogue = []Entry{
@@ -44,14 +60,32 @@ var Catalogue = []Entry{
 	{"auth.status.label", Label, "Signed in as"},
 	{"session.resume", Button, "Resume the last session"},
 	{"session.new", Button, "Start a new session"},
-	{"input.placeholder", Label, "Ask Gravity to make a change"},
+	{"input.placeholder", Label, InputPlaceholder},
 	{"mode.plan", Label, "Plan mode"},
-	{"mode.ask", Label, "Ask before acting"},
+	{"mode.ask", Label, ModeAsk},
+	{"mode.ask.short", Label, ModeAskShort},
+	{"mode.accept_edits", Label, ModeAcceptEdits},
+	{"mode.accept_edits.short", Label, ModeAcceptEditsShort},
+	{"auth.key.prompt", Label, KeyEntryPrompt},
+	{"turn.interrupted", Label, InterruptedNote},
+	{"session.cleared", Label, ClearDoneNote},
+	{"copy.empty", Label, CopyEmptyNote},
+	{"model.disconnected", Label, NoModelConnectedNote},
 	{"err.sandbox", Error, "No sandbox is available, so commands did not run. Install bubblewrap or pass --no-sandbox to accept no boundary."},
 	{"err.auth.expired", Error, "Your sign-in expired. Run gty auth login to sign in again."},
 	{"err.budget", Error, "The run reached its budget. Raise it with --max-dollars or start a new run."},
 	{"empty.sessions", ListItem, "No sessions yet — start one to see it here"},
 	{"doctor.ok", Label, "All checks passed"},
+}
+
+// Get returns the catalogue text for id, or "" if id is unknown.
+func Get(id string) string {
+	for _, e := range Catalogue {
+		if e.ID == id {
+			return e.Text
+		}
+	}
+	return ""
 }
 
 // Finding is one lint violation.
@@ -130,8 +164,8 @@ func isTitleCase(s string) bool {
 		if len(r) == 0 || !unicode.IsUpper(r[0]) {
 			continue
 		}
-		if isAllCaps(w) || proper[strings.Trim(w, ".,")] {
-			continue // acronym or proper noun
+		if isAllCaps(w) || isAllCapsFilename(w) || proper[strings.Trim(w, ".,")] {
+			continue // acronym, uppercase filename (e.g. AGENTS.md), or proper noun
 		}
 		capitalisedInterior++
 	}
@@ -150,6 +184,11 @@ func isAllCaps(w string) bool {
 		}
 	}
 	return hasLetter
+}
+
+func isAllCapsFilename(w string) bool {
+	stem, ext, ok := strings.Cut(strings.Trim(w, ".,"), ".")
+	return ok && ext != "" && isAllCaps(stem)
 }
 
 // proper is the small allowlist of proper nouns that stay capitalised mid-string.

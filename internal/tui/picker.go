@@ -123,7 +123,7 @@ func (m Model) viewPicker() string {
 	items := p.filtered(p.filter)
 	right := "type to filter"
 	if p.filter != "" {
-		right = "filter: " + p.filter
+		right = "filter: " + sanitizeInline(p.filter)
 	}
 	if len(items) == 0 {
 		return m.panel(p.title, right, "esc cancel", []string{m.st.Dim.Render("nothing matches — backspace to widen the filter")})
@@ -142,14 +142,17 @@ func (m Model) viewPicker() string {
 	var rows []string
 	for i := start; i < end; i++ {
 		it := items[i]
+		// Labels and details can carry model names, session titles or
+		// plugin metadata; strip escapes before styling (SEC-3).
+		label, detail := sanitizeInline(it.Label), sanitizeInline(it.Detail)
 		mark := "  "
 		if it.Value == p.current {
 			mark = "• "
 		}
 		if i == p.idx {
-			rows = append(rows, m.st.Accent.Render("❯ ")+m.st.Strong.Render(mark+pad(it.Label, 20))+m.st.Text.Render(it.Detail))
+			rows = append(rows, m.st.Accent.Render("❯ ")+m.st.Strong.Render(mark+pad(label, 20))+m.st.Text.Render(detail))
 		} else {
-			rows = append(rows, "  "+m.st.Text.Render(mark+pad(it.Label, 20))+m.st.Dim.Render(it.Detail))
+			rows = append(rows, "  "+m.st.Text.Render(mark+pad(label, 20))+m.st.Dim.Render(detail))
 		}
 	}
 	bottom := "↑↓ choose · enter select · esc cancel"

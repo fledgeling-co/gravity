@@ -139,3 +139,10 @@ var (
 	LightDiffRemove   = LightDanger
 	LightDiffRemoveBG = Color{0xFC, 0xE8, 0xE6}
 )
+
+// Inline-code and fenced-code container tints for markdown (TUI-2/TUI-3):
+// TextStrong / LightTextStrong on these keep WCAG-AA contrast.
+var (
+	CodeBG      = Color{0x26, 0x2A, 0x33}
+	LightCodeBG = Color{0xEC, 0xEE, 0xF1}
+)

@@ -176,3 +176,122 @@ func TestRunStatuslineCommandSandboxedJSONTimeoutAndSanitize(t *testing.T) {
 		t.Fatalf("SIGTERM-ignoring child took %s, expected <= 1.5s", elapsed2)
 	}
 }
+
+// Regression b6-004 (macOS): readOnlySeatbeltProfile must emit deny rules for
+// BOTH raw and symlink-resolved HOME variants, blocking reads of ~/.ssh under
+// a symlinked HOME.
+func TestReadOnlySeatbeltProfileCoversSymlinkedHome(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	sshDir := filepath.Join(realHome, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secretFile := filepath.Join(sshDir, "id_rsa")
+	if err := os.WriteFile(secretFile, []byte("PRIVATE-KEY-SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	canonRealHome, err := filepath.EvalSymlinks(realHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prof := readOnlySeatbeltProfile(linkHome)
+	wantRaw := filepath.Join(linkHome, ".ssh")
+	wantCanon := filepath.Join(canonRealHome, ".ssh")
+	if !strings.Contains(prof, wantRaw) {
+		t.Errorf("Seatbelt profile missing raw HOME deny path %q:\n%s", wantRaw, prof)
+	}
+	if !strings.Contains(prof, wantCanon) {
+		t.Errorf("Seatbelt profile missing canonical HOME deny path %q:\n%s", wantCanon, prof)
+	}
+
+	// Live sandbox-exec enforcement on macOS: reading through canonical path must fail.
+	if runtime.GOOS == "darwin" && hasFullOSSandbox() {
+		out, runErr := RunStatuslineCommand(context.Background(), StatuslineExecConfig{
+			Command:      "cat " + filepath.Join(canonRealHome, ".ssh", "id_rsa"),
+			WorkDir:      base,
+			Home:         linkHome,
+			SandboxState: sandbox.StateBwrap,
+		}, StatuslineState{Model: "gemini-4"})
+		if runErr == nil || strings.Contains(out, "PRIVATE-KEY-SECRET") {
+			t.Fatalf("Seatbelt allowed reading ~/.ssh under symlinked HOME: out=%q err=%v", out, runErr)
+		}
+	}
+}
+
+// Regression b6-004 (Linux): statuslineLinuxBwrapArgs must isolate /tmp, mask
+// existing SBX-3 credential dirs/files under workDir when workDir is $HOME or
+// an ancestor of $HOME, and fail closed when workDir targets a credential path.
+func TestStatuslineLinuxBwrapMasksCredentialsAndIsolatesTmp(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "home", "alice")
+	linkHome := filepath.Join(base, "symhome")
+	sshDir := filepath.Join(realHome, ".ssh")
+	gcloudDir := filepath.Join(realHome, ".config", "gcloud")
+	netrcFile := filepath.Join(realHome, ".netrc")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(gcloudDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(netrcFile, []byte("machine api password secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	canonHome, err := filepath.EvalSymlinks(realHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hasPair := func(args []string, a, b string) bool {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == a && args[i+1] == b {
+				return true
+			}
+		}
+		return false
+	}
+	hasTriple := func(args []string, a, b, c string) bool {
+		for i := 0; i+2 < len(args); i++ {
+			if args[i] == a && args[i+1] == b && args[i+2] == c {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. workDir == symlinked $HOME (and ancestor of $HOME) must mask credentials + mount --tmpfs /tmp.
+	for _, wd := range []string{linkHome, base} {
+		args, err := statuslineLinuxBwrapArgs(wd, linkHome, []string{"sh", "-c", "echo ok"})
+		if err != nil {
+			t.Fatalf("statuslineLinuxBwrapArgs(%q) failed: %v", wd, err)
+		}
+		if !hasPair(args, "--tmpfs", "/tmp") {
+			t.Errorf("workDir=%q missing --tmpfs /tmp: %v", wd, args)
+		}
+		if !hasPair(args, "--tmpfs", filepath.Join(canonHome, ".ssh")) {
+			t.Errorf("workDir=%q missing --tmpfs mask for .ssh: %v", wd, args)
+		}
+		if !hasPair(args, "--tmpfs", filepath.Join(canonHome, ".config", "gcloud")) {
+			t.Errorf("workDir=%q missing --tmpfs mask for .config/gcloud: %v", wd, args)
+		}
+		if !hasTriple(args, "--ro-bind", "/dev/null", filepath.Join(canonHome, ".netrc")) {
+			t.Errorf("workDir=%q missing --ro-bind /dev/null mask for .netrc: %v", wd, args)
+		}
+	}
+
+	// 2. workDir directly inside ~/.ssh must fail closed with SANDBOX_UNAVAILABLE.
+	_, err = statuslineLinuxBwrapArgs(sshDir, linkHome, []string{"sh", "-c", "ls"})
+	var ge *errs.Error
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonSandboxUnavailable {
+		t.Fatalf("workDir=%q: expected SANDBOX_UNAVAILABLE, got %v", sshDir, err)
+	}
+}

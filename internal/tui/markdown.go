@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -14,6 +13,8 @@ import (
 	"github.com/yuin/goldmark/extension"
 	extast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/text"
+
+	"github.com/fledgeling-co/gravity/internal/theme"
 )
 
 // Model text is markdown rendered directly via goldmark + lipgloss styled to
@@ -38,6 +39,7 @@ type mdCacheKey struct {
 	text    string
 	width   int
 	noColor bool
+	light   bool
 }
 
 type mdCache struct {
@@ -62,7 +64,7 @@ type mdStyles struct {
 	rule    lipgloss.Style
 }
 
-func newMDStyles(noColor bool) mdStyles {
+func newMDStyles(noColor, light bool) mdStyles {
 	if noColor {
 		plain := lipgloss.NewStyle()
 		return mdStyles{
@@ -80,18 +82,26 @@ func newMDStyles(noColor bool) mdStyles {
 			rule:    plain,
 		}
 	}
+	// Dark and light palettes both come from internal/theme so markdown keeps
+	// WCAG-AA contrast on either surface (TUI-1/TUI-3).
+	text, strong, dim, outline, accent := theme.Text, theme.TextStrong, theme.TextDim, theme.Outline, theme.Accent
+	codeBG := theme.CodeBG
+	if light {
+		text, strong, dim, outline, accent = theme.LightText, theme.LightTextStrong, theme.LightTextDim, theme.LightOutline, theme.LightAccent
+		codeBG = theme.LightCodeBG
+	}
 	return mdStyles{
-		body:    lipgloss.NewStyle().Foreground(lipgloss.Color("#9AA0A6")),
-		heading: lipgloss.NewStyle().Foreground(lipgloss.Color("#C7CBD1")).Bold(true),
-		strong:  lipgloss.NewStyle().Foreground(lipgloss.Color("#C7CBD1")).Bold(true),
-		emph:    lipgloss.NewStyle().Foreground(lipgloss.Color("#9AA0A6")).Italic(true),
-		strike:  lipgloss.NewStyle().Foreground(lipgloss.Color("#767C84")).Strikethrough(true),
-		code:    lipgloss.NewStyle().Foreground(lipgloss.Color("#C7CBD1")).Background(lipgloss.Color("#262A33")),
-		fence:   lipgloss.NewStyle().Foreground(lipgloss.Color("#C7CBD1")).Background(lipgloss.Color("#262A33")),
-		lang:    lipgloss.NewStyle().Foreground(lipgloss.Color("#767C84")),
-		link:    lipgloss.NewStyle().Foreground(lipgloss.Color("#8AB4F8")).Underline(true),
-		dim:     lipgloss.NewStyle().Foreground(lipgloss.Color("#767C84")),
-		rule:    lipgloss.NewStyle().Foreground(lipgloss.Color("#6B7079")),
+		body:    lipgloss.NewStyle().Foreground(text.Lip()),
+		heading: lipgloss.NewStyle().Foreground(strong.Lip()).Bold(true),
+		strong:  lipgloss.NewStyle().Foreground(strong.Lip()).Bold(true),
+		emph:    lipgloss.NewStyle().Foreground(text.Lip()).Italic(true),
+		strike:  lipgloss.NewStyle().Foreground(dim.Lip()).Strikethrough(true),
+		code:    lipgloss.NewStyle().Foreground(strong.Lip()).Background(codeBG.Lip()),
+		fence:   lipgloss.NewStyle().Foreground(strong.Lip()).Background(codeBG.Lip()),
+		lang:    lipgloss.NewStyle().Foreground(dim.Lip()),
+		link:    lipgloss.NewStyle().Foreground(accent.Lip()).Underline(true),
+		dim:     lipgloss.NewStyle().Foreground(dim.Lip()),
+		rule:    lipgloss.NewStyle().Foreground(outline.Lip()),
 	}
 }
 
@@ -102,39 +112,32 @@ func (s mdStyles) paint(st lipgloss.Style, txt string) string {
 	return st.Render(txt)
 }
 
-// sanitizeMD strips terminal escape sequences and unsafe control characters
-// while keeping newlines and tabs so model output cannot smuggle ANSI codes.
-func sanitizeMD(in string) string {
-	stripped := ansi.Strip(in)
-	var b strings.Builder
-	b.Grow(len(stripped))
-	for _, r := range stripped {
-		switch {
-		case r == '\n':
-			b.WriteByte('\n')
-		case r == '\r':
-			// drop CR; LF handles line breaks
-		case r == '\t':
-			b.WriteString("  ")
-		case r == 0x7f || (r < 0x20) || (r >= 0x80 && r <= 0x9f):
-			// drop C0/C1/DEL control chars
-		case unicode.IsPrint(r) || unicode.IsSpace(r):
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+// sanitizeMD strips every 7-bit/8-bit terminal escape sequence (CSI, OSC,
+// DCS, SOS, PM, APC — terminated or not), unsafe control characters, bidi
+// controls and non-printable runes while keeping newlines and tabs, so model
+// output cannot smuggle ANSI codes or parameter fragments into the transcript.
+func sanitizeMD(in string) string { return sanitizeTerminal(in, mdSanitizeOpts) }
+
+var mdSanitizeOpts = sanitizeOpts{Newline: "\n", Tab: "    ", KeepInvalid: true, PrintableOnly: true}
+
+// render returns text rendered as markdown at width for the dark palette,
+// trimmed of leading/trailing blank lines. Under noColor it emits zero ANSI
+// escape sequences.
+func (c *mdCache) render(input string, width int, noColor bool) string {
+	return c.renderMode(input, width, noColor, false)
 }
 
-// render returns text rendered as markdown at width, trimmed of leading/trailing
-// blank lines. Under noColor it emits zero ANSI escape sequences.
-func (c *mdCache) render(input string, width int, noColor bool) string {
+// renderMode is render for an explicit palette polarity; light selects the
+// WCAG-AA light tokens. Polarity is part of the cache key so a mid-session
+// /theme switch never serves markdown styled for the other surface.
+func (c *mdCache) renderMode(input string, width int, noColor, light bool) string {
 	if strings.TrimSpace(input) == "" {
 		return ""
 	}
 	if width < 20 {
 		width = 20
 	}
-	key := mdCacheKey{text: input, width: width, noColor: noColor}
+	key := mdCacheKey{text: input, width: width, noColor: noColor, light: light && !noColor}
 	c.mu.Lock()
 	if cached, ok := c.entries[key]; ok {
 		c.mu.Unlock()
@@ -149,7 +152,7 @@ func (c *mdCache) render(input string, width int, noColor bool) string {
 	r := &mdRenderer{
 		src:   src,
 		width: width,
-		st:    newMDStyles(noColor),
+		st:    newMDStyles(noColor, light),
 	}
 	out := r.renderNode(doc)
 	lines := strings.Split(strings.Trim(out, "\n"), "\n")

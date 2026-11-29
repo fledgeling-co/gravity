@@ -397,43 +397,103 @@ func (d AgentsDash) Items() []AgentSessionItem {
 	return out
 }
 
+// agentsDashTimeout bounds every AgentsDashStore and BgSessionManager RPC so
+// a hung daemon socket can never stall the dashboard indefinitely (b6-008).
+const agentsDashTimeout = 5 * time.Second
+
+type agentsDashLoadedMsg struct {
+	items []AgentSessionItem
+	err   error
+	note  string
+}
+
+type agentsDashSettledMsg struct {
+	id          string
+	title       string
+	nextSettled bool
+	err         error
+}
+
+type agentsDashSnoozedMsg struct {
+	id     string
+	preset SnoozePreset
+	until  time.Time
+	err    error
+}
+
+type agentsDashStopDoneMsg struct {
+	id    string
+	title string
+	err   error
+}
+
+type agentsDashThreadsLoadedMsg struct {
+	parentID string
+	threads  []SubagentThread
+	err      error
+	note     string
+}
+
+func loadDashItems(ctx context.Context, store AgentsDashStore, bgMgr BgSessionManager) ([]AgentSessionItem, error) {
+	if store != nil {
+		return store.List(ctx)
+	}
+	if bgMgr != nil {
+		bgs, err := bgMgr.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		items := make([]AgentSessionItem, 0, len(bgs))
+		for _, b := range bgs {
+			items = append(items, AgentSessionItem{
+				ID:        b.ID,
+				Title:     b.Title,
+				WorkDir:   b.WorkDir,
+				Status:    b.Status,
+				Detached:  true,
+				PID:       b.PID,
+				StartedAt: b.StartedAt,
+				UpdatedAt: b.UpdatedAt,
+				LastLine:  b.LastLine,
+			})
+		}
+		return items, nil
+	}
+	return nil, nil
+}
+
 func (d *AgentsDash) reload() {
 	d.errNote = ""
-	if d.store != nil {
-		items, err := d.store.List(context.Background())
-		if err != nil {
-			d.errNote = sanitizePickerText(err.Error())
-		} else {
-			d.allItems = items
-		}
+	if d.store == nil && d.bgMgr == nil {
 		d.rebuildRows()
 		return
 	}
-	if d.bgMgr != nil {
-		bgs, err := d.bgMgr.List(context.Background())
-		if err != nil {
-			d.errNote = sanitizePickerText(err.Error())
-		} else {
-			items := make([]AgentSessionItem, 0, len(bgs))
-			for _, b := range bgs {
-				items = append(items, AgentSessionItem{
-					ID:        b.ID,
-					Title:     b.Title,
-					WorkDir:   b.WorkDir,
-					Status:    b.Status,
-					Detached:  true,
-					PID:       b.PID,
-					StartedAt: b.StartedAt,
-					UpdatedAt: b.UpdatedAt,
-					LastLine:  b.LastLine,
-				})
-			}
-			d.allItems = items
-		}
-		d.rebuildRows()
-		return
+	ctx, cancel := context.WithTimeout(context.Background(), agentsDashTimeout)
+	defer cancel()
+	items, err := loadDashItems(ctx, d.store, d.bgMgr)
+	if err != nil {
+		d.errNote = sanitizePickerText(err.Error())
+	} else {
+		d.allItems = items
 	}
 	d.rebuildRows()
+}
+
+func (d *AgentsDash) reloadCmd(note string) tea.Cmd {
+	store, bgMgr := d.store, d.bgMgr
+	if store == nil && bgMgr == nil {
+		d.errNote = ""
+		d.statusNote = note
+		d.rebuildRows()
+		return nil
+	}
+	d.statusNote = "refreshing…"
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), agentsDashTimeout)
+		defer cancel()
+		items, err := loadDashItems(ctx, store, bgMgr)
+		return agentsDashLoadedMsg{items: items, err: err, note: note}
+	}
 }
 
 func (d *AgentsDash) isItemSettled(it AgentSessionItem, now time.Time) bool {
@@ -628,6 +688,57 @@ func (d AgentsDash) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			d.h = m.Height
 		}
 		return d, nil
+	case agentsDashLoadedMsg:
+		if m.err != nil {
+			d.errNote = sanitizePickerText(m.err.Error())
+		} else {
+			d.errNote = ""
+			d.allItems = m.items
+			if m.note != "" {
+				d.statusNote = m.note
+			}
+		}
+		d.rebuildRows()
+		return d, nil
+	case agentsDashSettledMsg:
+		if m.err != nil {
+			d.errNote = sanitizePickerText(m.err.Error())
+			return d, nil
+		}
+		d.applySettledLocal(m.id, m.title, m.nextSettled)
+		return d, nil
+	case agentsDashSnoozedMsg:
+		if m.err != nil {
+			d.errNote = sanitizePickerText(m.err.Error())
+			return d, nil
+		}
+		d.applySnoozeLocal(m.id, m.preset, m.until)
+		return d, nil
+	case agentsDashStopDoneMsg:
+		if m.err != nil {
+			d.errNote = sanitizePickerText(m.err.Error())
+			id, err := m.id, m.err
+			return d, func() tea.Msg { return AgentsDashStoppedMsg{ID: id, Err: err} }
+		}
+		d.applyStoppedLocal(m.id, m.title)
+		id := m.id
+		return d, func() tea.Msg { return AgentsDashStoppedMsg{ID: id} }
+	case agentsDashThreadsLoadedMsg:
+		if m.err != nil {
+			d.errNote = sanitizePickerText(m.err.Error())
+		} else if d.threadParent.ID == m.parentID {
+			d.errNote = ""
+			if len(m.threads) > 0 || len(d.threads) == 0 {
+				d.threads = m.threads
+			}
+			if d.threadIdx >= len(d.threads) {
+				d.threadIdx = 0
+			}
+			if m.note != "" {
+				d.statusNote = m.note
+			}
+		}
+		return d, nil
 	case tea.KeyMsg:
 		switch d.viewMode {
 		case dashModeThreads:
@@ -713,8 +824,7 @@ func (d AgentsDash) updateListKey(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return d, nil
 	case "s":
-		d.toggleSettleSelected()
-		return d, nil
+		return d, d.toggleSettleSelected()
 	case "z":
 		if sel, ok := d.Selected(); ok {
 			d.snoozeTarget = sel.ID
@@ -725,12 +835,9 @@ func (d AgentsDash) updateListKey(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "x":
 		return d.stopSelected()
 	case "t":
-		d.openThreadsForSelected()
-		return d, nil
+		return d, d.openThreadsForSelected()
 	case "r":
-		d.reload()
-		d.statusNote = "refreshed"
-		return d, nil
+		return d, d.reloadCmd("refreshed")
 	}
 	return d, nil
 }
@@ -802,10 +909,10 @@ func (d AgentsDash) updateSnoozeKey(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return d, nil
 	case tea.KeyEnter:
-		d.applySnoozePreset(SnoozePreset(d.snoozeIdx))
+		cmd := d.applySnoozePreset(SnoozePreset(d.snoozeIdx))
 		d.viewMode = dashModeList
 		d.snoozeTarget = ""
-		return d, nil
+		return d, cmd
 	}
 	switch m.String() {
 	case "j":
@@ -817,21 +924,25 @@ func (d AgentsDash) updateSnoozeKey(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 			d.snoozeIdx--
 		}
 	case "1":
-		d.applySnoozePreset(Snooze1Hour)
+		cmd := d.applySnoozePreset(Snooze1Hour)
 		d.viewMode = dashModeList
 		d.snoozeTarget = ""
+		return d, cmd
 	case "2":
-		d.applySnoozePreset(SnoozeTomorrow9AM)
+		cmd := d.applySnoozePreset(SnoozeTomorrow9AM)
 		d.viewMode = dashModeList
 		d.snoozeTarget = ""
+		return d, cmd
 	case "3":
-		d.applySnoozePreset(SnoozeNextMonday)
+		cmd := d.applySnoozePreset(SnoozeNextMonday)
 		d.viewMode = dashModeList
 		d.snoozeTarget = ""
+		return d, cmd
 	case "0", "c":
-		d.applySnoozePreset(SnoozeClear)
+		cmd := d.applySnoozePreset(SnoozeClear)
 		d.viewMode = dashModeList
 		d.snoozeTarget = ""
+		return d, cmd
 	}
 	return d, nil
 }
@@ -882,8 +993,7 @@ func (d AgentsDash) updateThreadsKey(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 			d.threadScroll = 0
 		}
 	case "r":
-		d.refreshCurrentThreads()
-		d.statusNote = "threads refreshed"
+		return d, d.refreshCurrentThreadsCmd("threads refreshed")
 	}
 	return d, nil
 }
@@ -932,33 +1042,37 @@ func (d AgentsDash) executePaletteCommand(name string) (tea.Model, tea.Cmd) {
 	}
 	switch name {
 	case ":settle":
-		d.toggleSettleSelected()
+		return d, d.toggleSettleSelected()
 	case ":snooze 1h":
 		if sel, ok := d.Selected(); ok {
 			d.snoozeTarget = sel.ID
-			d.applySnoozePreset(Snooze1Hour)
+			cmd := d.applySnoozePreset(Snooze1Hour)
 			d.snoozeTarget = ""
+			return d, cmd
 		}
 	case ":snooze tomorrow":
 		if sel, ok := d.Selected(); ok {
 			d.snoozeTarget = sel.ID
-			d.applySnoozePreset(SnoozeTomorrow9AM)
+			cmd := d.applySnoozePreset(SnoozeTomorrow9AM)
 			d.snoozeTarget = ""
+			return d, cmd
 		}
 	case ":snooze monday":
 		if sel, ok := d.Selected(); ok {
 			d.snoozeTarget = sel.ID
-			d.applySnoozePreset(SnoozeNextMonday)
+			cmd := d.applySnoozePreset(SnoozeNextMonday)
 			d.snoozeTarget = ""
+			return d, cmd
 		}
 	case ":clear-snooze":
 		if sel, ok := d.Selected(); ok {
 			d.snoozeTarget = sel.ID
-			d.applySnoozePreset(SnoozeClear)
+			cmd := d.applySnoozePreset(SnoozeClear)
 			d.snoozeTarget = ""
+			return d, cmd
 		}
 	case ":threads":
-		d.openThreadsForSelected()
+		return d, d.openThreadsForSelected()
 	case ":stop":
 		return d.stopSelected()
 	case ":settled":
@@ -967,8 +1081,7 @@ func (d AgentsDash) executePaletteCommand(name string) (tea.Model, tea.Cmd) {
 			d.rebuildRows()
 		}
 	case ":refresh":
-		d.reload()
-		d.statusNote = "refreshed"
+		return d, d.reloadCmd("refreshed")
 	case ":close":
 		d.closed = true
 		return d, func() tea.Msg { return AgentsDashClosedMsg{} }
@@ -976,62 +1089,81 @@ func (d AgentsDash) executePaletteCommand(name string) (tea.Model, tea.Cmd) {
 	return d, nil
 }
 
-func (d *AgentsDash) toggleSettleSelected() {
+func (d *AgentsDash) toggleSettleSelected() tea.Cmd {
 	sel, ok := d.Selected()
 	if !ok {
-		return
+		return nil
 	}
 	now := d.now()
 	currentlySettled := d.isItemSettled(sel, now)
 	nextSettled := !currentlySettled
+	title := shortDashTitle(sel)
 
-	if d.store != nil {
-		if err := d.store.SetSettled(context.Background(), sel.ID, nextSettled); err != nil {
-			d.errNote = sanitizePickerText(err.Error())
-			return
+	if d.store == nil {
+		d.applySettledLocal(sel.ID, title, nextSettled)
+		return nil
+	}
+	store := d.store
+	id := sel.ID
+	clearSnooze := !nextSettled && !sel.SnoozedUntil.IsZero()
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), agentsDashTimeout)
+		defer cancel()
+		if err := store.SetSettled(ctx, id, nextSettled); err != nil {
+			return agentsDashSettledMsg{id: id, title: title, nextSettled: nextSettled, err: err}
 		}
-		if !nextSettled && !sel.SnoozedUntil.IsZero() {
-			if err := d.store.SetSnoozed(context.Background(), sel.ID, time.Time{}); err != nil {
-				d.errNote = sanitizePickerText(err.Error())
-				return
+		if clearSnooze {
+			if err := store.SetSnoozed(ctx, id, time.Time{}); err != nil {
+				return agentsDashSettledMsg{id: id, title: title, nextSettled: nextSettled, err: err}
 			}
 		}
+		return agentsDashSettledMsg{id: id, title: title, nextSettled: nextSettled}
 	}
+}
 
+func (d *AgentsDash) applySettledLocal(id, title string, nextSettled bool) {
 	for i := range d.allItems {
-		if d.allItems[i].ID == sel.ID {
+		if d.allItems[i].ID == id {
 			d.allItems[i].Settled = nextSettled
 			if nextSettled {
 				d.allItems[i].Unread = false
-				delete(d.explicitActive, sel.ID)
+				delete(d.explicitActive, id)
 			} else {
 				d.allItems[i].SnoozedUntil = time.Time{}
-				d.explicitActive[sel.ID] = true
+				d.explicitActive[id] = true
 			}
 			break
 		}
 	}
 	d.errNote = ""
 	if nextSettled {
-		d.statusNote = "settled " + sanitizePickerText(shortDashTitle(sel))
+		d.statusNote = "settled " + sanitizePickerText(title)
 	} else {
-		d.statusNote = "moved to active: " + sanitizePickerText(shortDashTitle(sel))
+		d.statusNote = "moved to active: " + sanitizePickerText(title)
 	}
 	d.rebuildRows()
 }
 
-func (d *AgentsDash) applySnoozePreset(preset SnoozePreset) {
+func (d *AgentsDash) applySnoozePreset(preset SnoozePreset) tea.Cmd {
 	id := d.snoozeTarget
 	if id == "" {
-		return
+		return nil
 	}
 	until := ComputeSnoozeTime(d.now(), preset)
-	if d.store != nil {
-		if err := d.store.SetSnoozed(context.Background(), id, until); err != nil {
-			d.errNote = sanitizePickerText(err.Error())
-			return
-		}
+	if d.store == nil {
+		d.applySnoozeLocal(id, preset, until)
+		return nil
 	}
+	store := d.store
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), agentsDashTimeout)
+		defer cancel()
+		err := store.SetSnoozed(ctx, id, until)
+		return agentsDashSnoozedMsg{id: id, preset: preset, until: until, err: err}
+	}
+}
+
+func (d *AgentsDash) applySnoozeLocal(id string, preset SnoozePreset, until time.Time) {
 	for i := range d.allItems {
 		if d.allItems[i].ID == id {
 			d.allItems[i].SnoozedUntil = until
@@ -1060,59 +1192,71 @@ func (d AgentsDash) stopSelected() (tea.Model, tea.Cmd) {
 		d.statusNote = "only detached --bg sessions can be stopped"
 		return d, nil
 	}
-	var err error
-	if d.store != nil {
-		err = d.store.Stop(context.Background(), sel.ID)
-	} else if d.bgMgr != nil {
-		err = d.bgMgr.Stop(context.Background(), sel.ID)
+	title := shortDashTitle(sel)
+	if d.store == nil && d.bgMgr == nil {
+		d.applyStoppedLocal(sel.ID, title)
+		stoppedID := sel.ID
+		return d, func() tea.Msg { return AgentsDashStoppedMsg{ID: stoppedID} }
 	}
-	if err != nil {
-		d.errNote = sanitizePickerText(err.Error())
-		return d, func() tea.Msg { return AgentsDashStoppedMsg{ID: sel.ID, Err: err} }
+	store, bgMgr, id := d.store, d.bgMgr, sel.ID
+	d.statusNote = "stopping " + sanitizePickerText(title) + "…"
+	return d, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), agentsDashTimeout)
+		defer cancel()
+		var err error
+		if store != nil {
+			err = store.Stop(ctx, id)
+		} else if bgMgr != nil {
+			err = bgMgr.Stop(ctx, id)
+		}
+		return agentsDashStopDoneMsg{id: id, title: title, err: err}
 	}
+}
+
+func (d *AgentsDash) applyStoppedLocal(id, title string) {
 	for i := range d.allItems {
-		if d.allItems[i].ID == sel.ID {
+		if d.allItems[i].ID == id {
 			d.allItems[i].Status = "stopped"
 			d.allItems[i].PID = 0
 			d.allItems[i].NeedsApproval = false
 			d.allItems[i].Unread = false
 			d.allItems[i].UpdatedAt = d.now()
-			delete(d.explicitActive, sel.ID)
+			delete(d.explicitActive, id)
 			break
 		}
 	}
 	d.errNote = ""
-	d.statusNote = "stopped " + sanitizePickerText(shortDashTitle(sel))
+	d.statusNote = "stopped " + sanitizePickerText(title)
 	d.rebuildRows()
-	stoppedID := sel.ID
-	return d, func() tea.Msg { return AgentsDashStoppedMsg{ID: stoppedID} }
 }
 
-func (d *AgentsDash) openThreadsForSelected() {
+func (d *AgentsDash) openThreadsForSelected() tea.Cmd {
 	sel, ok := d.Selected()
 	if !ok {
-		return
+		return nil
 	}
 	d.threadParent = sel
 	d.threadIdx = 0
 	d.threadScroll = 0
-	d.refreshCurrentThreads()
+	d.threads = append([]SubagentThread(nil), sel.Subagents...)
 	d.viewMode = dashModeThreads
+	return d.refreshCurrentThreadsCmd("")
 }
 
-func (d *AgentsDash) refreshCurrentThreads() {
-	threads := append([]SubagentThread(nil), d.threadParent.Subagents...)
-	if d.store != nil {
-		loaded, err := d.store.SubagentThreads(context.Background(), d.threadParent.ID)
-		if err != nil {
-			d.errNote = sanitizePickerText(err.Error())
-		} else if len(loaded) > 0 || len(threads) == 0 {
-			threads = loaded
+func (d *AgentsDash) refreshCurrentThreadsCmd(note string) tea.Cmd {
+	if d.store == nil {
+		if note != "" {
+			d.statusNote = note
 		}
+		return nil
 	}
-	d.threads = threads
-	if d.threadIdx >= len(d.threads) {
-		d.threadIdx = 0
+	store := d.store
+	parentID := d.threadParent.ID
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), agentsDashTimeout)
+		defer cancel()
+		loaded, err := store.SubagentThreads(ctx, parentID)
+		return agentsDashThreadsLoadedMsg{parentID: parentID, threads: loaded, err: err, note: note}
 	}
 }
 

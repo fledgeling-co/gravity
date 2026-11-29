@@ -6,8 +6,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -27,128 +25,9 @@ import (
 // sanitizePickerText strips all 7-bit and 8-bit (raw or UTF-8) ANSI/OSC/CSI/
 // DCS/SOS/PM/APC escape sequences, BEL, C0/C1 controls, DEL, and bidi override
 // runes from untrusted session metadata before rendering into the TUI or
-// emitting a window title (SEC-3, SESS-8).
-func sanitizePickerText(s string) string {
-	if s == "" {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	lastSpace := true
-	for i := 0; i < len(s); {
-		if s[i] == 0x1b {
-			i = pickerSkip7BitEscape(s, i)
-			continue
-		}
-		if c1, w, ok := pickerPeekC1(s, i); ok {
-			i = pickerSkip8BitEscape(s, i, c1, w)
-			continue
-		}
-		r, sz := utf8.DecodeRuneInString(s[i:])
-		i += sz
-		if r == utf8.RuneError && sz == 1 {
-			continue
-		}
-		switch {
-		case r == '\r' || r == '\n' || r == '\t' || unicode.IsSpace(r):
-			if !lastSpace {
-				b.WriteByte(' ')
-				lastSpace = true
-			}
-		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
-			continue
-		case (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0x200e || r == 0x200f || r == 0xfeff:
-			continue
-		default:
-			b.WriteRune(r)
-			lastSpace = false
-		}
-	}
-	return strings.TrimSpace(b.String())
-}
-
-func pickerPeekC1(s string, i int) (byte, int, bool) {
-	b := s[i]
-	if b >= 0x80 && b <= 0x9f {
-		return b, 1, true
-	}
-	if b == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
-		return s[i+1], 2, true
-	}
-	return 0, 0, false
-}
-
-func pickerSkip7BitEscape(s string, i int) int {
-	i++
-	if i >= len(s) {
-		return i
-	}
-	switch s[i] {
-	case '[':
-		return pickerSkipCSI(s, i+1)
-	case ']':
-		return pickerSkipStrTerm(s, i+1, true)
-	case 'P', 'X', '^', '_':
-		return pickerSkipStrTerm(s, i+1, false)
-	default:
-		if s[i] >= 0x20 && s[i] <= 0x2f {
-			for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2f {
-				i++
-			}
-			if i < len(s) && s[i] >= 0x30 && s[i] <= 0x7e {
-				i++
-			}
-			return i
-		}
-		if s[i] >= 0x30 && s[i] <= 0x7e {
-			return i + 1
-		}
-		return i
-	}
-}
-
-func pickerSkip8BitEscape(s string, i int, c1 byte, width int) int {
-	i += width
-	switch c1 {
-	case 0x9b:
-		return pickerSkipCSI(s, i)
-	case 0x9d:
-		return pickerSkipStrTerm(s, i, true)
-	case 0x90, 0x98, 0x9e, 0x9f:
-		return pickerSkipStrTerm(s, i, false)
-	default:
-		return i
-	}
-}
-
-func pickerSkipCSI(s string, i int) int {
-	for i < len(s) && s[i] >= 0x30 && s[i] <= 0x3f {
-		i++
-	}
-	for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2f {
-		i++
-	}
-	if i < len(s) && s[i] >= 0x40 && s[i] <= 0x7e {
-		i++
-	}
-	return i
-}
-
-func pickerSkipStrTerm(s string, i int, allowBEL bool) int {
-	for i < len(s) {
-		if allowBEL && s[i] == 0x07 {
-			return i + 1
-		}
-		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
-			return i + 2
-		}
-		if c1, w, ok := pickerPeekC1(s, i); ok && c1 == 0x9c {
-			return i + w
-		}
-		i++
-	}
-	return i
-}
+// emitting a window title (SEC-3, SESS-8). It delegates to the package's single
+// sanitizer in sanitize.go.
+func sanitizePickerText(s string) string { return sanitizeInline(s) }
 
 // WindowTitleCmd returns a Bubble Tea command that updates the terminal window
 // title via OSC 0/2 when enabled (SESS-8, `ui.set_window_title`). Both title

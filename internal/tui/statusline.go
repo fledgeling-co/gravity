@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -219,7 +221,9 @@ func RunStatuslineCommand(ctx context.Context, cfg StatuslineExecConfig, state S
 }
 
 // statuslineSandboxArgv wraps argv in a strictly read-only, network-denied OS
-// sandbox profile (Seatbelt on macOS, bubblewrap on Linux).
+// sandbox profile (Seatbelt on macOS, bubblewrap on Linux) enforcing SBX-3
+// credential read-denies across symlinked HOME variants and HOME-containing
+// workDirs.
 func statuslineSandboxArgv(goos, workDir, home string, argv []string) ([]string, error) {
 	switch goos {
 	case "darwin":
@@ -228,48 +232,192 @@ func statuslineSandboxArgv(goos, workDir, home string, argv []string) ([]string,
 				"statusline command refused: sandbox-exec not available", nil).Wrap(err)
 		}
 		prof := readOnlySeatbeltProfile(home)
-		return append([]string{"sandbox-exec", "-p", prof}, argv...), nil
+		return append([]string{"sandbox-exec", "-p", prof, "--"}, argv...), nil
 	case "linux":
 		if _, err := exec.LookPath("bwrap"); err != nil {
 			return nil, errs.New(errs.ReasonSandboxUnavailable,
 				"statusline command refused: bwrap not available", nil).Wrap(err)
 		}
-		args := []string{
-			"bwrap",
-			"--ro-bind", "/usr", "/usr",
-			"--ro-bind", "/bin", "/bin",
-			"--ro-bind", "/lib", "/lib",
-			"--ro-bind-try", "/lib64", "/lib64",
-			"--ro-bind-try", "/etc", "/etc",
-			"--proc", "/proc",
-			"--dev", "/dev",
-			"--ro-bind", workDir, workDir,
-			"--chdir", workDir,
-			"--die-with-parent",
-			"--new-session",
-			"--unshare-pid",
-			"--unshare-ipc",
-			"--unshare-uts",
-			"--unshare-user-try",
-			"--unshare-net",
-			"--cap-drop", "ALL",
-		}
-		return append(args, argv...), nil
+		return statuslineLinuxBwrapArgs(workDir, home, argv)
 	default:
 		return nil, errs.New(errs.ReasonSandboxUnavailable,
 			"statusline command refused: no read-only OS sandbox for "+goos, nil)
 	}
 }
 
+// statuslineCredentialDenyPaths expands home into both raw and symlink-resolved
+// variants (matching mediaHomeVariants) and collects all deduplicated SBX-3
+// credential paths plus any resolved symlink targets of those paths.
+func statuslineCredentialDenyPaths(home string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		p = filepath.Clean(p)
+		if p == "" || p == "." || seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	homes := mediaHomeVariants(home)
+	if len(homes) == 0 {
+		for _, p := range sandbox.ReadDenyPaths("") {
+			add(p)
+		}
+		return out
+	}
+	for _, h := range homes {
+		for _, p := range sandbox.ReadDenyPaths(h) {
+			add(p)
+			if resolved, err := filepath.EvalSymlinks(p); err == nil {
+				add(resolved)
+			}
+		}
+	}
+	return out
+}
+
+func statuslineCanonicalPath(p string) string {
+	p = filepath.Clean(p)
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(resolved)
+	}
+	if canon := resolveDeepestAncestor(p); canon != "" {
+		return filepath.Clean(canon)
+	}
+	return p
+}
+
+func statuslinePathWithin(target, root string) bool {
+	t := filepath.Clean(target)
+	r := filepath.Clean(root)
+	sep := string(os.PathSeparator)
+	if r == sep {
+		return strings.HasPrefix(t, sep)
+	}
+	return t == r || strings.HasPrefix(t, r+sep)
+}
+
+// statuslineLinuxBwrapArgs builds read-only, network-denied bubblewrap args
+// with an isolated /tmp and SBX-3 credential masking whenever workDir is $HOME
+// or an ancestor of $HOME. Fails closed if workDir targets a protected
+// credential path or if masking a present credential path cannot be verified.
+func statuslineLinuxBwrapArgs(workDir, home string, argv []string) ([]string, error) {
+	canonWork := statuslineCanonicalPath(workDir)
+	absWork := filepath.Clean(workDir)
+	if abs, err := filepath.Abs(absWork); err == nil {
+		absWork = abs
+	}
+	denyPaths := statuslineCredentialDenyPaths(home)
+	if strings.TrimSpace(home) == "" && (canonWork == string(os.PathSeparator) ||
+		statuslinePathWithin(canonWork, "/home") || statuslinePathWithin(canonWork, "/root") ||
+		statuslinePathWithin(canonWork, "/Users")) {
+		return nil, errs.New(errs.ReasonSandboxUnavailable,
+			"statusline command refused: cannot resolve HOME to mask credential paths under workspace (SBX-3)", nil)
+	}
+	for _, cred := range denyPaths {
+		if statuslinePathWithin(canonWork, cred) || statuslinePathWithin(absWork, cred) {
+			return nil, errs.New(errs.ReasonSandboxUnavailable,
+				"statusline command refused: workspace targets a protected credential path (SBX-3)", nil)
+		}
+	}
+
+	args := []string{
+		"bwrap",
+		"--ro-bind", "/usr", "/usr",
+		"--ro-bind", "/bin", "/bin",
+		"--ro-bind", "/lib", "/lib",
+		"--ro-bind-try", "/lib64", "/lib64",
+		"--ro-bind-try", "/etc", "/etc",
+		"--proc", "/proc",
+		"--dev", "/dev",
+		"--tmpfs", "/tmp",
+		"--ro-bind", canonWork, canonWork,
+	}
+
+	// SBX-3: overmount any existing credential path inside the bound workDir
+	// with an empty tmpfs (dirs) or /dev/null (files), failing closed if an
+	// entry cannot be inspected or masked.
+	masked := map[string]bool{}
+	maskOne := func(target string) error {
+		target = filepath.Clean(target)
+		if !statuslinePathWithin(target, canonWork) || masked[target] {
+			return nil
+		}
+		fi, err := os.Lstat(target)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return errs.New(errs.ReasonSandboxUnavailable,
+				"statusline command refused: cannot inspect credential path for masking (SBX-3)",
+				map[string]string{"path": target}).Wrap(err)
+		}
+		masked[target] = true
+		if fi.IsDir() {
+			args = append(args, "--tmpfs", target)
+			return nil
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			sfi, serr := os.Stat(target)
+			if serr != nil {
+				if errors.Is(serr, os.ErrNotExist) {
+					// Broken symlink inside a read-only mount cannot be read.
+					return nil
+				}
+				return errs.New(errs.ReasonSandboxUnavailable,
+					"statusline command refused: cannot inspect credential symlink for masking (SBX-3)",
+					map[string]string{"path": target}).Wrap(serr)
+			}
+			if sfi.IsDir() {
+				args = append(args, "--tmpfs", target)
+			} else {
+				args = append(args, "--ro-bind", "/dev/null", target)
+			}
+			return nil
+		}
+		args = append(args, "--ro-bind", "/dev/null", target)
+		return nil
+	}
+
+	for _, cred := range denyPaths {
+		if err := maskOne(cred); err != nil {
+			return nil, err
+		}
+		if canonCred := statuslineCanonicalPath(cred); canonCred != cred {
+			if err := maskOne(canonCred); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	args = append(args,
+		"--chdir", canonWork,
+		"--die-with-parent",
+		"--new-session",
+		"--unshare-pid",
+		"--unshare-ipc",
+		"--unshare-uts",
+		"--unshare-user-try",
+		"--unshare-net",
+		"--cap-drop", "ALL",
+		"--",
+	)
+	return append(args, argv...), nil
+}
+
 // readOnlySeatbeltProfile builds a macOS Seatbelt profile that denies all
 // writes (except /dev/null), denies all network access, and denies all SBX-3
-// credential paths.
+// credential paths across both raw and symlink-resolved HOME variants.
 func readOnlySeatbeltProfile(home string) string {
 	var b strings.Builder
 	b.WriteString("(version 1)\n(deny default)\n")
 	b.WriteString("(allow process-exec)\n(allow process-fork)\n(allow sysctl-read)\n")
 	b.WriteString("(allow file-read*)\n")
-	for _, p := range sandbox.ReadDenyPaths(home) {
+	for _, p := range statuslineCredentialDenyPaths(home) {
 		b.WriteString(fmt.Sprintf("(deny file-read* (subpath %q))\n", p))
 	}
 	b.WriteString("(allow file-write* (literal \"/dev/null\"))\n")
@@ -291,58 +439,17 @@ func allowlistedStatuslineEnv() []string {
 	return out
 }
 
-// sanitizeStatuslineOutput strips ANSI CSI/OSC sequences and all remaining
-// control characters, collapses to the first non-empty line, and caps length.
+// sanitizeStatuslineOutput strips every terminal escape sequence and control
+// character, collapses to the first non-empty line, and caps length.
 func sanitizeStatuslineOutput(raw string) string {
-	// Strip complete CSI/OSC escape sequences before dropping stray controls so
+	// The shared scanner removes complete sequences (not just ESC) so
 	// parameter bytes like "31m" or "0;pwned" do not leak into visible text.
-	stripped := stripTerminalSequences(raw)
-	for _, line := range strings.Split(stripped, "\n") {
-		if s := strings.TrimSpace(cleanLine(line)); s != "" {
+	for _, line := range strings.Split(clean(raw), "\n") {
+		if s := sanitizeInline(line); s != "" {
 			return truncate(s, statuslineMaxChars)
 		}
 	}
 	return ""
-}
-
-// stripTerminalSequences removes ANSI CSI (\x1b[...), OSC (\x1b]...BEL/ST), and
-// 2-byte ESC sequences without leaving trailing escape parameter text behind.
-func stripTerminalSequences(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] != 0x1b {
-			b.WriteByte(s[i])
-			continue
-		}
-		if i+1 >= len(s) {
-			break
-		}
-		switch s[i+1] {
-		case '[': // CSI: ESC [ params finalByte(0x40..0x7E)
-			j := i + 2
-			for j < len(s) && (s[j] < 0x40 || s[j] > 0x7e) {
-				j++
-			}
-			i = j
-		case ']': // OSC: ESC ] payload (BEL or ESC \)
-			j := i + 2
-			for j < len(s) {
-				if s[j] == 0x07 {
-					break
-				}
-				if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
-					j++
-					break
-				}
-				j++
-			}
-			i = j
-		default:
-			i++ // skip 2-byte ESC sequence
-		}
-	}
-	return b.String()
 }
 
 type limitedBuffer struct {

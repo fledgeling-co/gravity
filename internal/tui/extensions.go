@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -295,8 +294,7 @@ func (m Model) handlePluginsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.openSelectedDetails()
 		return m, nil
 	case tea.KeySpace:
-		m.toggleInstallSelected()
-		return m, nil
+		return m, m.toggleInstallSelected()
 	case tea.KeyRunes:
 		if len(msg.Runes) != 1 {
 			return m, nil
@@ -334,20 +332,17 @@ func (m Model) handlePluginsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case 'i', ' ':
-			m.toggleInstallSelected()
-			return m, nil
+			return m, m.toggleInstallSelected()
 		case 'e':
 			m.toggleEnableSelected()
 			return m, nil
 		case 'u':
-			m.runExtUpdate()
-			return m, nil
+			return m, m.runExtUpdate()
 		case 'a':
 			m.runExtToggleAuto()
 			return m, nil
 		case 'f':
-			m.runExtDoctorFix()
-			return m, nil
+			return m, m.runExtDoctorFix()
 		case 'r':
 			m.refreshExt(m.extSnap.tab == tabDoctor)
 			m.extStatus = "refreshed"
@@ -418,8 +413,7 @@ func (m Model) handlePluginsDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.extSnap.detailScroll++
 		return m, nil
 	case tea.KeySpace:
-		m.toggleInstallDetail()
-		return m, nil
+		return m, m.toggleInstallDetail()
 	case tea.KeyRunes:
 		if len(msg.Runes) != 1 {
 			return m, nil
@@ -438,8 +432,7 @@ func (m Model) handlePluginsDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case 'i', ' ':
-			m.toggleInstallDetail()
-			return m, nil
+			return m, m.toggleInstallDetail()
 		case 'e':
 			m.toggleEnableDetail()
 			return m, nil
@@ -525,33 +518,46 @@ func pluginDetailRef(d *PluginDetails) string {
 	return d.Name
 }
 
-func (m *Model) toggleInstallSelected() {
+// extOpDoneMsg delivers the outcome of an asynchronous /plugins operation
+// (Install, Uninstall, UpdateAll, Doctor repair) back to Model.Update.
+type extOpDoneMsg struct {
+	status       string
+	reloadDoctor bool
+	doctor       []DoctorCheck
+	hasDoctor    bool
+}
+
+func (m *Model) toggleInstallSelected() tea.Cmd {
 	v2 := m.extV2()
 	if v2 == nil {
-		return
+		return nil
 	}
 	entry, ok := m.selectedCatalogEntry()
 	if !ok {
-		return
+		return nil
 	}
 	ref := catalogEntryRef(entry)
-	if entry.Installed {
-		if err := v2.Uninstall(ref); err != nil {
-			m.extStatus = "uninstall failed: " + err.Error()
-		} else {
-			m.extStatus = "uninstalled " + ref
-		}
+	installed := entry.Installed
+	if installed {
+		m.extStatus = "uninstalling " + ref + "…"
 	} else {
+		m.extStatus = "installing " + ref + "…"
+	}
+	return func() tea.Msg {
+		if installed {
+			if err := v2.Uninstall(ref); err != nil {
+				return extOpDoneMsg{status: "uninstall failed: " + err.Error()}
+			}
+			return extOpDoneMsg{status: "uninstalled " + ref}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
 		msg, err := v2.Install(ctx, ref)
 		if err != nil {
-			m.extStatus = "install failed: " + err.Error()
-		} else {
-			m.extStatus = msg
+			return extOpDoneMsg{status: "install failed: " + err.Error()}
 		}
+		return extOpDoneMsg{status: msg}
 	}
-	m.refreshExt(false)
 }
 
 func (m *Model) toggleEnableSelected() {
@@ -575,30 +581,34 @@ func (m *Model) toggleEnableSelected() {
 	m.refreshExt(false)
 }
 
-func (m *Model) toggleInstallDetail() {
+func (m *Model) toggleInstallDetail() tea.Cmd {
 	v2 := m.extV2()
 	d := m.extSnap.detail
 	if v2 == nil || d == nil {
-		return
+		return nil
 	}
 	ref := pluginDetailRef(d)
-	if d.Installed {
-		if err := v2.Uninstall(ref); err != nil {
-			m.extStatus = "uninstall failed: " + err.Error()
-		} else {
-			m.extStatus = "uninstalled " + ref
-		}
+	installed := d.Installed
+	if installed {
+		m.extStatus = "uninstalling " + ref + "…"
 	} else {
+		m.extStatus = "installing " + ref + "…"
+	}
+	return func() tea.Msg {
+		if installed {
+			if err := v2.Uninstall(ref); err != nil {
+				return extOpDoneMsg{status: "uninstall failed: " + err.Error()}
+			}
+			return extOpDoneMsg{status: "uninstalled " + ref}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
 		msg, err := v2.Install(ctx, ref)
 		if err != nil {
-			m.extStatus = "install failed: " + err.Error()
-		} else {
-			m.extStatus = msg
+			return extOpDoneMsg{status: "install failed: " + err.Error()}
 		}
+		return extOpDoneMsg{status: msg}
 	}
-	m.refreshExt(false)
 }
 
 func (m *Model) toggleEnableDetail() {
@@ -619,22 +629,29 @@ func (m *Model) toggleEnableDetail() {
 	m.refreshExt(false)
 }
 
-func (m *Model) runExtUpdate() {
-	var status string
-	var err error
-	if v2 := m.extV2(); v2 != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-		defer cancel()
-		status, err = v2.UpdateAll(ctx)
-	} else {
-		status, err = m.ext.UpdateAll()
+func (m *Model) runExtUpdate() tea.Cmd {
+	v2 := m.extV2()
+	ext := m.ext
+	if v2 == nil && ext == nil {
+		return nil
 	}
-	if err != nil {
-		m.extStatus = "update failed: " + err.Error()
-	} else {
-		m.extStatus = status
+	reloadDoc := m.extSnap.tab == tabDoctor
+	m.extStatus = "updating marketplaces…"
+	return func() tea.Msg {
+		var status string
+		var err error
+		if v2 != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+			defer cancel()
+			status, err = v2.UpdateAll(ctx)
+		} else {
+			status, err = ext.UpdateAll()
+		}
+		if err != nil {
+			return extOpDoneMsg{status: "update failed: " + err.Error(), reloadDoctor: reloadDoc}
+		}
+		return extOpDoneMsg{status: status, reloadDoctor: reloadDoc}
 	}
-	m.refreshExt(m.extSnap.tab == tabDoctor)
 }
 
 func (m *Model) runExtToggleAuto() {
@@ -653,30 +670,33 @@ func (m *Model) runExtToggleAuto() {
 	m.refreshExt(false)
 }
 
-func (m *Model) runExtDoctorFix() {
+func (m *Model) runExtDoctorFix() tea.Cmd {
 	v2 := m.extV2()
 	if v2 == nil {
-		return
+		return nil
 	}
 	m.extSnap.tab = tabDoctor
-	checks, err := v2.Doctor(true)
-	if err != nil {
-		m.extStatus = "doctor fix failed: " + err.Error()
-		return
-	}
-	m.extSnap.doctor = checks
-	m.extSnap.doctorLoaded = true
-	fixed, failing := 0, 0
-	for _, c := range checks {
-		if c.Fixed {
-			fixed++
+	m.extStatus = "running doctor fix…"
+	return func() tea.Msg {
+		checks, err := v2.Doctor(true)
+		if err != nil {
+			return extOpDoneMsg{status: "doctor fix failed: " + err.Error()}
 		}
-		if c.Status == DoctorFail {
-			failing++
+		fixed, failing := 0, 0
+		for _, c := range checks {
+			if c.Fixed {
+				fixed++
+			}
+			if c.Status == DoctorFail {
+				failing++
+			}
+		}
+		return extOpDoneMsg{
+			status:    fmt.Sprintf("doctor finished: %d fixed, %d remaining issue(s)", fixed, failing),
+			doctor:    checks,
+			hasDoctor: true,
 		}
 	}
-	m.extStatus = fmt.Sprintf("doctor finished: %d fixed, %d remaining issue(s)", fixed, failing)
-	m.refreshExt(false)
 }
 
 // semanticStyle returns a WCAG-AA verified foreground style for ok/warn/fail
@@ -1134,11 +1154,6 @@ func listWindow(cursor, total, budget int) (start, end int) {
 	return start, end
 }
 
-var (
-	oscEscapeRe = regexp.MustCompile(`(?:\x1b\]|\x{9d})[^\x07\x1b\x{9c}]*(?:\x07|\x1b\\|\x{9c})`)
-	csiEscapeRe = regexp.MustCompile(`(?:\x1b\[|\x{9b})[0-9;?]*[ -/]*[@-~]`)
-)
-
 // sanitizeCell makes one panel field safe to print: a plugin manifest's name and
 // description, a marketplace source, changelog text, and git error strings are
 // all attacker-influenceable, so 7-bit and 8-bit ANSI CSI/OSC sequences and
@@ -1146,24 +1161,8 @@ var (
 // stop terminal-escape injection, tabs/newlines become spaces, and the field is
 // capped.
 func sanitizeCell(s string, max int) string {
-	if strings.ContainsAny(s, "\x1b\u009b\u009d") {
-		s = oscEscapeRe.ReplaceAllString(s, "")
-		s = csiEscapeRe.ReplaceAllString(s, "")
-	}
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case r == '\t' || r == '\n' || r == '\r':
-			b.WriteByte(' ')
-		case r < 0x20 || (r >= 0x7f && r <= 0x9f):
-			// drop C0 and C1 control characters, including ESC (0x1b) and BEL (0x07)
-		default:
-			b.WriteRune(r)
-		}
-		if b.Len() >= max {
-			b.WriteString("…")
-			break
-		}
-	}
-	return b.String()
+	o := singleLineOpts
+	o.Tab, o.KeepInvalid = " ", false
+	o.MaxRunes, o.Ellipsis = max, "…"
+	return sanitizeTerminal(s, o)
 }

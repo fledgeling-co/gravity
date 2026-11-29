@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -82,24 +81,9 @@ func (s *ToastStack) clock() time.Time {
 	return time.Now()
 }
 
-// ansiControlStripRe strips 7-bit ESC and 8-bit C1 ANSI CSI, OSC (BEL or ST
-// terminated), DCS, APC, PM, and SOS escape sequences so forged terminal
-// commands vanish completely instead of leaving printable parameter fragments
-// behind.
-var ansiControlStripRe = regexp.MustCompile(
-	`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])` +
-		`|\x{009b}[0-9;?]*[ -/]*[@-~]` +
-		`|\x{009d}[^\x07\x{009c}\x1b]*(?:\x07|\x{009c}|\x1b\\)` +
-		`|[\x{0090}\x{0098}\x{009e}\x{009f}][^\x{009c}\x1b]*(?:\x{009c}|\x1b\\)`,
-)
-
 // SanitizeToastText removes ANSI escape sequences and C0/C1 control runes and
 // collapses whitespace into a safe single line for terminal display (SEC-3).
-func SanitizeToastText(raw string) string {
-	stripped := ansi.Strip(ansiControlStripRe.ReplaceAllString(raw, ""))
-	cleaned := cleanLine(stripped)
-	return strings.Join(strings.Fields(cleaned), " ")
-}
+func SanitizeToastText(raw string) string { return sanitizeInline(raw) }
 
 // Push adds a toast to the stack and returns its ID along with a Bubble Tea
 // timer command that emits ToastExpireMsg when the toast expires. Empty

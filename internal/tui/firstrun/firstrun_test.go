@@ -43,3 +43,27 @@ func TestViewTildeAndMiddleCut(t *testing.T) {
 		t.Errorf("middleCut(10, 5) = %q", got)
 	}
 }
+
+// Regression b6-002: untrusted Model, Thinking, and Dir (e.g. a cloned repo
+// path embedding ANSI/OSC/8-bit C1/BiDi escapes) must be sanitized before render.
+func TestViewSanitizesUntrustedContext(t *testing.T) {
+	st := theme.NewStyles(theme.Caps{NoColor: true})
+	out := View(st, 120, Context{
+		Model:    "gemini\x1b[31m-4\u009b2J",
+		Thinking: "high\x1b]52;c;ZXY=\x07",
+		Dir:      "/tmp/repo-\x1b]0;pwned\x1b\\-\u009d52;c;abc\u009c-\u202eevil",
+	})
+	for _, r := range out {
+		if (r < 0x20 && r != '\n') || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x202e {
+			t.Fatalf("control/bidi rune U+%04X leaked into firstrun.View: %q", r, out)
+		}
+	}
+	for _, payload := range []string{"[31m", "]52;", "pwned", "ZXY=", "2J"} {
+		if strings.Contains(out, payload) {
+			t.Fatalf("escape payload %q leaked into firstrun.View:\n%s", payload, out)
+		}
+	}
+	if !strings.Contains(out, "gemini-4 · high") {
+		t.Fatalf("expected clean printable model/thinking text:\n%s", out)
+	}
+}
