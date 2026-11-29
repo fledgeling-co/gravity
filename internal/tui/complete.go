@@ -922,16 +922,6 @@ func FormatInvokedSkillsBlock(skills []InvokedSkill) string {
 	return b.String()
 }
 
-// AttachInvokedSkills prepends a `<invoked_skills>` user-turn block to prompt
-// when skills is non-empty, preserving the byte-stable system prefix (CTX-1).
-func AttachInvokedSkills(prompt string, skills []InvokedSkill) string {
-	block := FormatInvokedSkillsBlock(skills)
-	if block == "" {
-		return prompt
-	}
-	return block + "\n\n" + prompt
-}
-
 func neutraliseInlineField(s string, maxBytes int) string {
 	var b strings.Builder
 	lastSpace := false

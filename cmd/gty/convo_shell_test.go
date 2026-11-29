@@ -29,7 +29,9 @@ func TestConvoSharesJobsAndPlanAcrossTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l1.Exec.Jobs.Stop(id) })
-	*l1.Exec.Plan = plan.Plan{Items: []plan.Item{{ID: "1", Text: "write the parser", Status: plan.InProgress}}}
+	if err := l1.Exec.Plan.Replace([]plan.Item{{ID: "1", Text: "write the parser", Status: plan.InProgress}}); err != nil {
+		t.Fatal(err)
+	}
 
 	// Turn 2: a fresh loop shares the same convo and sees the job and the plan.
 	l2, err := runtime.AssembleLoop(cwd, nil, "S", "m", loop.Budget{})
@@ -41,10 +43,12 @@ func TestConvoSharesJobsAndPlanAcrossTurns(t *testing.T) {
 		t.Fatal("the job manager was not shared across turns")
 	}
 	// A plan update on turn 2 must reach the shared plan /plan reads.
-	*l2.Exec.Plan = plan.Plan{Items: []plan.Item{
+	if err := l2.Exec.Plan.Replace([]plan.Item{
 		{ID: "1", Text: "write the parser", Status: plan.Done},
 		{ID: "2", Text: "add the tests", Status: plan.InProgress},
-	}}
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	jl := convo.jobLines()
 	if !strings.Contains(jl, id) || !strings.Contains(jl, "running") {

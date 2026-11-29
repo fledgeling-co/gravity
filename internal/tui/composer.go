@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/fsutil"
 	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/sandbox"
 	"github.com/fledgeling-co/gravity/internal/shell"
@@ -445,48 +447,15 @@ func (h *PromptHistory) saveAtomic() error {
 	}
 	_ = os.Chmod(dir, 0o700)
 
-	tmp, err := os.CreateTemp(dir, ".prompt_history.*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-
-	bw := bufio.NewWriter(tmp)
-	enc := json.NewEncoder(bw)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	for _, e := range h.entries {
 		if err := enc.Encode(e); err != nil {
-			_ = tmp.Close()
 			return err
 		}
 	}
-	if err := bw.Flush(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, h.path); err != nil {
-		return err
-	}
-	cleanup = false
-	return os.Chmod(h.path, 0o600)
+	return fsutil.WriteFileAtomic(h.path, buf.Bytes(), 0o600)
 }
 
 // Prev steps one entry older, saving currentDraft when stepping away from the

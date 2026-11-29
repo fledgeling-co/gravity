@@ -168,7 +168,10 @@ func TestLOOP2_ReadsRunTogetherWritesInOrder(t *testing.T) {
 
 func TestLOOP3_OpenPlanItemsEarnAContinuation(t *testing.T) {
 	l, _, f := apiLoop(t, fakeReply{text: "I have started."}, fakeReply{text: "Still going."}, fakeReply{text: "Stopping here."})
-	l.Exec.Plan = &plan.Plan{Items: []plan.Item{{ID: "1", Text: "write the parser", Status: plan.Done}, {ID: "2", Text: "add the tests", Status: plan.Pending}}}
+	l.Exec.Plan = &plan.Plan{}
+	if err := l.Exec.Plan.Replace([]plan.Item{{ID: "1", Text: "write the parser", Status: plan.Done}, {ID: "2", Text: "add the tests", Status: plan.Pending}}); err != nil {
+		t.Fatal(err)
+	}
 	res := runLoop(t, l, "do it")
 	if res.Outcome != outcome.Stalled || !strings.Contains(res.Reason, "open items") {
 		t.Fatalf("outcome = %q reason = %q, want stalled with open items after two continuations", res.Outcome, res.Reason)
@@ -179,7 +182,10 @@ func TestLOOP3_OpenPlanItemsEarnAContinuation(t *testing.T) {
 	}
 
 	l, _, _ = apiLoop(t, fakeReply{text: "I am blocked: the database credentials are missing."})
-	l.Exec.Plan = &plan.Plan{Items: []plan.Item{{ID: "1", Text: "migrate", Status: plan.Pending}}}
+	l.Exec.Plan = &plan.Plan{}
+	if err := l.Exec.Plan.Replace([]plan.Item{{ID: "1", Text: "migrate", Status: plan.Pending}}); err != nil {
+		t.Fatal(err)
+	}
 	if res := runLoop(t, l, "do it"); res.Outcome != outcome.Done {
 		t.Fatalf("a reply naming its blocker should end the turn, got %q", res.Outcome)
 	}

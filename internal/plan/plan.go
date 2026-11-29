@@ -35,13 +35,12 @@ type Item struct {
 	Status Status
 }
 
-// Plan is an ordered, concurrency-safe list of items. Callers must read items
-// through Snapshot (or Get/OpenItems/Count/Complete) rather than accessing
-// Items directly; Items remains exported only until Wave B migrates remaining
-// runtime callbacks to Snapshot.
+// Plan is an ordered, concurrency-safe list of items. Callers read items
+// through Snapshot (or Get/OpenItems/Count/Complete) and mutate them through
+// Replace/Add/SetStatus.
 type Plan struct {
 	mu    sync.RWMutex
-	Items []Item
+	items []Item
 }
 
 // Snapshot returns a copy of the plan's items safe to read concurrently while
@@ -49,8 +48,8 @@ type Plan struct {
 func (p *Plan) Snapshot() []Item {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	out := make([]Item, len(p.Items))
-	copy(out, p.Items)
+	out := make([]Item, len(p.items))
+	copy(out, p.items)
 	return out
 }
 
@@ -75,7 +74,7 @@ func (p *Plan) Replace(items []Item) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.Items = cp
+	p.items = cp
 	return nil
 }
 
@@ -86,12 +85,12 @@ func (p *Plan) Add(id, text string) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, it := range p.Items {
+	for _, it := range p.items {
 		if it.ID == id {
 			return fmt.Errorf("duplicate plan item id %q", id)
 		}
 	}
-	p.Items = append(p.Items, Item{ID: id, Text: text, Status: Pending})
+	p.items = append(p.items, Item{ID: id, Text: text, Status: Pending})
 	return nil
 }
 
@@ -99,7 +98,7 @@ func (p *Plan) Add(id, text string) error {
 func (p *Plan) Get(id string) (Item, bool) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	for _, it := range p.Items {
+	for _, it := range p.items {
 		if it.ID == id {
 			return it, true
 		}
@@ -114,9 +113,9 @@ func (p *Plan) SetStatus(id string, s Status) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for i := range p.Items {
-		if p.Items[i].ID == id {
-			p.Items[i].Status = s
+	for i := range p.items {
+		if p.items[i].ID == id {
+			p.items[i].Status = s
 			return nil
 		}
 	}
@@ -128,7 +127,7 @@ func (p *Plan) Count(s Status) int {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	n := 0
-	for _, it := range p.Items {
+	for _, it := range p.items {
 		if it.Status == s {
 			n++
 		}
@@ -142,7 +141,7 @@ func (p *Plan) OpenItems() []Item {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	var out []Item
-	for _, it := range p.Items {
+	for _, it := range p.items {
 		if it.Status != Done {
 			out = append(out, it)
 		}
@@ -154,10 +153,10 @@ func (p *Plan) OpenItems() []Item {
 func (p *Plan) Complete() bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if len(p.Items) == 0 {
+	if len(p.items) == 0 {
 		return false
 	}
-	for _, it := range p.Items {
+	for _, it := range p.items {
 		if it.Status != Done {
 			return false
 		}

@@ -24,6 +24,7 @@ import (
 
 	"github.com/fledgeling-co/gravity/internal/cli"
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/fsutil"
 	"github.com/fledgeling-co/gravity/internal/outcome"
 )
 
@@ -712,43 +713,17 @@ func atomicReplaceExecutable(srcPath, targetPath string) (string, error) {
 	if real, err := filepath.EvalSymlinks(targetPath); err == nil {
 		resolved = real
 	}
-	dir := filepath.Dir(resolved)
 	src, err := os.Open(srcPath)
 	if err != nil {
 		return "", fmt.Errorf("open verified binary: %w", err)
 	}
 	defer src.Close()
 
-	tmp, err := os.CreateTemp(dir, ".gty-update-*.tmp")
-	if err != nil {
-		return "", fmt.Errorf("create staging binary in %s: %w", dir, err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := io.Copy(tmp, src); err != nil {
-		_ = tmp.Close()
-		return "", fmt.Errorf("write staging binary: %w", err)
-	}
-	if err := tmp.Chmod(0o755); err != nil {
-		_ = tmp.Close()
-		return "", fmt.Errorf("chmod staging binary: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return "", fmt.Errorf("fsync staging binary: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("close staging binary: %w", err)
-	}
-	if err := os.Rename(tmpPath, resolved); err != nil {
+	if err := fsutil.WriteAtomic(resolved, 0o755, func(w io.Writer) error {
+		_, err := io.Copy(w, src)
+		return err
+	}); err != nil {
 		return "", fmt.Errorf("replace executable %s: %w", resolved, err)
 	}
-	cleanup = false
 	return resolved, nil
 }

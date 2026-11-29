@@ -220,7 +220,7 @@ func TestRunUpdateVerifiedAtomicInstallAndCheckOnly(t *testing.T) {
 	// Ensure no leftover staging temp files remain in dir.
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".gty-update-") {
+		if strings.HasPrefix(e.Name(), ".gty-") {
 			t.Errorf("leftover temp file in dir: %s", e.Name())
 		}
 	}

@@ -1258,15 +1258,6 @@ func isBlockedFinish(reason string) bool {
 	return false
 }
 
-// DetectSandbox picks the OS sandbox commands run under by detection alone
-// (SBX-1): the full sandbox when bubblewrap (Linux) or sandbox-exec (macOS) is
-// present, else StateNone. The run's real decision, with the user's setting and
-// the refusal when there is no boundary, is DecideSandbox.
-func DetectSandbox() sandbox.State {
-	st, _ := DecideSandbox("auto")
-	return st
-}
-
 // DecideSandbox applies sandbox.mode to what this machine offers (SBX-5). auto
 // uses the best boundary available; none and host are the explicit, recorded
 // overrides ("I accept no boundary", "an external one exists"); bwrap and

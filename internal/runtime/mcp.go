@@ -391,8 +391,3 @@ type MCPRoute = mcpRoute
 
 // MCPDecl is a function declaration for an MCP tool.
 type MCPDecl = tools.FunctionDeclaration
-
-// LoadMCPExported is LoadMCP with exported return types for the command layer.
-func LoadMCPExported(ctx context.Context, cfg *mcp.Config, baseEnv []string) (map[string]MCPRoute, []MCPDecl, []MCPConn) {
-	return LoadMCP(ctx, cfg, baseEnv)
-}

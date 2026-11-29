@@ -40,30 +40,30 @@ type Client struct {
 	closed   bool
 	closeErr error
 
-	// OnUpdate receives each session/update notification (assistant text, tool
-	// calls, plan, usage). nil drops them. Callers mutating this on a live
-	// client must use SetOnUpdate (or SpawnWithOptions before the reader runs).
-	OnUpdate func(Update)
-	// OnPermission answers the agent's session/request_permission. nil REJECTS
+	// onUpdate receives each session/update notification (assistant text, tool
+	// calls, plan, usage). nil drops them. Configured via SetOnUpdate or
+	// SpawnWithOptions.
+	onUpdate func(Update)
+	// onPermission answers the agent's session/request_permission. nil REJECTS
 	// (fail closed): an allow must be set explicitly by the caller, which does so
 	// only because gravity's own gate runs downstream in the tool server, making
-	// agy's permission layer redundant. A forgotten OnPermission denies rather
-	// than silently allowing. Callers mutating this on a live client must use
-	// SetOnPermission (or SpawnWithOptions before the reader runs).
-	OnPermission func(params json.RawMessage) bool
+	// agy's permission layer redundant. A forgotten permission callback denies
+	// rather than silently allowing. Configured via SetOnPermission or
+	// SpawnWithOptions.
+	onPermission func(params json.RawMessage) bool
 }
 
 // SetOnUpdate sets the session/update notification callback safely under c.mu.
 func (c *Client) SetOnUpdate(fn func(Update)) {
 	c.mu.Lock()
-	c.OnUpdate = fn
+	c.onUpdate = fn
 	c.mu.Unlock()
 }
 
 // SetOnPermission sets the session/request_permission callback safely under c.mu.
 func (c *Client) SetOnPermission(fn func(params json.RawMessage) bool) {
 	c.mu.Lock()
-	c.OnPermission = fn
+	c.onPermission = fn
 	c.mu.Unlock()
 }
 
@@ -203,7 +203,7 @@ func (c *Client) handleNotification(m wireMsg) {
 	u := parseUpdate(m.Params)
 	c.mu.Lock()
 	acc := c.accum
-	cb := c.OnUpdate
+	cb := c.onUpdate
 	c.mu.Unlock()
 	if acc != nil && u.Kind == "agent_message_chunk" {
 		acc.add(u.Text)
@@ -214,7 +214,7 @@ func (c *Client) handleNotification(m wireMsg) {
 }
 
 // handleAgentRequest answers a request the agent sent us. The only one gravity
-// handles is session/request_permission (fail closed when OnPermission is nil);
+// handles is session/request_permission (fail closed when onPermission is nil);
 // anything else gets a method-not-found, since gravity's tools are served over
 // MCP and the agent needs no client-side filesystem or terminal. The response
 // is written off the read loop: a synchronous write here would block the loop
@@ -224,9 +224,9 @@ func (c *Client) handleAgentRequest(m wireMsg) {
 	id := append(json.RawMessage(nil), bytes.TrimSpace(m.ID)...)
 	if m.Method == "session/request_permission" {
 		c.mu.Lock()
-		onPerm := c.OnPermission
+		onPerm := c.onPermission
 		c.mu.Unlock()
-		allow := false // fail closed: a nil OnPermission denies
+		allow := false // fail closed: a nil onPermission denies
 		if onPerm != nil {
 			allow = onPerm(m.Params)
 		}
