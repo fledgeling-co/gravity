@@ -161,3 +161,50 @@ func TestSeatbeltMultiDirEnforcesBoundariesLive(t *testing.T) {
 		}
 	}
 }
+
+// gap-002: root "/" in extraDirs must still match pathInsideAnyRoot so every
+// SBX-3 credential path is masked, and absent credential files must NOT emit
+// `--ro-bind-try /dev/null <absent>` (which bwrap creates inside writable $HOME).
+func TestBwrapRootExtraDirAndExistingOnlyFileMasks(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws")
+	home := filepath.Join(base, "home")
+	for _, d := range []string{ws, filepath.Join(home, ".ssh")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	netrc := filepath.Join(home, ".netrc")
+	if err := os.WriteFile(netrc, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	canonHome := canonicalSandboxPath(home)
+
+	if !pathInsideAnyRoot(filepath.Join(canonHome, ".ssh"), []string{"/"}) {
+		t.Fatal("pathInsideAnyRoot failed when root is '/'")
+	}
+
+	bargs := BwrapArgsWithExtraDirs(ws, []string{"/"}, home, NetworkPolicy{})
+	joined := strings.Join(bargs, " ")
+
+	// Existing ~/.ssh dir and existing ~/.netrc file MUST be masked even under --add-dir /.
+	if !strings.Contains(joined, "--tmpfs "+filepath.Join(canonHome, ".ssh")) {
+		t.Errorf("--add-dir / missed --tmpfs mask for ~/.ssh:\n%s", joined)
+	}
+	if !strings.Contains(joined, "--ro-bind /dev/null "+filepath.Join(canonHome, ".netrc")) {
+		t.Errorf("--add-dir / missed --ro-bind /dev/null mask for existing ~/.netrc:\n%s", joined)
+	}
+	// Never emit --ro-bind-try /dev/null, and never bind over absent ~/.zsh_history or ~/.docker/config.json.
+	if strings.Contains(joined, "--ro-bind-try /dev/null") {
+		t.Errorf("BwrapArgsWithExtraDirs must not emit --ro-bind-try /dev/null:\n%s", joined)
+	}
+	for _, absent := range []string{
+		filepath.Join(canonHome, ".zsh_history"),
+		filepath.Join(canonHome, ".docker", "config.json"),
+		filepath.Join(canonHome, ".config", "gcloud"),
+	} {
+		if strings.Contains(joined, absent) {
+			t.Errorf("absent credential path %q should not be bind-mounted in bwrap args:\n%s", absent, joined)
+		}
+	}
+}

@@ -14,18 +14,24 @@ var rawDestructivePatterns = []struct {
 	re   *regexp.Regexp
 }{
 	{"recursive-delete", regexp.MustCompile(`\brm\b[^|;&\n]*?(\s-\S*[rR]\S*|\s--recursive)`)},
-	{"force-push", regexp.MustCompile(`\bgit\b[^|;&\n]*?\bpush\b[^|;&\n]*?(--force|--mirror|--delete|\s-f\b|\s:\S|\s\+\S)`)},
+	{"force-push", regexp.MustCompile(`\bgit\b[^|;&\n]*?\bpush\b[^|;&\n]*?(--force|--mirror|--delete|\s-[fd]\b|\s:\S|\s\+\S)`)},
 	{"git-hard-reset", regexp.MustCompile(`\bgit\b[^|;&\n]*?\breset\b[^|;&\n]*--hard\b`)},
-	{"git-branch-delete", regexp.MustCompile(`\bgit\b[^|;&\n]*?\bbranch\b[^|;&\n]*\s(-[dD]\b|--delete\b)`)},
+	{"git-branch-delete", regexp.MustCompile(`\bgit\b[^|;&\n]*?\bbranch\b[^|;&\n]*\s(-[dDf]\b|--delete\b|--force\b)`)},
 	{"git-clean", regexp.MustCompile(`\bgit\b[^|;&\n]*?\bclean\b[^|;&\n]*(\s-\S*f|--force\b)`)},
 	{"git-rebase", regexp.MustCompile(`\bgit\b[^|;&\n]*?\brebase\b`)},
+	{"git-amend", regexp.MustCompile(`\bgit\b[^|;&\n]*?\bcommit\b[^|;&\n]*--amend\b`)},
+	{"git-stash-drop", regexp.MustCompile(`\bgit\b[^|;&\n]*?\bstash\b[^|;&\n]*?\b(drop|clear)\b`)},
+	{"git-tag-delete", regexp.MustCompile(`\bgit\b[^|;&\n]*?\btag\b[^|;&\n]*\s(-d\b|--delete\b)`)},
+	{"git-reflog", regexp.MustCompile(`\bgit\b[^|;&\n]*?\breflog\b[^|;&\n]*?\b(expire|delete)\b`)},
+	{"git-worktree-remove", regexp.MustCompile(`\bgit\b[^|;&\n]*?\bworktree\b[^|;&\n]*?\bremove\b[^|;&\n]*(\s-\S*f|--force\b)`)},
+	{"git-rewrite-history", regexp.MustCompile(`\bgit\b[^|;&\n]*?\b(filter-branch|filter-repo)\b|\bgit-filter-repo\b`)},
 	{"drop-data", regexp.MustCompile(`(?i)\bdrop\s+(table|database|schema)\b`)},
 	{"truncate-data", regexp.MustCompile(`(?i)\btruncate\s+table\b`)},
 	{"process-kill", regexp.MustCompile(`\b(kill|killall|pkill)\b`)},
 	{"disk-write", regexp.MustCompile(`\bmkfs\b|\bdd\b[^|;&\n]*\b(if|of)=|\bshred\b`)},
 	{"shutdown", regexp.MustCompile(`\b(shutdown|reboot|halt|poweroff)\b`)},
 	{"fork-bomb", regexp.MustCompile(`:\(\)\s*\{`)},
-	{"guardrail-edit", regexp.MustCompile(`(?:>>?|\brm\b|\bmv\b|\bcp\b|\bchmod\b|\bchown\b|\btee\b|sed\s+-i).*(?:\.git/hooks|\.git/config|\.gravity/|policy\.yaml)`)},
+	{"guardrail-edit", regexp.MustCompile(`(?i)(?:>>?|\brm\b|\bmv\b|\bcp\b|\bchmod\b|\bchown\b|\btee\b|\bln\b|\btouch\b|\btruncate\b|sed\s+-i).*(?:(?:^|[/\s"'])\.git(?:/|\s|"|'|$)|(?:^|[/\s"'])\.gravity(?:/|\s|"|'|$)|(?:^|[/\s"'])\.mcp\.json\b|(?:^|[/\s"'])policy\.(?:yaml|json)\b)`)},
 }
 
 func rawDestructive(command string) (string, bool) {
@@ -39,29 +45,10 @@ func rawDestructive(command string) (string, bool) {
 }
 
 // IsDestructive reports whether a command is destructive and the matched pattern
-// (POL-4). It runs a whole-string backstop, then parses and checks each simple
-// command's argv (recursing into wrapper commands like `sh -c`), and fails
-// toward destructive on an unparseable command.
+// (POL-4, POL-7). It delegates to IsDestructiveCompound so every caller shares
+// the same wrapper/shell/heredoc/escape/guardrail AST precision.
 func IsDestructive(command string) (bool, string) {
-	if name, ok := rawDestructive(command); ok {
-		return true, name
-	}
-	a := analyze(command)
-	if !a.parseOK {
-		return true, "unparseable"
-	}
-	for _, argv := range a.argvs {
-		stripped := stripEnvAndPath(argv)
-		if name, ok := destructiveArgv(stripped); ok {
-			return true, name
-		}
-		if inner := wrapperInner(stripped); inner != "" && inner != command {
-			if ok, name := IsDestructive(inner); ok {
-				return true, name
-			}
-		}
-	}
-	return false, ""
+	return IsDestructiveCompound(command)
 }
 
 // destructiveArgv checks one normalised argv for a destructive command.
@@ -81,7 +68,7 @@ func destructiveArgv(argv []string) (string, bool) {
 		switch sub {
 		case "push":
 			if hasLongFlagPrefix(rest, "force") || hasShortFlag(rest, 'f') ||
-				hasLongFlag(rest, "mirror") || hasLongFlagPrefix(rest, "delete") ||
+				hasLongFlag(rest, "mirror") || hasLongFlagPrefix(rest, "delete") || hasShortFlag(rest, 'd') ||
 				hasPlusRefspec(rest) || hasColonRefspec(rest) {
 				return "force-push", true
 			}
@@ -90,7 +77,8 @@ func destructiveArgv(argv []string) (string, bool) {
 				return "git-hard-reset", true
 			}
 		case "branch":
-			if hasShortFlag(rest, 'D') || hasShortFlag(rest, 'd') || hasLongFlagPrefix(rest, "delete") {
+			if hasShortFlag(rest, 'D') || hasShortFlag(rest, 'd') || hasShortFlag(rest, 'f') ||
+				hasLongFlagPrefix(rest, "delete") || hasLongFlagPrefix(rest, "force") {
 				return "git-branch-delete", true
 			}
 		case "clean":
@@ -99,7 +87,34 @@ func destructiveArgv(argv []string) (string, bool) {
 			}
 		case "rebase":
 			return "git-rebase", true
+		case "commit":
+			if hasLongFlag(rest, "amend") {
+				return "git-amend", true
+			}
+		case "stash":
+			action := firstPositional(rest)
+			if action == "drop" || action == "clear" {
+				return "git-stash-drop", true
+			}
+		case "tag":
+			if hasShortFlag(rest, 'd') || hasLongFlagPrefix(rest, "delete") {
+				return "git-tag-delete", true
+			}
+		case "reflog":
+			action := firstPositional(rest)
+			if action == "expire" || action == "delete" {
+				return "git-reflog", true
+			}
+		case "worktree":
+			action, wtRest := firstPositionalAndRest(rest)
+			if action == "remove" && (hasShortFlag(wtRest, 'f') || hasLongFlagPrefix(wtRest, "force")) {
+				return "git-worktree-remove", true
+			}
+		case "filter-branch", "filter-repo":
+			return "git-rewrite-history", true
 		}
+	case "git-filter-repo":
+		return "git-rewrite-history", true
 	case "kill", "killall", "pkill":
 		return "process-kill", true // any process kill needs approval (POL-4)
 	case "mkfs", "shred":
@@ -114,6 +129,47 @@ func destructiveArgv(argv []string) (string, bool) {
 		return "shutdown", true
 	}
 	return "", false
+}
+
+// destructiveDynamicArgv fails closed when a command whose destructiveness
+// depends on flags or subcommands receives dynamic/non-literal arguments (e.g.
+// `FLAGS=-rf; rm $FLAGS .`, `git $SUB --force`, `git push $FLAGS`, `dd $ARGS`),
+// without falsely flagging benign variable args on commands like `echo $!`.
+func destructiveDynamicArgv(argv []string) (string, bool) {
+	if len(argv) == 0 {
+		return "", false
+	}
+	switch argv[0] {
+	case "rm", "dd":
+		return "dynamic-destructive-args", true
+	case "git":
+		sub, _ := gitSubcommand(argv[1:])
+		switch sub {
+		case "", "push", "reset", "branch", "clean", "commit", "stash", "tag", "reflog", "worktree":
+			return "dynamic-destructive-args", true
+		}
+	}
+	return "", false
+}
+
+func firstPositional(args []string) string {
+	pos, _ := firstPositionalAndRest(args)
+	return pos
+}
+
+func firstPositionalAndRest(args []string) (string, []string) {
+	for i, a := range args {
+		if a == "--" {
+			if i+1 < len(args) {
+				return args[i+1], args[i+2:]
+			}
+			return "", nil
+		}
+		if !strings.HasPrefix(a, "-") {
+			return a, args[i+1:]
+		}
+	}
+	return "", nil
 }
 
 // gitSubcommand skips git's global flags (e.g. -C dir, -c k=v, --git-dir=...)
@@ -195,16 +251,50 @@ func hasColonRefspec(args []string) bool {
 }
 
 // readOnlyCommands are command names (or name+subcommand) treated as read-only
-// for the plan-mode gate (§12.2). Commands that can write or execute are absent.
+// for the plan-mode gate (§12.2). Commands that can write or execute (including
+// `go vet`, which compiles packages and accepts `-vettool`/`-toolexec`) are absent.
 var readOnlyCommands = [][]string{
 	{"ls"}, {"cat"}, {"head"}, {"tail"}, {"grep"}, {"rg"}, {"pwd"}, {"echo"},
 	{"wc"}, {"stat"}, {"which"}, {"tree"}, {"file"}, {"du"}, {"df"},
 	{"git", "status"}, {"git", "diff"}, {"git", "log"}, {"git", "show"},
-	{"go", "vet"}, {"go", "doc"},
+	{"go", "doc"},
 }
 
-// dangerousReadFlags make an otherwise read-only command able to run or write.
-var dangerousReadFlags = []string{"--output", "-o", "-O", "--ext-diff", "--open-files-in-pager", "--pager", "--exec"}
+// dangerousReadFlags make an otherwise read-only command able to run code or
+// write files (including rg --pre/--pre-glob, git --textconv/--ext-diff, output
+// flags, and go build/tool-exec flags).
+var dangerousReadFlags = []string{
+	"--output", "-o", "-O", "--ext-diff", "--textconv",
+	"--open-files-in-pager", "--pager", "--exec",
+	"--pre", "--pre-glob",
+	"-vettool", "--vettool", "-toolexec", "--toolexec",
+	"-overlay", "--overlay", "-modfile", "--modfile",
+	"-fix", "--fix", "-http", "--http",
+}
+
+// hasDangerousReadFlag checks args for any dangerous read flag, including
+// `--flag=value` and attached or clustered short flags (e.g. `-o/tmp/out`,
+// `-ao /tmp/out`, `-O/tmp/out`).
+func hasDangerousReadFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		for _, bad := range dangerousReadFlags {
+			if arg == bad || strings.HasPrefix(arg, bad+"=") {
+				return true
+			}
+			if len(bad) == 2 && bad[0] == '-' && bad[1] != '-' {
+				if len(arg) >= 2 && arg[0] == '-' && arg[1] != '-' {
+					if strings.IndexByte(arg[1:], bad[1]) >= 0 {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
 
 // IsReadOnly reports whether a command is a single simple read-only command
 // (plan-mode gate, §12.2). It requires a bare command name (no path), rejects
@@ -222,12 +312,8 @@ func IsReadOnly(command string) bool {
 	if strings.Contains(argv[0], "/") {
 		return false // a path-specified binary is not a trusted read-only tool
 	}
-	for _, arg := range argv[1:] {
-		for _, bad := range dangerousReadFlags {
-			if arg == bad || strings.HasPrefix(arg, bad+"=") {
-				return false
-			}
-		}
+	if hasDangerousReadFlag(argv[1:]) {
+		return false
 	}
 	for _, p := range readOnlyCommands {
 		if matchTokens(argv, p) {

@@ -1,7 +1,9 @@
 package policy
 
 import (
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -70,27 +72,43 @@ func leadingArgv(words []*syntax.Word) (argv []string, full bool) {
 	return argv, full
 }
 
-// wordLit returns a word's literal value, or false if it has any non-literal
-// part or contains a backslash (whose shell unescaping we do not replicate —
-// failing closed is safer than guessing).
+// wordLit returns a word's decoded literal value, properly unescaping POSIX
+// unquoted/double-quoted backslashes and decoding ANSI-C $'...' escapes, or
+// ("", false) if the word contains any non-literal expansion or malformed escape.
 func wordLit(w *syntax.Word) (string, bool) {
+	if w == nil {
+		return "", false
+	}
 	var b strings.Builder
 	for _, p := range w.Parts {
 		switch part := p.(type) {
 		case *syntax.Lit:
-			if strings.ContainsRune(part.Value, '\\') {
+			s, ok := unescapeUnquotedLit(part.Value)
+			if !ok {
 				return "", false
 			}
-			b.WriteString(part.Value)
+			b.WriteString(s)
 		case *syntax.SglQuoted:
-			b.WriteString(part.Value)
+			if !part.Dollar {
+				b.WriteString(part.Value)
+				continue
+			}
+			s, ok := decodeAnsiC(part.Value)
+			if !ok {
+				return "", false
+			}
+			b.WriteString(s)
 		case *syntax.DblQuoted:
 			for _, dp := range part.Parts {
 				lit, ok := dp.(*syntax.Lit)
-				if !ok || strings.ContainsRune(lit.Value, '\\') {
+				if !ok {
 					return "", false
 				}
-				b.WriteString(lit.Value)
+				s, ok := unescapeDoubleQuotedLit(lit.Value)
+				if !ok {
+					return "", false
+				}
+				b.WriteString(s)
 			}
 		default:
 			return "", false
@@ -99,60 +117,167 @@ func wordLit(w *syntax.Word) (string, bool) {
 	return b.String(), true
 }
 
+// unescapeUnquotedLit unescapes POSIX/bash backslashes in an unquoted Lit
+// (`r\m` -> `rm`, `--rec\ursive` -> `--recursive`, `\<nl>` -> “).
+func unescapeUnquotedLit(s string) (string, bool) {
+	if !strings.ContainsRune(s, '\\') {
+		return s, true
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			b.WriteByte(s[i])
+			continue
+		}
+		if i+1 >= len(s) {
+			return "", false
+		}
+		i++
+		if s[i] == '\n' {
+			continue // line continuation
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String(), true
+}
+
+// unescapeDoubleQuotedLit unescapes POSIX/bash backslashes inside `"..."`:
+// only $, `, ", \, and <newline> are special; any other `\X` stays literal.
+func unescapeDoubleQuotedLit(s string) (string, bool) {
+	if !strings.ContainsRune(s, '\\') {
+		return s, true
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			b.WriteByte(s[i])
+			continue
+		}
+		if i+1 >= len(s) {
+			return "", false
+		}
+		next := s[i+1]
+		switch next {
+		case '\n':
+			i++ // line continuation
+		case '$', '`', '"', '\\':
+			b.WriteByte(next)
+			i++
+		default:
+			b.WriteByte('\\')
+		}
+	}
+	return b.String(), true
+}
+
+// decodeAnsiC decodes bash/zsh/POSIX-2024 ANSI-C $'...' escapes (e.g. $'r\x6d'
+// -> "rm", $'\162\155' -> "rm", $'p\u0075sh' -> "push"). Malformed or
+// unrecognized escape sequences fail closed and return ("", false).
+func decodeAnsiC(s string) (string, bool) {
+	if !strings.ContainsRune(s, '\\') {
+		return s, true
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			b.WriteByte(s[i])
+			continue
+		}
+		if i+1 >= len(s) {
+			return "", false
+		}
+		i++
+		switch s[i] {
+		case 'a':
+			b.WriteByte('\a')
+		case 'b':
+			b.WriteByte('\b')
+		case 'e', 'E':
+			b.WriteByte(0x1b)
+		case 'f':
+			b.WriteByte('\f')
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case 't':
+			b.WriteByte('\t')
+		case 'v':
+			b.WriteByte('\v')
+		case '\\', '\'', '"', '?':
+			b.WriteByte(s[i])
+		case 'x':
+			start := i + 1
+			end := start
+			for end < len(s) && end-start < 2 && isHexDigit(s[end]) {
+				end++
+			}
+			if end == start {
+				return "", false
+			}
+			v, err := strconv.ParseUint(s[start:end], 16, 8)
+			if err != nil {
+				return "", false
+			}
+			b.WriteByte(byte(v))
+			i = end - 1
+		case 'u', 'U':
+			maxDigits := 4
+			if s[i] == 'U' {
+				maxDigits = 8
+			}
+			start := i + 1
+			end := start
+			for end < len(s) && end-start < maxDigits && isHexDigit(s[end]) {
+				end++
+			}
+			if end == start {
+				return "", false
+			}
+			v, err := strconv.ParseUint(s[start:end], 16, 32)
+			if err != nil || !utf8.ValidRune(rune(v)) {
+				return "", false
+			}
+			b.WriteRune(rune(v))
+			i = end - 1
+		case '0', '1', '2', '3', '4', '5', '6', '7':
+			start := i
+			end := start + 1
+			for end < len(s) && end-start < 3 && s[end] >= '0' && s[end] <= '7' {
+				end++
+			}
+			v, err := strconv.ParseUint(s[start:end], 8, 16)
+			if err != nil {
+				return "", false
+			}
+			b.WriteByte(byte(v & 0xff))
+			i = end - 1
+		case 'c':
+			if i+1 >= len(s) {
+				return "", false
+			}
+			i++
+			b.WriteByte(s[i] & 0x1f)
+		default:
+			return "", false
+		}
+	}
+	return b.String(), true
+}
+
+func isHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
 // leadingWrappers are commands that run another command given in their arguments.
 var leadingWrappers = map[string]bool{
 	"sudo": true, "env": true, "nice": true, "command": true, "nohup": true,
 	"setsid": true, "time": true, "timeout": true, "stdbuf": true, "watch": true,
 	"xargs": true, "ionice": true, "chrt": true,
-}
-
-// stripEnvAndPath normalises an argv for rule matching: it reduces argv[0] to its
-// basename and drops a leading wrapper and that wrapper's option flags and their
-// values, so a wrapper cannot hide the real command.
-func stripEnvAndPath(argv []string) []string {
-	out := append([]string{}, argv...)
-	for len(out) > 1 {
-		head := basename(out[0])
-		if !leadingWrappers[head] {
-			break
-		}
-		// drop the wrapper, then its leading option flags (and a value token when
-		// the flag is given separately, e.g. `nice -n 10`)
-		out = out[1:]
-		for len(out) > 1 && strings.HasPrefix(out[0], "-") {
-			takesValue := !strings.Contains(out[0], "=")
-			out = out[1:]
-			if takesValue && len(out) > 1 && !strings.HasPrefix(out[0], "-") {
-				// heuristic: a short option like -n consumes the next token
-				if len(out) > 0 {
-					out = out[1:]
-				}
-			}
-		}
-	}
-	if len(out) > 0 {
-		out[0] = basename(out[0])
-	}
-	return out
-}
-
-// wrapperInner returns the inner command string a wrapper carries, for recursive
-// classification: `sh -c "<cmd>"`, `bash -lc "<cmd>"`, `eval <cmd>`.
-func wrapperInner(argv []string) string {
-	if len(argv) < 2 {
-		return ""
-	}
-	switch basename(argv[0]) {
-	case "sh", "bash", "zsh", "dash", "ksh":
-		for i := 1; i < len(argv); i++ {
-			if strings.HasPrefix(argv[i], "-") && strings.Contains(argv[i], "c") && i+1 < len(argv) {
-				return argv[i+1]
-			}
-		}
-	case "eval":
-		return strings.Join(argv[1:], " ")
-	}
-	return ""
+	"builtin": true, "exec": true, "doas": true, "runuser": true,
 }
 
 func basename(s string) string {
@@ -162,9 +287,29 @@ func basename(s string) string {
 	return s
 }
 
-// matchTokens reports whether argv begins with the given prefix tokens.
+// prefixTokens tokenizes a Rule.CommandPrefix into argv prefix tokens using
+// shell-quote-aware parsing when prefix is a plain command (so a quoted rule
+// like `bash -c 'echo hi'` matches AST-parsed argv `["bash", "-c", "echo hi"]`),
+// returning nil for empty or whitespace-only prefixes.
+func prefixTokens(prefix string) []string {
+	trimmed := strings.TrimSpace(prefix)
+	if trimmed == "" {
+		return nil
+	}
+	f, err := syntax.NewParser().Parse(strings.NewReader(trimmed), "")
+	if err == nil && f != nil && len(f.Stmts) == 1 && len(f.Stmts[0].Redirs) == 0 {
+		if call, ok := f.Stmts[0].Cmd.(*syntax.CallExpr); ok && len(call.Assigns) == 0 {
+			if toks, full := leadingArgv(call.Args); full && len(toks) > 0 {
+				return toks
+			}
+		}
+	}
+	return strings.Fields(trimmed)
+}
+
+// matchTokens reports whether argv begins with the given non-empty prefix tokens.
 func matchTokens(argv, prefix []string) bool {
-	if len(prefix) > len(argv) {
+	if len(prefix) == 0 || len(prefix) > len(argv) {
 		return false
 	}
 	for i, p := range prefix {

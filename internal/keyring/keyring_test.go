@@ -68,3 +68,76 @@ func TestClassifyLinuxGetError(t *testing.T) {
 		t.Errorf("D-Bus error should not map to ErrNotFound: %v", err)
 	}
 }
+
+func TestValidateKeyringTargetAndLeadingDashSecrets(t *testing.T) {
+	// Empty, whitespace, leading-dash, and control-char service/account must be rejected on both backends.
+	badPairs := [][2]string{
+		{"", "me@x"},
+		{"   ", "me@x"},
+		{Service, ""},
+		{Service, "   "},
+		{"-s", "me@x"},
+		{"--flag", "me@x"},
+		{Service, "-a"},
+		{Service, "--label=evil"},
+		{Service + "\n", "me@x"},
+		{Service, "me@x\x00"},
+	}
+	ctx := context.Background()
+	for _, pair := range badPairs {
+		s, a := pair[0], pair[1]
+		if err := validateKeyringTarget(s, a); err == nil {
+			t.Errorf("validateKeyringTarget(%q, %q) = nil, want error", s, a)
+		}
+		if _, err := (macKeyring{}).Get(ctx, s, a); err == nil {
+			t.Errorf("macKeyring.Get(%q, %q) = nil, want error", s, a)
+		}
+		if err := (macKeyring{}).Set(ctx, s, a, "tok"); err == nil {
+			t.Errorf("macKeyring.Set(%q, %q) = nil, want error", s, a)
+		}
+		if err := (macKeyring{}).Delete(ctx, s, a); err == nil {
+			t.Errorf("macKeyring.Delete(%q, %q) = nil, want error", s, a)
+		}
+		if _, err := (linuxKeyring{}).Get(ctx, s, a); err == nil {
+			t.Errorf("linuxKeyring.Get(%q, %q) = nil, want error", s, a)
+		}
+		if err := (linuxKeyring{}).Set(ctx, s, a, "tok"); err == nil {
+			t.Errorf("linuxKeyring.Set(%q, %q) = nil, want error", s, a)
+		}
+		if err := (linuxKeyring{}).Delete(ctx, s, a); err == nil {
+			t.Errorf("linuxKeyring.Delete(%q, %q) = nil, want error", s, a)
+		}
+	}
+
+	// Secrets starting with '-' must remain valid (never blocked by target flag checks).
+	if err := validateKeyringTarget(Service, "me@x"); err != nil {
+		t.Errorf("valid target rejected: %v", err)
+	}
+	if err := validateSecFields(Service, "me@x", "-leading-dash-token"); err != nil {
+		t.Errorf("leading-dash secret wrongly rejected: %v", err)
+	}
+}
+
+func TestMacSetStderrError(t *testing.T) {
+	// Benign warnings or empty stderr must not cause false failures.
+	for _, benign := range []string{
+		"",
+		"   \n  ",
+		"objc[123]: Class Foo is implemented in both A and B. One of the two will be used.",
+	} {
+		if err := macSetStderrError(benign); err != nil {
+			t.Errorf("macSetStderrError(%q) = %v, want nil", benign, err)
+		}
+	}
+	// Real security(1) / add-generic-password failure lines must fail even on exit 0.
+	for _, failure := range []string{
+		"security: SecKeychainItemCreateFromContent (/tmp/x): User interaction is not allowed.\nadd-generic-password: returned -25308\n",
+		"add-generic-password: returned -25299\n",
+		"security: The specified keychain could not be found.\n",
+		"Usage: add-generic-password [-a account] [-s service]",
+	} {
+		if err := macSetStderrError(failure); err == nil {
+			t.Errorf("macSetStderrError(%q) = nil, want error", failure)
+		}
+	}
+}

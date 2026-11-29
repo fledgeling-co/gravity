@@ -20,6 +20,7 @@ Reasons are `UPPER_SNAKE_CASE`, at most 63 characters, matching
 | `POLICY_APPROVAL_REQUIRED` | `PERMISSION_DENIED` | the action needs approval under the current permission mode | approve the action, add an allow rule to the policy, or switch to a less strict mode |
 | `UNSUPPORTED_CLIENT` | `FAILED_PRECONDITION` | the model backend rejected the client identity | update the agy binary Gravity derives its identity from, or switch to the api-key backend |
 | `SUBSCRIPTION_AUTH_EXPIRED` | `UNAUTHENTICATED` | the subscription sign-in has expired and could not be refreshed | run `gty auth login` to sign in again, or switch to a metered key with `gty auth switch` |
+| `TOS_VIOLATION` | `PERMISSION_DENIED` | the subscription account was disabled by the backend for a terms-of-service violation | appeal the suspension, or switch to another account or metered key with `gty auth switch` |
 | `BUDGET_EXHAUSTED` | `RESOURCE_EXHAUSTED` | the run reached its configured token or dollar budget | raise the budget in config, or start a new run |
 | `SCHEMA_TOO_NEW` | `FAILED_PRECONDITION` | a stored artifact was written by a newer schema than this build understands | upgrade `gty` to a build that supports the artifact's schema version |
 | `UNKNOWN_CONFIG_KEY` | `INVALID_ARGUMENT` | a config key is not in the schema | check the key name; `gty config list` shows every known key |

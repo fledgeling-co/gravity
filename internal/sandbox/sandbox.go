@@ -7,6 +7,7 @@
 package sandbox
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -66,34 +67,50 @@ func Decide(a Availability, f Flags) (Outcome, *errs.Error) {
 	}
 }
 
-// writeDenyFragments are path fragments always denied for write, even inside the
-// workspace (SBX-2): git hooks and config, and Gravity's own guardrail files.
-var writeDenyFragments = []string{
-	".git/hooks", ".git/config", ".gravity/", "/gravity/policy.yaml", "/gravity/policy.json",
-	"/gravity/config", "/gravity/configurations/", "/gravity/mcp.json", "/gravity/keybindings.yaml",
-	".mcp.json",
-}
-
 // WriteDenied reports whether writing to path is always denied (SBX-2). The
 // comparison is case-folded, because a case-insensitive filesystem (macOS) would
 // otherwise let `.GIT/hooks` slip past a `.git/hooks` check. Any path component
-// equal to `.git` is denied outright: a worker that could write inside a `.git`
-// directory (config, hooks, worktree admin) could turn a later git command into
-// code execution.
+// equal to `.git` or `.gravity` is denied outright, workspace guardrail files
+// (`.mcp.json`, `policy.yaml`, `policy.json`) are matched by exact basename,
+// and Gravity's user/system config directories are denied without falsely
+// blocking ordinary repository paths like `internal/gravity/config.go`.
 func WriteDenied(path string) bool {
 	p := strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
 	for _, seg := range strings.Split(p, "/") {
-		if seg == ".git" {
+		if seg == ".git" || seg == ".gravity" {
 			return true
 		}
 	}
-	for _, frag := range writeDenyFragments {
-		f := strings.ToLower(frag)
-		if strings.Contains(p, f) || strings.HasSuffix(p, strings.TrimSuffix(f, "/")) {
+	base := filepath.Base(p)
+	if base == ".mcp.json" || base == "policy.yaml" || base == "policy.json" {
+		return true
+	}
+	if isGravityConfigDirPath(p) {
+		return true
+	}
+	return false
+}
+
+func isGravityConfigDirPath(cleanLowerSlash string) bool {
+	if cleanLowerSlash == ".config/gravity" || strings.HasPrefix(cleanLowerSlash, ".config/gravity/") {
+		return true
+	}
+	for _, marker := range []string{
+		"/.config/gravity",
+		"/etc/gravity",
+		"/library/application support/gravity",
+	} {
+		if strings.HasSuffix(cleanLowerSlash, marker) || strings.Contains(cleanLowerSlash, marker+"/") {
 			return true
 		}
 	}
-	return strings.HasSuffix(p, "policy.yaml")
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		xdgDir := strings.ToLower(filepath.ToSlash(filepath.Clean(filepath.Join(xdg, "gravity"))))
+		if cleanLowerSlash == xdgDir || strings.HasPrefix(cleanLowerSlash, xdgDir+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // ReadDenyPaths returns the absolute paths always denied for read under home

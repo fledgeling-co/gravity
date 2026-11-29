@@ -88,6 +88,12 @@ func (m Mode) PermitCommand(pol Policy, action Action) Decision {
 		if dec == Deny {
 			return Deny
 		}
+		if dec == Ask {
+			if m == ModePlan {
+				return Deny
+			}
+			return Ask
+		}
 		if dec == Allow {
 			if destructive, _ := IsDestructiveCompound(action.Command); destructive {
 				if m == ModePlan {

@@ -101,17 +101,59 @@ func BwrapArgsWithExtraDirs(workspace string, extraDirs []string, home string, n
 		args = append(args, "--bind", r, r)
 	}
 
-	// SBX-3: if any bound root contains a credential path (e.g. --add-dir $HOME),
-	// mask it on top of the bind so host credentials are neither readable nor writable.
+	// SBX-3: if any bound root contains a credential path (e.g. --add-dir $HOME
+	// or --add-dir /), mask it on top of the bind so host credentials are neither
+	// readable nor writable. Check host existence with os.Lstat before emitting
+	// `--ro-bind /dev/null <cred>` because bwrap's `--ro-bind-try` only checks
+	// SRC (`/dev/null`, always present) and would otherwise create empty files in
+	// writable `$HOME` or fail startup on absent parent dirs.
+	masked := map[string]bool{}
 	for _, cred := range denyPaths {
 		if !pathInsideAnyRoot(cred, roots) {
 			continue
 		}
-		if isCredentialDirPath(cred) {
-			args = append(args, "--tmpfs", cred)
-		} else {
-			// Mask existing credential files with read-only /dev/null.
-			args = append(args, "--ro-bind-try", "/dev/null", cred)
+		// Prefer canonical path (resolving symlinked $HOME parents like /var -> /private/var)
+		// so bwrap binds onto the real path once without duplicate mounts.
+		target := canonicalSandboxPath(cred)
+		if target == cred {
+			// For absent leaves under a symlinked parent dir, resolve the parent dir too.
+			dirCanon := canonicalSandboxPath(filepath.Dir(cred))
+			target = filepath.Join(dirCanon, filepath.Base(cred))
+		}
+		if !pathInsideAnyRoot(target, roots) {
+			target = cred
+		}
+		if masked[target] {
+			continue
+		}
+		fi, err := os.Lstat(target)
+		if err == nil {
+			masked[target] = true
+			if fi.IsDir() {
+				args = append(args, "--tmpfs", target)
+				continue
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				if sfi, serr := os.Stat(target); serr == nil {
+					if sfi.IsDir() {
+						args = append(args, "--tmpfs", target)
+					} else {
+						args = append(args, "--ro-bind", "/dev/null", target)
+					}
+				}
+				continue
+			}
+			args = append(args, "--ro-bind", "/dev/null", target)
+			continue
+		}
+		// Absent credential directory: mount --tmpfs only when its parent
+		// directory exists so a sandboxed command cannot create ~/.ssh inside a
+		// writable $HOME bind without bwrap failing on missing intermediate dirs.
+		if isCredentialDirPath(target) {
+			if pfi, perr := os.Stat(filepath.Dir(target)); perr == nil && pfi.IsDir() {
+				masked[target] = true
+				args = append(args, "--tmpfs", target)
+			}
 		}
 	}
 
@@ -161,9 +203,9 @@ func WrapCommandWithExtraDirs(state State, workspace string, extraDirs []string,
 	case StateBwrap:
 		if runtime.GOOS == "darwin" {
 			prof := SeatbeltProfileWithExtraDirs(workspace, extraDirs, home, net)
-			return append([]string{"sandbox-exec", "-p", prof}, argv...), false, nil
+			return append([]string{"sandbox-exec", "-p", prof, "--"}, argv...), false, nil
 		}
-		return append(BwrapArgsWithExtraDirs(workspace, extraDirs, home, net), argv...), false, nil
+		return append(append(BwrapArgsWithExtraDirs(workspace, extraDirs, home, net), "--"), argv...), false, nil
 	case StatePartial:
 		return argv, true, nil
 	case StateHostDeclared, StateNone:
@@ -259,9 +301,16 @@ func canonicalSandboxPath(p string) string {
 
 func pathInsideAnyRoot(target string, roots []string) bool {
 	t := strings.ToLower(filepath.Clean(target))
+	sep := string(os.PathSeparator)
 	for _, r := range roots {
 		rc := strings.ToLower(filepath.Clean(r))
-		if t == rc || strings.HasPrefix(t, rc+string(os.PathSeparator)) {
+		if rc == sep {
+			if strings.HasPrefix(t, sep) {
+				return true
+			}
+			continue
+		}
+		if t == rc || strings.HasPrefix(t, rc+sep) {
 			return true
 		}
 	}

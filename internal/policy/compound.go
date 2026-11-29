@@ -26,32 +26,38 @@ const maxCompoundUnwrapDepth = 8
 // SubCommand is one command node extracted from a compound shell AST together
 // with the effective working directory in force when it executes.
 type SubCommand struct {
-	Argv     []string // wrapper/path-normalized argv (stripEnvAndPath)
-	RawArgv  []string // leading literal argv before stripping wrappers/paths
-	Dir      string   // effective dir relative to workspace root ("." or "a/b"); "" when uncertain/escaped
-	DirSafe  bool     // true iff Dir is a statically verified path inside workspace root
-	IsCD     bool     // true iff this command is a benign relative `cd` staying inside workspace
-	Nested   bool     // true iff inside $(...), `...`, <(...), subshell, pipe, control flow, or sh -c/eval
-	HasRedir bool     // true iff the enclosing statement has I/O redirections
+	Argv           []string // wrapper/path-normalized argv (normalizeCompoundArgv)
+	RawArgv        []string // leading literal argv before stripping wrappers/paths
+	Dir            string   // deterministic effective dir relative to workspace root ("." or "a/b"); "" when uncertain/escaped
+	Dirs           []string // all statically reachable effective dirs (including control-flow branches)
+	DirSafe        bool     // true iff Dir is a single statically verified path inside workspace root
+	IsCD           bool     // true iff this command is a benign relative `cd` staying inside workspace
+	Nested         bool     // true iff inside $(...), `...`, <(...), subshell, pipe, control flow, or sh -c/eval
+	HasRedir       bool     // true iff the enclosing statement has I/O redirections
+	HasDynamicArgs bool     // true iff one or more arguments after RawArgv were non-literal
 }
 
 // CompoundAnalysis is the structured AST analysis of a shell command string.
 type CompoundAnalysis struct {
-	ParseOK         bool
-	SimpleOrCDChain bool         // single simple command or benign relative `cd` prefix chain with no pipes/redirs/subshells/substitutions
-	HasDynamicCmd   bool         // any CallExpr had non-literal command/args
-	HasRedirect     bool         // any statement had I/O redirections
-	HasEscapeCD     bool         // any `cd` escaped workspace or used dynamic/unknown target
-	HasOpaqueWrap   bool         // `sh -c`/`eval` with non-literal body or depth overflow
-	HasPipeToShell  bool         // pipeline feeding into sh/bash/zsh/dash/ksh/eval
-	HasGuardrailDir bool         // command or redirect targeting .git/hooks, .git/config, .gravity, or policy.json
-	Commands        []SubCommand // every extracted command in execution order
-	EffectiveDir    string       // final effective working dir ("." when at root, "" if unsafe/unknown)
+	ParseOK           bool
+	SimpleOrCDChain   bool         // single simple command or benign relative `cd` prefix chain with no pipes/redirs/subshells/substitutions
+	HasDynamicCmd     bool         // any CallExpr had non-literal command/args
+	HasDynamicCmdName bool         // any CallExpr (or wrapped command) had a non-literal command name
+	HasRedirect       bool         // any statement had I/O redirections
+	HasEscapeCD       bool         // any `cd` escaped workspace or used dynamic/unknown target
+	HasOpaqueWrap     bool         // `sh -c`/`eval`/stdin-shell with non-literal body, file redirect, or depth overflow
+	HasPipeToShell    bool         // pipeline feeding into sh/bash/zsh/dash/ksh/fish/ash/mksh/eval
+	HasGuardrailDir   bool         // command or redirect targeting .git, .gravity, .mcp.json, policy.yaml, or policy.json
+	Commands          []SubCommand // every extracted command in execution order
+	EffectiveDir      string       // final effective working dir ("." when at root, "" if unsafe/unknown)
 }
 
+const maxBranchDirs = 32
+
 type dirState struct {
-	dir  string // cleaned relative path ("." for root, "a/b" for subdirs)
-	safe bool
+	dir     string   // deterministic cleaned relative path ("." for root, "a/b" for subdirs)
+	safe    bool     // true iff dir is single, deterministic, and statically inside workspace
+	altDirs []string // union of reachable dirs after divergent control flow / flag-bearing cd
 }
 
 func initialDirState() dirState {
@@ -59,7 +65,61 @@ func initialDirState() dirState {
 }
 
 func (d dirState) clone() dirState {
-	return dirState{dir: d.dir, safe: d.safe}
+	var alts []string
+	if len(d.altDirs) > 0 {
+		alts = append([]string(nil), d.altDirs...)
+	}
+	return dirState{dir: d.dir, safe: d.safe, altDirs: alts}
+}
+
+func (d dirState) possibleDirs() []string {
+	if len(d.altDirs) > 0 {
+		return append([]string(nil), d.altDirs...)
+	}
+	if d.dir != "" {
+		return []string{d.dir}
+	}
+	return nil
+}
+
+func (d *dirState) mergeBranches(branches []dirState) {
+	if len(branches) == 0 {
+		return
+	}
+	first := branches[0]
+	allSameSafe := first.safe && len(first.altDirs) == 0 && first.dir != ""
+	if allSameSafe {
+		for _, b := range branches[1:] {
+			if !b.safe || len(b.altDirs) > 0 || b.dir != first.dir {
+				allSameSafe = false
+				break
+			}
+		}
+	}
+	if allSameSafe {
+		*d = first.clone()
+		return
+	}
+	seen := map[string]bool{}
+	var merged []string
+	for _, b := range branches {
+		for _, dir := range b.possibleDirs() {
+			if dir == "" || seen[dir] {
+				continue
+			}
+			seen[dir] = true
+			merged = append(merged, dir)
+			if len(merged) >= maxBranchDirs {
+				break
+			}
+		}
+		if len(merged) >= maxBranchDirs {
+			break
+		}
+	}
+	d.safe = false
+	d.dir = ""
+	d.altDirs = merged
 }
 
 // AnalyzeCompound parses command with mvdan.cc/sh/v3/syntax and walks every
@@ -137,24 +197,33 @@ func (an *CompoundAnalysis) walkStmt(st *syntax.Stmt, ds *dirState, nested bool,
 	}
 	if hasRedir {
 		an.HasRedirect = true
+		dirs := ds.possibleDirs()
+		if len(dirs) == 0 {
+			dirs = []string{"."}
+		}
 		for _, r := range st.Redirs {
 			an.walkWordSubs(r.Word, ds.clone(), depth)
 			an.walkWordSubs(r.Hdoc, ds.clone(), depth)
-			if target, ok := wordLit(r.Word); ok && isGuardrailTarget(ds.dir, target) {
-				an.HasGuardrailDir = true
+			if target, ok := wordLit(r.Word); ok {
+				for _, dir := range dirs {
+					if isGuardrailTarget(dir, target) {
+						an.HasGuardrailDir = true
+						break
+					}
+				}
 			}
 		}
 	}
-	an.walkCmd(st.Cmd, ds, nested || st.Background, hasRedir, depth)
+	an.walkCmd(st.Cmd, ds, nested || st.Background, st.Redirs, depth)
 }
 
-func (an *CompoundAnalysis) walkCmd(cmd syntax.Command, ds *dirState, nested, hasRedir bool, depth int) {
+func (an *CompoundAnalysis) walkCmd(cmd syntax.Command, ds *dirState, nested bool, redirs []*syntax.Redirect, depth int) {
 	if cmd == nil {
 		return
 	}
 	switch node := cmd.(type) {
 	case *syntax.CallExpr:
-		an.walkCallExpr(node, ds, nested, hasRedir, depth)
+		an.walkCallExpr(node, ds, nested, redirs, depth)
 
 	case *syntax.BinaryCmd:
 		switch node.Op {
@@ -173,17 +242,14 @@ func (an *CompoundAnalysis) walkCmd(cmd syntax.Command, ds *dirState, nested, ha
 			}
 
 		case syntax.OrStmt:
-			// `X || Y`: Y runs only if X failed — dirState after X is uncertain
-			// if X changed directories.
+			// `X || Y`: Y runs only if X failed — propagate both reachable exit dirs.
 			an.SimpleOrCDChain = false
 			pre := ds.clone()
-			an.walkStmt(node.X, ds, true, depth)
+			xDS := pre.clone()
+			an.walkStmt(node.X, &xDS, true, depth)
 			yDS := pre.clone()
 			an.walkStmt(node.Y, &yDS, true, depth)
-			if ds.dir != yDS.dir || ds.safe != yDS.safe {
-				ds.safe = false
-				ds.dir = ""
-			}
+			ds.mergeBranches([]dirState{xDS, yDS})
 
 		case syntax.Pipe, syntax.PipeAll:
 			an.SimpleOrCDChain = false
@@ -221,9 +287,22 @@ func (an *CompoundAnalysis) walkCmd(cmd syntax.Command, ds *dirState, nested, ha
 		}
 
 	case *syntax.IfClause:
+		// `if ...; then ...; elif ...; else ...; fi` runs in the current shell;
+		// propagate all reachable branch exit directories into ds.
 		an.SimpleOrCDChain = false
+		condDS := ds.clone()
+		var exits []dirState
+		sawElse := false
 		for cur := node; cur != nil; cur = cur.Else {
-			condDS := ds.clone()
+			if len(cur.Cond) == 0 {
+				sawElse = true
+				elseDS := condDS.clone()
+				for _, st := range cur.Then {
+					an.walkStmt(st, &elseDS, true, depth)
+				}
+				exits = append(exits, elseDS)
+				continue
+			}
 			for _, st := range cur.Cond {
 				an.walkStmt(st, &condDS, true, depth)
 			}
@@ -231,42 +310,59 @@ func (an *CompoundAnalysis) walkCmd(cmd syntax.Command, ds *dirState, nested, ha
 			for _, st := range cur.Then {
 				an.walkStmt(st, &thenDS, true, depth)
 			}
+			exits = append(exits, thenDS)
 		}
+		if !sawElse {
+			exits = append(exits, condDS)
+		}
+		ds.mergeBranches(exits)
 
 	case *syntax.WhileClause:
+		// `while`/`until` runs in the current shell; 0 iterations exits at condDS,
+		// >=1 iterations exits at loopDS.
 		an.SimpleOrCDChain = false
-		loopDS := ds.clone()
+		condDS := ds.clone()
 		for _, st := range node.Cond {
-			an.walkStmt(st, &loopDS, true, depth)
+			an.walkStmt(st, &condDS, true, depth)
 		}
+		loopDS := condDS.clone()
 		for _, st := range node.Do {
 			an.walkStmt(st, &loopDS, true, depth)
 		}
+		ds.mergeBranches([]dirState{condDS, loopDS})
 
 	case *syntax.ForClause:
+		// `for` runs in the current shell; 0 iterations keeps entry ds, >=1 exits at loopDS.
 		an.SimpleOrCDChain = false
 		if wl, ok := node.Loop.(*syntax.WordIter); ok {
 			for _, w := range wl.Items {
 				an.walkWordSubs(w, ds.clone(), depth)
 			}
 		}
+		entry := ds.clone()
 		loopDS := ds.clone()
 		for _, st := range node.Do {
 			an.walkStmt(st, &loopDS, true, depth)
 		}
+		ds.mergeBranches([]dirState{entry, loopDS})
 
 	case *syntax.CaseClause:
+		// `case` runs in the current shell; propagate all branch exit directories.
 		an.SimpleOrCDChain = false
 		an.walkWordSubs(node.Word, ds.clone(), depth)
+		entry := ds.clone()
+		exits := []dirState{entry}
 		for _, item := range node.Items {
 			for _, p := range item.Patterns {
 				an.walkWordSubs(p, ds.clone(), depth)
 			}
-			caseDS := ds.clone()
+			caseDS := entry.clone()
 			for _, st := range item.Stmts {
 				an.walkStmt(st, &caseDS, true, depth)
 			}
+			exits = append(exits, caseDS)
 		}
+		ds.mergeBranches(exits)
 
 	case *syntax.FuncDecl:
 		an.SimpleOrCDChain = false
@@ -313,7 +409,8 @@ func (an *CompoundAnalysis) walkCmd(cmd syntax.Command, ds *dirState, nested, ha
 	}
 }
 
-func (an *CompoundAnalysis) walkCallExpr(node *syntax.CallExpr, ds *dirState, nested, hasRedir bool, depth int) {
+func (an *CompoundAnalysis) walkCallExpr(node *syntax.CallExpr, ds *dirState, nested bool, redirs []*syntax.Redirect, depth int) {
+	hasRedir := len(redirs) > 0
 	// Always walk command substitutions inside env assignments and arguments.
 	for _, assign := range node.Assigns {
 		an.walkAssignSubs(assign, ds.clone(), depth)
@@ -336,68 +433,117 @@ func (an *CompoundAnalysis) walkCallExpr(node *syntax.CallExpr, ds *dirState, ne
 		an.HasDynamicCmd = true
 		an.SimpleOrCDChain = false
 		if len(rawArgv) == 0 {
+			an.HasDynamicCmdName = true
 			return
 		}
 	}
 
-	// Check for `cd` (plain or `builtin cd`), without wrappers.
-	if isPlainCD(rawArgv) && !hasRedir && len(node.Assigns) == 0 {
+	// Track `cd` (plain or `builtin cd`) even when redirects or env assignments
+	// are attached (`cd .git/hooks 2>/dev/null && rm pre-commit`, `FOO=1 cd ...`),
+	// while keeping SimpleOrCDChain=false and IsCD=false whenever redirs/assigns exist.
+	if isPlainCD(rawArgv) {
 		cdArgs := cdArguments(rawArgv)
-		if full && ds.safe {
-			if nextDir, ok := evalSafeCD(ds.dir, cdArgs); ok {
-				ds.dir = nextDir
-				an.Commands = append(an.Commands, SubCommand{
-					Argv:     []string{"cd", nextDir},
-					RawArgv:  rawArgv,
-					Dir:      nextDir,
-					DirSafe:  true,
-					IsCD:     true,
-					Nested:   nested,
-					HasRedir: false,
-				})
-				return
+		cdEnvOverride := hasCDEnvOverride(node.Assigns)
+		benignCD := !hasRedir && len(node.Assigns) == 0
+		if !cdEnvOverride && full {
+			if ds.safe {
+				if nextDir, ok := evalSafeCD(ds.dir, cdArgs); ok {
+					ds.dir = nextDir
+					ds.altDirs = nil
+					an.Commands = append(an.Commands, SubCommand{
+						Argv:     []string{"cd", nextDir},
+						RawArgv:  rawArgv,
+						Dir:      nextDir,
+						Dirs:     []string{nextDir},
+						DirSafe:  true,
+						IsCD:     benignCD,
+						Nested:   nested,
+						HasRedir: hasRedir,
+					})
+					return
+				}
+			} else if len(ds.altDirs) > 0 {
+				var nextAlts []string
+				allOK := true
+				for _, cur := range ds.altDirs {
+					nd, ok := evalSafeCD(cur, cdArgs)
+					if !ok {
+						allOK = false
+						break
+					}
+					nextAlts = append(nextAlts, nd)
+				}
+				if allOK {
+					ds.altDirs = dedupDirs(nextAlts)
+					an.Commands = append(an.Commands, SubCommand{
+						Argv:     []string{"cd", cdArgs[len(cdArgs)-1]},
+						RawArgv:  rawArgv,
+						Dir:      "",
+						Dirs:     ds.possibleDirs(),
+						DirSafe:  false,
+						IsCD:     false,
+						Nested:   nested,
+						HasRedir: hasRedir,
+					})
+					return
+				}
 			}
 		}
-		// Any escaping, dynamic, absolute, home, or flag-bearing `cd` taints
-		// directory tracking and fails closed.
+		// Any escaping, dynamic, absolute, home, CDPATH-overridden, or flag-bearing
+		// `cd` taints directory tracking and fails closed — while still recording
+		// any literal target path in altDirs so subsequent guardrail/PathPrefix
+		// checks (e.g. `cd -P .git/hooks && rm pre-commit`) still trigger.
 		an.HasEscapeCD = true
 		an.SimpleOrCDChain = false
+		prevDirs := ds.possibleDirs()
 		ds.safe = false
 		ds.dir = ""
+		ds.altDirs = candidateCDTargets(prevDirs, cdArgs)
+		strippedCD, _, _ := normalizeCompoundArgv(rawArgv, full)
 		an.Commands = append(an.Commands, SubCommand{
-			Argv:     stripEnvAndPath(rawArgv),
-			RawArgv:  rawArgv,
-			Dir:      "",
-			DirSafe:  false,
-			IsCD:     false,
-			Nested:   nested,
-			HasRedir: hasRedir,
+			Argv:           strippedCD,
+			RawArgv:        rawArgv,
+			Dir:            "",
+			Dirs:           ds.possibleDirs(),
+			DirSafe:        false,
+			IsCD:           false,
+			Nested:         nested,
+			HasRedir:       hasRedir,
+			HasDynamicArgs: !full,
 		})
 		return
 	}
 
-	stripped, opaqueWrap := normalizeCompoundArgv(rawArgv)
+	stripped, opaqueWrap, dynamicCmdName := normalizeCompoundArgv(rawArgv, full)
 	if opaqueWrap {
 		an.HasOpaqueWrap = true
 		an.SimpleOrCDChain = false
 	}
+	if dynamicCmdName {
+		an.HasDynamicCmdName = true
+		an.SimpleOrCDChain = false
+	}
+	dirs := ds.possibleDirs()
 	sub := SubCommand{
-		Argv:     stripped,
-		RawArgv:  rawArgv,
-		Dir:      ds.dir,
-		DirSafe:  ds.safe,
-		IsCD:     false,
-		Nested:   nested,
-		HasRedir: hasRedir,
+		Argv:           stripped,
+		RawArgv:        rawArgv,
+		Dir:            ds.dir,
+		Dirs:           dirs,
+		DirSafe:        ds.safe,
+		IsCD:           false,
+		Nested:         nested,
+		HasRedir:       hasRedir,
+		HasDynamicArgs: !full,
 	}
 	an.Commands = append(an.Commands, sub)
 
-	// Check effective-directory guardrail edits (e.g. `cd .git/hooks && rm pre-commit`).
-	if isGuardrailCommand(ds.dir, stripped) {
+	// Check effective-directory guardrail edits across all reachable directories
+	// (e.g. `cd .git/hooks && rm pre-commit`, `if true; then cd .git/hooks; fi; rm pre-commit`).
+	if isGuardrailCommandDirs(dirs, stripped) {
 		an.HasGuardrailDir = true
 	}
 
-	// Recursively unwrap `sh -c`, `bash -lc`, `eval`, etc.
+	// Recursively unwrap `sh -c`, `bash -lc`, `fish --command`, `eval`, etc.
 	if inner, isWrap, wrapOpaque := parseShellWrapper(stripped); isWrap {
 		an.SimpleOrCDChain = false
 		if !full || wrapOpaque || inner == "" {
@@ -406,7 +552,164 @@ func (an *CompoundAnalysis) walkCallExpr(node *syntax.CallExpr, ds *dirState, ne
 		}
 		innerDS := ds.clone()
 		an.walkScript(inner, &innerDS, true, depth+1)
+		return
 	}
+
+	// Unwrap or fail closed on stdin-fed shell scripts (`bash <<< '...'`,
+	// `sh <<'EOF' ... EOF`, `sh < script.sh`) and dynamic shell flags (`bash $FLAGS ...`).
+	if len(stripped) > 0 && isShellInterpreter(stripped[0]) {
+		if !full {
+			an.HasOpaqueWrap = true
+			an.SimpleOrCDChain = false
+		}
+		if hasRedir {
+			an.walkShellStdinRedirs(redirs, ds, depth)
+		}
+	}
+}
+
+func (an *CompoundAnalysis) walkShellStdinRedirs(redirs []*syntax.Redirect, ds *dirState, depth int) {
+	for _, r := range redirs {
+		if r == nil {
+			continue
+		}
+		// Only inspect redirects feeding stdin (fd 0 or default unset).
+		if r.N != nil && r.N.Value != "0" {
+			continue
+		}
+		switch r.Op {
+		case syntax.RdrIn, syntax.RdrInOut:
+			// `sh < script.sh`: file contents are unknown statically -> fail closed.
+			an.HasOpaqueWrap = true
+			an.SimpleOrCDChain = false
+		case syntax.WordHdoc:
+			// `bash <<< '...'`: recursively inspect literal herestring; dynamic fails closed.
+			an.SimpleOrCDChain = false
+			if body, ok := wordLit(r.Word); ok {
+				if strings.TrimSpace(body) != "" {
+					innerDS := ds.clone()
+					an.walkScript(body, &innerDS, true, depth+1)
+				}
+			} else {
+				an.HasOpaqueWrap = true
+			}
+		case syntax.Hdoc, syntax.DashHdoc:
+			// `sh <<'EOF' ... EOF` / `sh <<EOF ... EOF`: inspect literal heredoc; dynamic fails closed.
+			an.SimpleOrCDChain = false
+			if body, ok := heredocLit(r.Word, r.Hdoc); ok {
+				if strings.TrimSpace(body) != "" {
+					innerDS := ds.clone()
+					an.walkScript(body, &innerDS, true, depth+1)
+				}
+			} else {
+				an.HasOpaqueWrap = true
+			}
+		}
+	}
+}
+
+// heredocLit extracts the literal script body of a heredoc redirect. Quoted
+// delimiters (`<<'EOF'`, `<<"EOF"`, `<<\EOF`) disable outer expansion so the
+// raw body is passed straight to the inner shell parser; unquoted delimiters
+// (`<<EOF`) fail closed if any parameter/command expansion is present.
+func heredocLit(delim, hdoc *syntax.Word) (string, bool) {
+	if hdoc == nil {
+		return "", true
+	}
+	quoted := wordIsQuoted(delim)
+	var b strings.Builder
+	for _, p := range hdoc.Parts {
+		lit, ok := p.(*syntax.Lit)
+		if !ok {
+			return "", false
+		}
+		if quoted {
+			b.WriteString(lit.Value)
+		} else {
+			s, ok := unescapeDoubleQuotedLit(lit.Value)
+			if !ok {
+				return "", false
+			}
+			b.WriteString(s)
+		}
+	}
+	return b.String(), true
+}
+
+func wordIsQuoted(w *syntax.Word) bool {
+	if w == nil {
+		return false
+	}
+	for _, p := range w.Parts {
+		switch part := p.(type) {
+		case *syntax.SglQuoted, *syntax.DblQuoted:
+			return true
+		case *syntax.Lit:
+			if strings.ContainsRune(part.Value, '\\') {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasCDEnvOverride(assigns []*syntax.Assign) bool {
+	for _, a := range assigns {
+		if a == nil || a.Name == nil {
+			continue
+		}
+		switch a.Name.Value {
+		case "CDPATH", "HOME", "OLDPWD":
+			return true
+		}
+	}
+	return false
+}
+
+func candidateCDTargets(prevDirs, cdArgs []string) []string {
+	var target string
+	sawDashDash := false
+	for _, a := range cdArgs {
+		if !sawDashDash && a == "--" {
+			sawDashDash = true
+			continue
+		}
+		if !sawDashDash && strings.HasPrefix(a, "-") {
+			continue
+		}
+		target = a
+		break
+	}
+	if target == "" || strings.HasPrefix(target, "~") || strings.ContainsRune(target, '\x00') {
+		return nil
+	}
+	if filepath.IsAbs(target) {
+		return []string{filepath.ToSlash(filepath.Clean(target))}
+	}
+	if len(prevDirs) == 0 {
+		prevDirs = []string{"."}
+	}
+	var out []string
+	for _, cur := range prevDirs {
+		out = append(out, filepath.ToSlash(filepath.Clean(filepath.Join(cur, target))))
+	}
+	return dedupDirs(out)
+}
+
+func dedupDirs(dirs []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, d := range dirs {
+		if d == "" || seen[d] {
+			continue
+		}
+		seen[d] = true
+		out = append(out, d)
+		if len(out) >= maxBranchDirs {
+			break
+		}
+	}
+	return out
 }
 
 func (an *CompoundAnalysis) walkAssignSubs(assign *syntax.Assign, ds dirState, depth int) {
@@ -565,17 +868,38 @@ var wrapperValueFlags = map[string]map[string]bool{
 	"nohup":   {},
 	"setsid":  {},
 	"chrt":    {},
+	"builtin": {},
+	"exec": {
+		"-a": true,
+	},
+	"doas": {
+		"-u": true, "-C": true,
+	},
+	"runuser": {
+		"-u": true, "--user": true,
+		"-g": true, "--group": true,
+		"-G": true, "--supp-group": true,
+		"-s": true, "--shell": true,
+		"-w": true, "--whitelist-environment": true,
+		"-c": true, "--command": true,
+	},
 }
 
 // normalizeCompoundArgv strips leading wrappers one layer at a time using
 // explicit per-wrapper flag tables (handling `--`, `sudo -n`, `sudo -E`,
-// `sudo --`, `command -p`, `env KEY=VAL`, `timeout 5`, and failing closed via
-// opaque=true on `env -S` / `--split-string`).
-func normalizeCompoundArgv(argv []string) (stripped []string, opaque bool) {
+// `sudo --`, `command -p`, `builtin`, `exec`, `doas`, `runuser`, `env KEY=VAL`,
+// `timeout 5`, and failing closed via opaque=true on `env -S` / `--split-string`
+// or `runuser -c` / `--command`). When full is false (a non-literal argument
+// terminated rawArgv early) and stripping wrapper layers exhausts all literal
+// tokens, dynamicCmd=true signals that the wrapped command name itself is dynamic.
+func normalizeCompoundArgv(argv []string, full bool) (stripped []string, opaque bool, dynamicCmd bool) {
 	out := append([]string(nil), argv...)
-	for len(out) > 1 {
+	for len(out) > 0 {
 		head := basename(out[0])
 		if !leadingWrappers[head] {
+			break
+		}
+		if full && len(out) == 1 {
 			break
 		}
 		if head == "env" {
@@ -591,9 +915,25 @@ func normalizeCompoundArgv(argv []string) (stripped []string, opaque bool) {
 				}
 			}
 		}
+		if head == "runuser" {
+			// `runuser -c 'cmd'` / `--command=...` runs a shell command string -> opaque.
+			for _, tok := range out[1:] {
+				if tok == "--" || !strings.HasPrefix(tok, "-") || tok == "-" {
+					break
+				}
+				if tok == "-c" || tok == "--command" || strings.HasPrefix(tok, "--command=") ||
+					(len(tok) >= 2 && tok[0] == '-' && tok[1] != '-' && strings.ContainsRune(tok[1:], 'c')) {
+					opaque = true
+					break
+				}
+			}
+		}
 		valFlags := wrapperValueFlags[head]
 		out = out[1:]
-		for len(out) > 1 {
+		for len(out) > 0 {
+			if full && len(out) == 1 {
+				break
+			}
 			tok := out[0]
 			if tok == "--" {
 				out = out[1:]
@@ -603,25 +943,29 @@ func normalizeCompoundArgv(argv []string) (stripped []string, opaque bool) {
 				break
 			}
 			out = out[1:]
-			if flagTakesNextToken(tok, valFlags) && len(out) > 1 {
+			if flagTakesNextToken(tok, valFlags) && len(out) > 0 && (!full || len(out) > 1) {
 				out = out[1:]
 			}
 		}
 		// `env` and `sudo` allow leading KEY=VAL environment assignments before the command.
 		if head == "env" || head == "sudo" {
-			for len(out) > 1 && isEnvAssignToken(out[0]) {
+			for len(out) > 0 && (!full || len(out) > 1) && isEnvAssignToken(out[0]) {
 				out = out[1:]
 			}
 		}
 		// `timeout` and `chrt` take one positional parameter (duration / priority) before the command.
-		if (head == "timeout" || head == "chrt") && len(out) > 1 {
+		if (head == "timeout" || head == "chrt") && len(out) > 0 && (!full || len(out) > 1) {
 			out = out[1:]
+		}
+		if len(out) == 0 && !full {
+			dynamicCmd = true
+			break
 		}
 	}
 	if len(out) > 0 {
 		out[0] = basename(out[0])
 	}
-	return out, opaque
+	return out, opaque, dynamicCmd
 }
 
 func flagTakesNextToken(tok string, valFlags map[string]bool) bool {
@@ -675,7 +1019,7 @@ func parseShellWrapper(argv []string) (inner string, isWrap bool, opaque bool) {
 		joined := strings.Join(rest, " ")
 		return joined, true, strings.TrimSpace(joined) == ""
 
-	case "sh", "bash", "zsh", "dash", "ksh":
+	case "sh", "bash", "zsh", "dash", "ksh", "fish", "ash", "mksh":
 		sawC := false
 		i := 1
 		for i < len(argv) {
@@ -683,6 +1027,16 @@ func parseShellWrapper(argv []string) (inner string, isWrap bool, opaque bool) {
 			if tok == "--" || tok == "-" {
 				i++
 				break
+			}
+			if tok == "--command" {
+				if i+1 >= len(argv) {
+					return "", true, true
+				}
+				return argv[i+1], true, false
+			}
+			if strings.HasPrefix(tok, "--command=") {
+				body := strings.TrimPrefix(tok, "--command=")
+				return body, true, strings.TrimSpace(body) == ""
 			}
 			// Value-taking long and short shell options before the `-c` payload.
 			if tok == "--rcfile" || tok == "--init-file" || tok == "-o" || tok == "+o" || tok == "-O" || tok == "+O" {
@@ -724,7 +1078,7 @@ func parseShellWrapper(argv []string) (inner string, isWrap bool, opaque bool) {
 
 func isShellInterpreter(name string) bool {
 	switch basename(name) {
-	case "sh", "bash", "zsh", "dash", "ksh", "eval":
+	case "sh", "bash", "zsh", "dash", "ksh", "fish", "ash", "mksh", "eval":
 		return true
 	}
 	return false
@@ -748,12 +1102,22 @@ func isGuardrailTarget(curDir, target string) bool {
 	if !filepath.IsAbs(target) && curDir != "" && curDir != "." {
 		joined = filepath.Join(curDir, target)
 	}
-	clean := filepath.ToSlash(filepath.Clean(joined))
-	for _, protected := range []string{".git/hooks", ".git/config", ".gravity", ".mcp.json", "policy.json", "policy.yaml"} {
-		if clean == protected ||
-			strings.HasPrefix(clean, protected+"/") ||
-			strings.Contains(clean, "/"+protected+"/") ||
-			strings.HasSuffix(clean, "/"+protected) {
+	clean := strings.ToLower(filepath.ToSlash(filepath.Clean(joined)))
+	for _, seg := range strings.Split(clean, "/") {
+		if seg == ".git" || seg == ".gravity" {
+			return true
+		}
+	}
+	base := filepath.Base(clean)
+	return base == ".mcp.json" || base == "policy.json" || base == "policy.yaml"
+}
+
+func isGuardrailCommandDirs(dirs []string, argv []string) bool {
+	if len(dirs) == 0 {
+		return isGuardrailCommand(".", argv)
+	}
+	for _, d := range dirs {
+		if isGuardrailCommand(d, argv) {
 			return true
 		}
 	}
@@ -807,6 +1171,9 @@ func IsDestructiveCompound(command string) (bool, string) {
 	if !an.ParseOK {
 		return true, "unparseable"
 	}
+	if an.HasDynamicCmdName {
+		return true, "dynamic-command"
+	}
 	if an.HasOpaqueWrap {
 		return true, "opaque-shell-wrapper"
 	}
@@ -822,6 +1189,11 @@ func IsDestructiveCompound(command string) (bool, string) {
 		}
 		if name, ok := destructiveArgv(sub.Argv); ok {
 			return true, name
+		}
+		if sub.HasDynamicArgs {
+			if name, ok := destructiveDynamicArgv(sub.Argv); ok {
+				return true, name
+			}
 		}
 	}
 	return false, ""
@@ -856,12 +1228,8 @@ func isReadOnlySubCommand(sub SubCommand) bool {
 	if len(sub.RawArgv) == 0 || strings.Contains(sub.RawArgv[0], "/") {
 		return false
 	}
-	for _, arg := range sub.RawArgv[1:] {
-		for _, bad := range dangerousReadFlags {
-			if arg == bad || strings.HasPrefix(arg, bad+"=") {
-				return false
-			}
-		}
+	if hasDangerousReadFlag(sub.RawArgv[1:]) {
+		return false
 	}
 	for _, p := range readOnlyCommands {
 		if matchTokens(sub.RawArgv, p) {
@@ -875,7 +1243,11 @@ func isReadOnlySubCommand(sub SubCommand) bool {
 // using AST decomposition and per-subcommand effective directory tracking
 // (POL-1, POL-7):
 //   - Deny always wins across every sub-command (including inside &&, ||, ;, |,
-//     subshells, $(...), backticks, `sh -c`, `eval`) and effective path.
+//     subshells, control flow, $(...), backticks, `sh -c`, heredocs, `eval`)
+//     and all statically reachable effective paths.
+//   - Ask beats Allow (Deny > Ask > Allow), and matched `(Ask, true)` is
+//     returned whenever an explicit Ask rule matches or a Deny/Ask restriction
+//     cannot be ruled out due to dynamic/opaque/unparseable/escaping constructs.
 //   - Benign relative `cd <relpath>` prefixes staying inside the workspace do
 //     not trigger false Ask prompts when followed by an allowed command (e.g.
 //     `cd subdir && git status` with an `Allow: git` rule).
@@ -888,56 +1260,181 @@ func (p Policy) EvaluateCompound(a Action) (Decision, bool) {
 	}
 	an := AnalyzeCompound(a.Command)
 	if !an.ParseOK {
-		// Unparseable command: only non-command Deny/Ask rules can apply; never auto-allow.
+		// Unparseable command: non-command Deny/Ask rules apply, and any command
+		// restriction rule cannot be ruled out (fail closed as Ask, true).
 		d, m := p.evalArgv(nil, a)
 		if d == Deny {
 			return Deny, true
 		}
-		return Ask, m
+		if m && d == Ask {
+			return Ask, true
+		}
+		if p.hasAnyCommandRestriction(a) {
+			return Ask, true
+		}
+		return Ask, false
 	}
 
-	anyMatch := false
+	explicitAsk := false
 	allAllow := true
 	nonCDCount := 0
 
 	for _, sub := range an.Commands {
+		subActions := effectiveSubActions(a, sub)
 		if sub.IsCD {
-			// Check if an explicit Deny rule targets `cd` or the target directory.
-			cdAction := effectiveSubAction(a, sub)
-			if d, m := p.evalArgv(sub.Argv, cdAction); d == Deny {
-				return Deny, m
+			// Check if an explicit Deny or Ask rule targets `cd` or the target directory.
+			for _, cdAct := range subActions {
+				d, m := p.evalArgv(sub.Argv, cdAct)
+				if d == Deny {
+					return Deny, true
+				}
+				if m && d == Ask {
+					explicitAsk = true
+				}
 			}
 			continue
 		}
 		nonCDCount++
-		subAct := effectiveSubAction(a, sub)
-		d, m := p.evalArgv(sub.Argv, subAct)
-		if m {
-			anyMatch = true
+		subAllowed := true
+		for _, subAct := range subActions {
+			d, m := p.evalArgv(sub.Argv, subAct)
+			if d == Deny {
+				return Deny, true
+			}
+			if m && d == Ask {
+				explicitAsk = true
+				subAllowed = false
+			}
+			if d != Allow {
+				subAllowed = false
+			}
+			if sub.HasDynamicArgs && p.hasDynamicCommandRestriction(sub, subAct) {
+				explicitAsk = true
+				subAllowed = false
+			}
 		}
-		if d == Deny {
-			return Deny, true
-		}
-		if d != Allow {
+		if !subAllowed {
 			allAllow = false
 		}
 	}
 
+	if an.HasDynamicCmdName || an.HasOpaqueWrap {
+		if p.hasAnyCommandRestriction(a) {
+			explicitAsk = true
+		}
+	}
+	if an.HasEscapeCD {
+		if p.hasAnyPathRestriction(a) {
+			explicitAsk = true
+		}
+	}
+
 	if nonCDCount > 0 && an.SimpleOrCDChain && !an.HasDynamicCmd && !an.HasRedirect &&
-		!an.HasEscapeCD && !an.HasOpaqueWrap && !an.HasPipeToShell && !an.HasGuardrailDir && allAllow {
+		!an.HasEscapeCD && !an.HasOpaqueWrap && !an.HasPipeToShell && !an.HasGuardrailDir &&
+		!explicitAsk && allAllow {
 		return Allow, true
 	}
-	return Ask, anyMatch
+	return Ask, explicitAsk
 }
 
-func effectiveSubAction(base Action, sub SubCommand) Action {
-	out := base
-	if sub.DirSafe && sub.Dir != "" && sub.Dir != "." {
-		if out.Path == "" {
-			out.Path = sub.Dir
-		} else if !filepath.IsAbs(out.Path) {
-			out.Path = filepath.ToSlash(filepath.Clean(filepath.Join(sub.Dir, out.Path)))
+func (p Policy) hasAnyCommandRestriction(a Action) bool {
+	for _, r := range p.Rules {
+		if r.Effect != Deny && r.Effect != Ask {
+			continue
 		}
+		if len(prefixTokens(r.CommandPrefix)) == 0 {
+			continue
+		}
+		if r.Tool != "" && r.Tool != a.Tool {
+			continue
+		}
+		if r.Host != "" && r.Host != a.Host {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func (p Policy) hasAnyPathRestriction(a Action) bool {
+	for _, r := range p.Rules {
+		if r.Effect != Deny && r.Effect != Ask {
+			continue
+		}
+		if strings.TrimSpace(r.PathPrefix) == "" {
+			continue
+		}
+		if r.Tool != "" && r.Tool != a.Tool {
+			continue
+		}
+		if r.Host != "" && r.Host != a.Host {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// hasDynamicCommandRestriction reports whether any Deny or Ask rule could match
+// sub once its non-literal trailing arguments are expanded at runtime (e.g.
+// `Deny: git push` vs `git $SUB origin main` or `git -C . $SUB`).
+func (p Policy) hasDynamicCommandRestriction(sub SubCommand, a Action) bool {
+	for _, r := range p.Rules {
+		if r.Effect != Deny && r.Effect != Ask {
+			continue
+		}
+		toks := prefixTokens(r.CommandPrefix)
+		if len(toks) == 0 {
+			continue
+		}
+		if r.Tool != "" && r.Tool != a.Tool {
+			continue
+		}
+		if r.Host != "" && r.Host != a.Host {
+			continue
+		}
+		if r.PathPrefix != "" && sub.DirSafe && !pathMatches(a.Path, r.PathPrefix, true) {
+			continue
+		}
+		if len(sub.Argv) == 0 {
+			return true
+		}
+		if sub.Argv[0] != toks[0] {
+			continue
+		}
+		if len(sub.Argv) < len(toks) && matchTokens(toks, sub.Argv) {
+			return true
+		}
+		if sub.Argv[0] == "git" && len(toks) >= 2 {
+			gitSub, _ := gitSubcommand(sub.Argv[1:])
+			if gitSub == "" || gitSub == toks[1] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func effectiveSubActions(base Action, sub SubCommand) []Action {
+	dirs := sub.Dirs
+	if len(dirs) == 0 {
+		if sub.Dir != "" {
+			dirs = []string{sub.Dir}
+		} else {
+			return []Action{base}
+		}
+	}
+	out := make([]Action, 0, len(dirs))
+	for _, dir := range dirs {
+		act := base
+		if dir != "" && dir != "." {
+			if act.Path == "" {
+				act.Path = dir
+			} else if !filepath.IsAbs(act.Path) {
+				act.Path = filepath.ToSlash(filepath.Clean(filepath.Join(dir, act.Path)))
+			}
+		}
+		out = append(out, act)
 	}
 	return out
 }

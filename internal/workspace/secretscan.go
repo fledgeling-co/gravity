@@ -89,34 +89,132 @@ func SecretValues(root string, skip func(rel string, dir bool) bool) (vals []str
 }
 
 // Rehydrate makes an edit to a redacted secret file value-preserving (WS-6): in
-// the edited text, a KEY=<redacted:…> line takes the real value for that key
-// from the file on disk, so a placeholder is never written over a real value. A
-// line the agent changed to a literal value keeps the agent's value; a new key
-// keeps whatever the agent wrote. Lines that were wholly redacted (not
-// KEY=VALUE) are restored from the original by position when unchanged.
+// the edited text, a KEY=<redacted:…> line takes the real value (including all
+// lines of a multi-line quoted dotenv value) for that key from the file on disk
+// and skips its adjacent placeholder continuation lines, so inserting or
+// deleting lines above a multi-line secret never corrupts it. A line the agent
+// changed to a literal value keeps the agent's value; a new key keeps whatever
+// the agent wrote. Wholly redacted non-KEY=VALUE lines are restored from the
+// original unparsed entries rather than arbitrary shifted line indexes.
 func Rehydrate(edited, real string) string {
-	realVals := map[string]string{}
-	realLines := strings.Split(real, "\n")
-	for _, line := range realLines {
-		if eq := strings.IndexByte(line, '='); eq > 0 {
-			realVals[strings.TrimSpace(line[:eq])] = line[eq+1:]
-		}
+	type realKV struct {
+		rawValue  string
+		contLines int
 	}
-	out := strings.Split(edited, "\n")
-	for i, line := range out {
-		if !strings.Contains(line, "<redacted:") {
-			continue
-		}
-		if eq := strings.IndexByte(line, '='); eq > 0 {
-			key := strings.TrimSpace(line[:eq])
-			if v, ok := realVals[key]; ok && strings.HasPrefix(strings.TrimSpace(line[eq+1:]), "<redacted:") {
-				out[i] = line[:eq+1] + v
+	type unparsedLine struct {
+		idx  int
+		line string
+		used bool
+	}
+
+	realLines := strings.Split(real, "\n")
+	byPrefix := map[string][]realKV{}
+	byKey := map[string][]realKV{}
+	var unparsed []*unparsedLine
+	unparsedByIdx := map[int]*unparsedLine{}
+
+	for _, e := range parseDotenv(real) {
+		if !e.Parsed {
+			if e.Start >= 0 && e.Start < len(realLines) {
+				u := &unparsedLine{idx: e.Start, line: realLines[e.Start]}
+				unparsed = append(unparsed, u)
+				unparsedByIdx[e.Start] = u
 			}
 			continue
 		}
-		if strings.TrimSpace(line) == "<redacted:secret>" && i < len(realLines) {
-			out[i] = realLines[i]
+		if e.Start < 0 || e.End >= len(realLines) {
+			continue
+		}
+		origEq := strings.IndexByte(realLines[e.Start], '=')
+		if origEq <= 0 {
+			continue
+		}
+		parts := make([]string, 0, e.End-e.Start+1)
+		parts = append(parts, realLines[e.Start][origEq+1:])
+		for j := e.Start + 1; j <= e.End; j++ {
+			parts = append(parts, realLines[j])
+		}
+		kv := realKV{
+			rawValue:  strings.Join(parts, "\n"),
+			contLines: e.End - e.Start,
+		}
+		pref := strings.TrimSpace(e.Prefix)
+		byPrefix[pref] = append(byPrefix[pref], kv)
+		if e.Key != "" && e.Key != pref {
+			byKey[e.Key] = append(byKey[e.Key], kv)
 		}
 	}
-	return strings.Join(out, "\n")
+
+	prefCursor := map[string]int{}
+	keyCursor := map[string]int{}
+	lookupKV := func(prefix, bareKey string) (realKV, bool) {
+		if list := byPrefix[prefix]; len(list) > 0 {
+			idx := prefCursor[prefix]
+			if idx >= len(list) {
+				idx = len(list) - 1
+			} else {
+				prefCursor[prefix] = idx + 1
+			}
+			return list[idx], true
+		}
+		if list := byKey[bareKey]; len(list) > 0 {
+			idx := keyCursor[bareKey]
+			if idx >= len(list) {
+				idx = len(list) - 1
+			} else {
+				keyCursor[bareKey] = idx + 1
+			}
+			return list[idx], true
+		}
+		return realKV{}, false
+	}
+
+	editedLines := strings.Split(edited, "\n")
+	res := make([]string, 0, len(editedLines))
+	for i := 0; i < len(editedLines); i++ {
+		line := editedLines[i]
+		if !strings.Contains(line, "<redacted:") {
+			res = append(res, line)
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "#") {
+			if eq := strings.IndexByte(line, '='); eq > 0 && strings.HasPrefix(strings.TrimSpace(line[eq+1:]), "<redacted:") {
+				prefix := strings.TrimSpace(line[:eq])
+				bareKey := strings.TrimSpace(strings.TrimPrefix(prefix, "export "))
+				if kv, ok := lookupKV(prefix, bareKey); ok {
+					res = append(res, line[:eq+1]+kv.rawValue)
+					// Skip adjacent placeholder continuation lines emitted for this multi-line entry.
+					for skipped := 0; skipped < kv.contLines && i+1 < len(editedLines); skipped++ {
+						if strings.TrimSpace(editedLines[i+1]) != "<redacted:secret>" {
+							break
+						}
+						i++
+					}
+					continue
+				}
+			}
+		}
+		if trimmed == "<redacted:secret>" {
+			if u, ok := unparsedByIdx[i]; ok && !u.used {
+				u.used = true
+				res = append(res, u.line)
+				continue
+			}
+			restored := false
+			for _, u := range unparsed {
+				if !u.used {
+					u.used = true
+					res = append(res, u.line)
+					restored = true
+					break
+				}
+			}
+			if restored {
+				continue
+			}
+		}
+		res = append(res, line)
+	}
+	return strings.Join(res, "\n")
 }

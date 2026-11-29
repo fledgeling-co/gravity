@@ -9,12 +9,17 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 // framingTagRe matches an opening or closing framing tag in any case and with
 // optional whitespace, so a variant like `< pasted_content` or `</SYSTEM_NOTE`
 // cannot evade neutralisation.
-var framingTagRe = regexp.MustCompile(`(?i)<\s*/?\s*(pasted_content|user_request|system_note|untrusted_context)`)
+var framingTagRe = regexp.MustCompile(`(?i)<\s*/?\s*(pasted_content|user_request|system_note|untrusted_context|persistent_memory)`)
+
+// validTagRe restricts Wrap framing tag names to plain XML-safe identifiers so
+// callers cannot inject attributes or malformed delimiters into the wrapper.
+var validTagRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 
 // Neutralize defuses any framing tag inside text by escaping its opening angle
 // bracket, matching case- and whitespace-insensitively. General '<' in the text
@@ -22,6 +27,17 @@ var framingTagRe = regexp.MustCompile(`(?i)<\s*/?\s*(pasted_content|user_request
 // framing-tag name.
 func Neutralize(text string) string {
 	return framingTagRe.ReplaceAllStringFunc(text, func(m string) string {
+		return "&lt;" + m[1:]
+	})
+}
+
+func neutralizeDynamicTag(text, tag string) string {
+	switch strings.ToLower(tag) {
+	case "pasted_content", "user_request", "system_note", "untrusted_context", "persistent_memory":
+		return text // already covered by framingTagRe
+	}
+	re := regexp.MustCompile(`(?i)<\s*/?\s*` + regexp.QuoteMeta(tag))
+	return re.ReplaceAllStringFunc(text, func(m string) string {
 		return "&lt;" + m[1:]
 	})
 }
@@ -37,11 +53,16 @@ func RandomID() (string, error) {
 }
 
 // Wrap wraps text in <tag id="nonce"> … </tag id="nonce"> with the text
-// neutralised, so only the closing tag bearing the matching id ends the block.
+// neutralised (for both standard framing tags and tag itself), so only the
+// closing tag bearing the matching id ends the block.
 func Wrap(tag, text string) (string, error) {
+	if !validTagRe.MatchString(tag) {
+		return "", fmt.Errorf("untrusted: invalid framing tag %q", tag)
+	}
 	id, err := RandomID()
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("<%s id=%q>\n%s\n</%s id=%q>", tag, id, Neutralize(text), tag, id), nil
+	safe := neutralizeDynamicTag(Neutralize(text), tag)
+	return fmt.Sprintf("<%s id=%q>\n%s\n</%s id=%q>", tag, id, safe, tag, id), nil
 }

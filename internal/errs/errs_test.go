@@ -3,10 +3,14 @@ package errs
 import (
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"testing"
 )
 
@@ -247,5 +251,86 @@ func TestWave12ErrorReasonsCatalogued(t *testing.T) {
 		if meaning == "" || fix == "" {
 			t.Errorf("reason %q has empty meaning or fix", reason)
 		}
+	}
+}
+
+// ERR-3 / ERR-5: every Reason* constant declared in catalogue.go must have a
+// catalogue entry (and vice versa), so an uncatalogued constant can never slip
+// past the tautological Reasons()-only check.
+func TestAllDeclaredReasonsInCatalogue(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "catalogue.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse catalogue.go: %v", err)
+	}
+	var declared []string
+	for _, decl := range f.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range vs.Names {
+				if len(name.Name) < len("Reason") || name.Name[:len("Reason")] != "Reason" {
+					continue
+				}
+				if i >= len(vs.Values) {
+					t.Errorf("constant %s has no explicit literal value", name.Name)
+					continue
+				}
+				bl, ok := vs.Values[i].(*ast.BasicLit)
+				if !ok || bl.Kind != token.STRING {
+					t.Errorf("constant %s is not a string literal", name.Name)
+					continue
+				}
+				val, uerr := strconv.Unquote(bl.Value)
+				if uerr != nil {
+					t.Errorf("unquote %s: %v", name.Name, uerr)
+					continue
+				}
+				declared = append(declared, val)
+				code, meaning, fix, exists := Catalogue(Reason(val))
+				if !exists {
+					t.Errorf("declared constant %s (%q) is missing from catalogue", name.Name, val)
+					continue
+				}
+				if code == "" || meaning == "" || fix == "" {
+					t.Errorf("declared constant %s (%q) has incomplete catalogue entry: code=%q meaning=%q fix=%q", name.Name, val, code, meaning, fix)
+				}
+			}
+		}
+	}
+	if len(declared) == 0 {
+		t.Fatal("parsed zero Reason* constants from catalogue.go")
+	}
+	sort.Strings(declared)
+	var catalogued []string
+	for _, r := range Reasons() {
+		catalogued = append(catalogued, string(r))
+	}
+	if !equal(declared, catalogued) {
+		t.Errorf("declared Reason* constants and catalogue keys disagree:\n  declared:   %v\n  catalogued: %v", declared, catalogued)
+	}
+}
+
+// ERR-3 / ERR-4: TOS_VIOLATION resolves to PERMISSION_DENIED with a non-empty Fix.
+func TestParseAIPMapsTOSViolation(t *testing.T) {
+	body := []byte(`{"error":{"code":403,"message":"account disabled","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"TOS_VIOLATION","domain":"googleapis.com"}]}}`)
+	e := ParseAIP(body)
+	if e == nil {
+		t.Fatal("expected parsed error")
+	}
+	if e.Reason != ReasonTOSViolation {
+		t.Errorf("reason = %q, want %q", e.Reason, ReasonTOSViolation)
+	}
+	if e.Code != CodePermissionDenied {
+		t.Errorf("code = %q, want %q", e.Code, CodePermissionDenied)
+	}
+	if e.Fix() == "" {
+		t.Error("TOS_VIOLATION Fix() must not be empty")
 	}
 }

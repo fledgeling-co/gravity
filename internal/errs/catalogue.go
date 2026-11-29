@@ -104,6 +104,11 @@ var catalogue = map[Reason]entry{
 		Meaning: "the subscription sign-in has expired and could not be refreshed",
 		Fix:     "run gty auth login to sign in again, or switch to a metered key with gty auth switch",
 	},
+	ReasonTOSViolation: {
+		Code:    CodePermissionDenied,
+		Meaning: "the subscription account was disabled by the backend for a terms-of-service violation",
+		Fix:     "appeal the suspension, or switch to another account or metered key with gty auth switch",
+	},
 	ReasonBudgetExhausted: {
 		Code:    CodeResourceExhausted,
 		Meaning: "the run reached its configured token or dollar budget",
