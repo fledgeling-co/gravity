@@ -1,7 +1,6 @@
 package ext
 
 import (
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -17,10 +16,10 @@ import (
 )
 
 // Harness migration engine (EXT-13): `gty migrate <agy|claude|codex>
-// [--scope repo|user] [--apply]`. Dry-run computes an exact migration plan
-// without touching disk; `--apply` executes instruction file, skill, and
-// deduplicated MCP server migrations with automatic timestamped `.bak` backups
-// and zero secret copying (SEC-1, SEC-2).
+// [--scope repo|user] [--apply]`. Dry-run computes and validates an exact
+// migration plan without touching disk; `--apply` executes instruction file,
+// skill, and deduplicated MCP server migrations with automatic timestamped
+// `.bak` backups and zero secret copying (SEC-1, SEC-2).
 
 // MigrateAction describes one planned or applied migration step.
 type MigrateAction struct {
@@ -81,6 +80,19 @@ func (p MigratePlan) Format() string {
 	return b.String()
 }
 
+type plannedFileWrite struct {
+	dest   string
+	data   []byte
+	backup bool
+}
+
+type plannedMCPWrite struct {
+	dest        string
+	destExists  bool
+	existingCfg *mcp.Config
+	added       []mcp.ServerConfig
+}
+
 // MigrateApply plans (apply=false) or applies (apply=true) migration from
 // source ("agy", "claude", or "codex") into Gravity for scope ("user" or "repo").
 // Existing destination files are backed up with timestamped `.bak.<ts>` files
@@ -123,7 +135,7 @@ func migrateApplyAt(source, scope, cwd, home string, apply bool, now time.Time) 
 	var destInstr, destSkillsDir, destMCP string
 	var dirPerm, filePerm os.FileMode
 	if sc == "user" {
-		gRoot := filepath.Join(home, ".config", "gravity")
+		gRoot := gravityConfigDir(home)
 		destInstr = filepath.Join(gRoot, "GEMINI.md")
 		destSkillsDir = filepath.Join(gRoot, "skills")
 		destMCP = filepath.Join(gRoot, "mcp.json")
@@ -138,27 +150,79 @@ func migrateApplyAt(source, scope, cwd, home string, apply bool, now time.Time) 
 	srcInstrFiles, srcSkillDirs, srcMCPFiles := sourceLocations(src, sc, cwd, home)
 
 	repoBoundary := ""
+	mcpScope := mcp.ScopeUser
 	if sc == "repo" {
 		repoBoundary = cwd
+		mcpScope = mcp.ScopeProject
 	}
 
-	// 1. Instruction files
-	if err := migrateInstructions(&plan, srcInstrFiles, destInstr, repoBoundary, dirPerm, filePerm, apply, now); err != nil {
+	// Phase 1: plan and validate ALL items (including destination symlink
+	// containment and mcp.ValidateServerConfig) BEFORE writing any files or
+	// backups to disk.
+	instrWrite, err := planInstructions(&plan, srcInstrFiles, destInstr, repoBoundary)
+	if err != nil {
 		return plan, err
 	}
-
-	// 2. Skills
-	if err := migrateSkills(&plan, srcSkillDirs, destSkillsDir, repoBoundary, dirPerm, filePerm, apply, now); err != nil {
+	skillWrites, err := planSkills(&plan, srcSkillDirs, destSkillsDir, repoBoundary)
+	if err != nil {
 		return plan, err
 	}
-
-	// 3. Deduplicated MCP servers (zero secret copying)
-	if err := migrateMCP(&plan, srcMCPFiles, destMCP, repoBoundary, apply, now); err != nil {
+	mcpWrite, err := planMCP(&plan, srcMCPFiles, destMCP, repoBoundary, mcpScope)
+	if err != nil {
 		return plan, err
 	}
 
 	sort.Strings(plan.SecretsSkipped)
+	if !apply {
+		return plan, nil
+	}
+
+	// Phase 2: apply validated writes atomically with timestamped backups.
+	if instrWrite != nil {
+		if err := applyFileWrite(&plan, *instrWrite, repoBoundary, dirPerm, filePerm, now); err != nil {
+			return plan, err
+		}
+	}
+	for _, sw := range skillWrites {
+		if err := applyFileWrite(&plan, sw, repoBoundary, dirPerm, filePerm, now); err != nil {
+			return plan, err
+		}
+	}
+	if mcpWrite != nil && len(mcpWrite.added) > 0 {
+		if err := verifyDestContained(repoBoundary, mcpWrite.dest); err != nil {
+			return plan, err
+		}
+		if mcpWrite.destExists {
+			bak, err := backupFile(mcpWrite.dest, now, 0o600)
+			if err != nil {
+				return plan, err
+			}
+			plan.Backups = append(plan.Backups, bak)
+		}
+		for _, srv := range mcpWrite.added {
+			if err := mcpWrite.existingCfg.AddServer(srv); err != nil {
+				return plan, fmt.Errorf("add migrated MCP server %q: %w", srv.Name, err)
+			}
+		}
+		if err := mcpWrite.existingCfg.Save(mcpWrite.dest); err != nil {
+			return plan, err
+		}
+	}
 	return plan, nil
+}
+
+func applyFileWrite(plan *MigratePlan, fw plannedFileWrite, boundary string, dirPerm, filePerm os.FileMode, now time.Time) error {
+	if err := verifyDestContained(boundary, fw.dest); err != nil {
+		return err
+	}
+	if fw.backup {
+		bak, err := backupFile(fw.dest, now, filePerm)
+		if err != nil {
+			return err
+		}
+		plan.Backups = append(plan.Backups, bak)
+	}
+	return writeFileAtomic(fw.dest, fw.data, dirPerm, filePerm)
 }
 
 func sourceLocations(source, scope, cwd, home string) (instrFiles, skillDirs, mcpFiles []string) {
@@ -237,7 +301,7 @@ func sourceLocations(source, scope, cwd, home string) (instrFiles, skillDirs, mc
 	return instrFiles, skillDirs, mcpFiles
 }
 
-func migrateInstructions(plan *MigratePlan, srcFiles []string, dest, boundary string, dirPerm, filePerm os.FileMode, apply bool, now time.Time) error {
+func planInstructions(plan *MigratePlan, srcFiles []string, dest, boundary string) (*plannedFileWrite, error) {
 	destClean := filepath.Clean(dest)
 	boundaryReal := evalPathReal(boundary)
 	var parts []string
@@ -277,7 +341,7 @@ func migrateInstructions(plan *MigratePlan, srcFiles []string, dest, boundary st
 		}
 		raw, err := os.ReadFile(real)
 		if err != nil {
-			return fmt.Errorf("read instruction file %s: %w", srcClean, err)
+			return nil, fmt.Errorf("read instruction file %s: %w", srcClean, err)
 		}
 		text := string(raw)
 		if redact.Matches(text) {
@@ -288,7 +352,10 @@ func migrateInstructions(plan *MigratePlan, srcFiles []string, dest, boundary st
 		parts = append(parts, strings.TrimRight(text, "\n"))
 	}
 	if len(parts) == 0 {
-		return nil
+		return nil, nil
+	}
+	if err := verifyDestContained(boundary, destClean); err != nil {
+		return nil, err
 	}
 
 	merged := strings.Join(parts, "\n\n") + "\n"
@@ -306,31 +373,15 @@ func migrateInstructions(plan *MigratePlan, srcFiles []string, dest, boundary st
 		WillBackup: exists,
 		Detail:     fmt.Sprintf("%d byte(s)", len(merged)),
 	})
-
-	if !apply {
-		return nil
-	}
-	if exists {
-		bak, err := backupFile(destClean, now, filePerm)
-		if err != nil {
-			return err
-		}
-		plan.Backups = append(plan.Backups, bak)
-	}
-	return writeFileAtomic(destClean, []byte(merged), dirPerm, filePerm)
+	return &plannedFileWrite{dest: destClean, data: []byte(merged), backup: exists}, nil
 }
 
-func migrateSkills(plan *MigratePlan, srcDirs []string, destRoot, boundary string, dirPerm, filePerm os.FileMode, apply bool, now time.Time) error {
+func planSkills(plan *MigratePlan, srcDirs []string, destRoot, boundary string) ([]plannedFileWrite, error) {
 	destRootClean := filepath.Clean(destRoot)
 	seenSkill := map[string]bool{}
+	boundaryReal := evalPathReal(boundary)
 
-	boundaryReal := boundary
-	if boundary != "" {
-		if br, err := filepath.EvalSymlinks(boundary); err == nil {
-			boundaryReal = br
-		}
-	}
-
+	var writes []plannedFileWrite
 	for _, dir := range srcDirs {
 		dirClean := filepath.Clean(dir)
 		if dirClean == destRootClean {
@@ -346,19 +397,30 @@ func migrateSkills(plan *MigratePlan, srcDirs []string, destRoot, boundary strin
 				continue
 			}
 			skillSrc := filepath.Join(dirClean, name)
-			// In repo scope, refuse top-level skill symlinks escaping the repository.
-			if boundaryReal != "" {
-				if real, rerr := filepath.EvalSymlinks(skillSrc); rerr != nil || !pathWithin(boundaryReal, real) {
-					continue
-				}
+			skillReal, rerr := filepath.EvalSymlinks(skillSrc)
+			if rerr != nil {
+				continue
 			}
-			// Resolve symlink if skill entry is a symlink; skip broken or non-dir.
-			fi, err := os.Stat(skillSrc)
+			// In repo scope, refuse top-level skill symlinks escaping the repository.
+			if boundaryReal != "" && !pathWithin(boundaryReal, skillReal) {
+				continue
+			}
+			fi, err := os.Stat(skillReal)
 			if err != nil || !fi.IsDir() {
 				continue
 			}
 			mdPath := filepath.Join(skillSrc, "SKILL.md")
-			if mfi, err := os.Stat(mdPath); err != nil || mfi.IsDir() {
+			mdReal, merr := filepath.EvalSymlinks(mdPath)
+			if merr != nil {
+				continue
+			}
+			if !pathWithin(skillReal, mdReal) {
+				continue
+			}
+			if boundaryReal != "" && !pathWithin(boundaryReal, mdReal) {
+				continue
+			}
+			if mfi, err := os.Stat(mdReal); err != nil || mfi.IsDir() {
 				continue
 			}
 
@@ -366,6 +428,9 @@ func migrateSkills(plan *MigratePlan, srcDirs []string, destRoot, boundary strin
 			skillDest := filepath.Join(destRootClean, name)
 			if !pathWithin(destRootClean, skillDest) {
 				continue
+			}
+			if err := verifyDestContained(boundary, skillDest); err != nil {
+				return nil, err
 			}
 			exists := fileExists(filepath.Join(skillDest, "SKILL.md"))
 			op := "create"
@@ -381,22 +446,20 @@ func migrateSkills(plan *MigratePlan, srcDirs []string, destRoot, boundary strin
 				WillBackup: exists,
 			})
 
-			// Always inspect files (even on dry-run) so secret skips are reported accurately.
-			if err := copySkillDir(plan, name, skillSrc, skillDest, dirPerm, filePerm, apply, now); err != nil {
-				return err
+			sw, err := collectSkillWrites(plan, name, skillReal, skillDest, boundary)
+			if err != nil {
+				return nil, err
 			}
+			writes = append(writes, sw...)
 		}
 	}
 	sort.Strings(plan.Skills)
-	return nil
+	return writes, nil
 }
 
-func copySkillDir(plan *MigratePlan, skillName, srcDir, destDir string, dirPerm, filePerm os.FileMode, apply bool, now time.Time) error {
-	srcReal := srcDir
-	if r, err := filepath.EvalSymlinks(srcDir); err == nil {
-		srcReal = r
-	}
-	return filepath.WalkDir(srcReal, func(path string, d fs.DirEntry, err error) error {
+func collectSkillWrites(plan *MigratePlan, skillName, srcReal, destDir, boundary string) ([]plannedFileWrite, error) {
+	var writes []plannedFileWrite
+	err := filepath.WalkDir(srcReal, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -433,38 +496,24 @@ func copySkillDir(plan *MigratePlan, skillName, srcDir, destDir string, dirPerm,
 			data = []byte(redact.Redact(string(data)))
 			plan.SecretsSkipped = append(plan.SecretsSkipped, fmt.Sprintf("skill:%s/%s:secret-redacted", skillName, filepath.ToSlash(rel)))
 		}
-		if !apply {
-			return nil
-		}
 		targetPath := filepath.Join(destDir, rel)
 		if !pathWithin(destDir, targetPath) {
 			return fmt.Errorf("skill path %q escapes destination", rel)
 		}
-		if fileExists(targetPath) {
-			bak, err := backupFile(targetPath, now, filePerm)
-			if err != nil {
-				return err
-			}
-			plan.Backups = append(plan.Backups, bak)
+		if err := verifyDestContained(boundary, targetPath); err != nil {
+			return err
 		}
-		return writeFileAtomic(targetPath, data, dirPerm, filePerm)
+		writes = append(writes, plannedFileWrite{
+			dest:   targetPath,
+			data:   data,
+			backup: fileExists(targetPath),
+		})
+		return nil
 	})
+	return writes, err
 }
 
-func migrateMCP(plan *MigratePlan, srcFiles []string, destMCP, boundary string, apply bool, now time.Time) error {
-	existingCfg, err := mcp.LoadConfig(destMCP)
-	if err != nil {
-		return fmt.Errorf("load existing MCP config %s: %w", destMCP, err)
-	}
-	seenName := map[string]bool{}
-	seenEndpoint := map[string]bool{}
-	for _, s := range existingCfg.Servers {
-		seenName[s.Name] = true
-		for _, k := range serverDedupKeys(s) {
-			seenEndpoint[k] = true
-		}
-	}
-
+func planMCP(plan *MigratePlan, srcFiles []string, destMCP, boundary, mcpScope string) (*plannedMCPWrite, error) {
 	boundaryReal := evalPathReal(boundary)
 	var candidates []mcp.ServerConfig
 	for _, path := range srcFiles {
@@ -479,31 +528,56 @@ func migrateMCP(plan *MigratePlan, srcFiles []string, destMCP, boundary string, 
 		if err != nil || fi.IsDir() {
 			continue
 		}
+		raw, err := os.ReadFile(real)
+		if err != nil {
+			return nil, fmt.Errorf("read MCP config %s: %w", path, err)
+		}
 		var parsed []mcp.ServerConfig
 		var perr error
 		if strings.HasSuffix(strings.ToLower(path), ".toml") {
-			parsed, perr = parseCodexTOMLMCP(real, plan)
+			parsed, perr = mcp.ParseCodexTOML(raw)
 		} else {
-			parsed, perr = parseJSONMCPFile(real, plan)
+			parsed, perr = mcp.ParseMCPConfigJSON(raw)
 		}
 		if perr != nil {
-			continue
+			return nil, fmt.Errorf("parse MCP config %s: %w", path, perr)
 		}
-		candidates = append(candidates, parsed...)
+		for _, srv := range parsed {
+			if sanitized, ok := sanitizeMigratedServer(srv, mcpScope, plan); ok {
+				candidates = append(candidates, sanitized)
+			}
+		}
+	}
+
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	if err := verifyDestContained(boundary, destMCP); err != nil {
+		return nil, err
+	}
+
+	existingCfg, err := mcp.LoadConfig(destMCP)
+	if err != nil {
+		return nil, fmt.Errorf("load existing MCP config %s: %w", destMCP, err)
+	}
+	seenName := map[string]bool{}
+	seenEndpoint := map[string]bool{}
+	for _, s := range existingCfg.Servers {
+		seenName[s.Name] = true
+		if k := mcp.DedupTargetKey(s); k != "" {
+			seenEndpoint[k] = true
+		}
 	}
 
 	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].Name < candidates[j].Name })
 
 	destExists := fileExists(destMCP)
+	var added []mcp.ServerConfig
 	for _, srv := range candidates {
 		dup := seenName[srv.Name]
-		if !dup {
-			for _, k := range serverDedupKeys(srv) {
-				if seenEndpoint[k] {
-					dup = true
-					break
-				}
-			}
+		tk := mcp.DedupTargetKey(srv)
+		if !dup && tk != "" && seenEndpoint[tk] {
+			dup = true
 		}
 		if dup {
 			plan.MCPDeduped = append(plan.MCPDeduped, srv.Name)
@@ -516,10 +590,15 @@ func migrateMCP(plan *MigratePlan, srcFiles []string, destMCP, boundary string, 
 			})
 			continue
 		}
-		seenName[srv.Name] = true
-		for _, k := range serverDedupKeys(srv) {
-			seenEndpoint[k] = true
+		// Validate every server during planning/dry-run before any disk writes occur.
+		if err := mcp.ValidateServerConfig(srv); err != nil {
+			return nil, fmt.Errorf("invalid migrated MCP server %q: %w", srv.Name, err)
 		}
+		seenName[srv.Name] = true
+		if tk != "" {
+			seenEndpoint[tk] = true
+		}
+		added = append(added, srv)
 		plan.MCPAdded = append(plan.MCPAdded, srv)
 		op := "create"
 		if destExists {
@@ -535,344 +614,92 @@ func migrateMCP(plan *MigratePlan, srcFiles []string, destMCP, boundary string, 
 		})
 	}
 
-	if !apply || len(plan.MCPAdded) == 0 {
-		return nil
-	}
-	if destExists {
-		bak, err := backupFile(destMCP, now, 0o600)
-		if err != nil {
-			return err
-		}
-		plan.Backups = append(plan.Backups, bak)
-	}
-	for _, srv := range plan.MCPAdded {
-		if err := existingCfg.AddServer(srv); err != nil {
-			return fmt.Errorf("add migrated MCP server %q: %w", srv.Name, err)
-		}
-	}
-	return existingCfg.Save(destMCP)
+	return &plannedMCPWrite{
+		dest:        destMCP,
+		destExists:  destExists,
+		existingCfg: existingCfg,
+		added:       added,
+	}, nil
 }
 
-func serverDedupKeys(s mcp.ServerConfig) []string {
-	var keys []string
-	if s.Command != "" {
-		// Key stdio servers by their exact (command, args) tuple so distinct
-		// `npx`/`uvx` servers sharing the same launcher command are never
-		// falsely deduplicated against each other.
-		tuple := make([]string, 0, 1+len(s.Args))
-		tuple = append(tuple, s.Command)
-		tuple = append(tuple, s.Args...)
-		keys = append(keys, "stdio:"+strings.Join(tuple, "\x00"))
+// sanitizeMigratedServer scrubs raw credentials from a parsed external MCP
+// server config while preserving safe `${ENV_VAR}` / `keyring:<entry>` headers
+// and env references, scope, and disabled state. Unlike `mcp.PlanImport`,
+// secret-bearing URLs and command args are redacted in place rather than
+// dropping the whole server so users keep the migrated server skeleton.
+func sanitizeMigratedServer(srv mcp.ServerConfig, scope string, plan *MigratePlan) (mcp.ServerConfig, bool) {
+	srv.Name = strings.TrimSpace(srv.Name)
+	if srv.Name == "" {
+		return mcp.ServerConfig{}, false
 	}
-	if s.URL != "" {
-		keys = append(keys, "http:"+strings.TrimRight(s.URL, "/"))
-	}
-	return keys
-}
+	srv.Scope = scope
 
-func evalPathReal(p string) string {
-	if p == "" {
-		return ""
-	}
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
-	}
-	if abs, err := filepath.Abs(p); err == nil {
-		return abs
-	}
-	return filepath.Clean(p)
-}
-
-func parseJSONMCPFile(path string, plan *MigratePlan) ([]mcp.ServerConfig, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var root map[string]any
-	if err := json.Unmarshal(data, &root); err != nil {
-		return nil, err
-	}
-	var out []mcp.ServerConfig
-
-	// Format A: {"mcpServers": {"name": {...}}}
-	if rawMap, ok := root["mcpServers"].(map[string]any); ok {
-		names := make([]string, 0, len(rawMap))
-		for n := range rawMap {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			entry, ok := rawMap[name].(map[string]any)
-			if !ok {
-				continue
-			}
-			if srv, ok := buildSanitizedServer(name, entry, plan); ok {
-				out = append(out, srv)
-			}
-		}
-	}
-
-	// Format B: {"servers": [{"name": ..., "transport": ...}]}
-	if rawList, ok := root["servers"].([]any); ok {
-		for _, item := range rawList {
-			entry, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			name, _ := entry["name"].(string)
-			if name == "" {
-				continue
-			}
-			if srv, ok := buildSanitizedServer(name, entry, plan); ok {
-				out = append(out, srv)
-			}
-		}
-	}
-	return out, nil
-}
-
-func buildSanitizedServer(name string, entry map[string]any, plan *MigratePlan) (mcp.ServerConfig, bool) {
-	srv := mcp.ServerConfig{Name: name}
-	if cmd, ok := entry["command"].(string); ok && strings.TrimSpace(cmd) != "" {
-		srv.Transport = mcp.Stdio
-		srv.Command = strings.TrimSpace(cmd)
-		if rawArgs, ok := entry["args"].([]any); ok {
-			for _, a := range rawArgs {
-				s := fmt.Sprint(a)
-				if redact.Matches(s) {
-					s = redact.Redact(s)
-					plan.SecretsSkipped = append(plan.SecretsSkipped, "mcp:"+name+".args")
-				}
-				srv.Args = append(srv.Args, s)
-			}
-		}
-	} else {
-		rawURL := ""
-		for _, k := range []string{"url", "serverUrl", "httpUrl"} {
-			if u, ok := entry[k].(string); ok && strings.TrimSpace(u) != "" {
-				rawURL = strings.TrimSpace(u)
-				break
-			}
-		}
-		if rawURL == "" {
+	switch srv.Transport {
+	case mcp.Stdio:
+		srv.Command = strings.TrimSpace(srv.Command)
+		if srv.Command == "" {
 			return mcp.ServerConfig{}, false
 		}
-		srv.Transport = mcp.HTTP
-		srv.URL = sanitizeServerURL(name, rawURL, plan)
+		if len(srv.Args) > 0 {
+			cleanArgs := make([]string, 0, len(srv.Args))
+			redactedArg := false
+			for _, a := range srv.Args {
+				if redact.Matches(a) {
+					a = redact.Redact(a)
+					redactedArg = true
+				}
+				cleanArgs = append(cleanArgs, a)
+			}
+			if redactedArg {
+				plan.SecretsSkipped = append(plan.SecretsSkipped, "mcp:"+srv.Name+".args")
+			}
+			srv.Args = cleanArgs
+		}
+	case mcp.HTTP:
+		srv.URL = strings.TrimSpace(srv.URL)
+		if srv.URL == "" {
+			return mcp.ServerConfig{}, false
+		}
+		srv.URL = sanitizeServerURL(srv.Name, srv.URL, plan)
+	default:
+		return mcp.ServerConfig{}, false
 	}
 
-	if rawEnv, ok := entry["env"].(map[string]any); ok && len(rawEnv) > 0 {
-		cleanEnv := sanitizeServerEnv(name, rawEnv, plan)
-		if len(cleanEnv) > 0 {
+	if len(srv.Env) > 0 {
+		cleanEnv := sanitizeServerEnv(srv.Name, srv.Env, plan)
+		if len(cleanEnv) == 0 {
+			srv.Env = nil
+		} else {
 			srv.Env = cleanEnv
 		}
 	}
 
-	// Never copy literal HTTP headers carrying secrets.
-	if rawHeaders, ok := entry["headers"].(map[string]any); ok {
-		for k, v := range rawHeaders {
-			val := fmt.Sprint(v)
-			if !isSecretRef(val) && (looksLikeSecretKey(k) || redact.Matches(val)) {
-				plan.SecretsSkipped = append(plan.SecretsSkipped, "mcp:"+name+".header."+k)
+	if len(srv.Headers) > 0 {
+		cleanHeaders := map[string]string{}
+		hkeys := make([]string, 0, len(srv.Headers))
+		for k := range srv.Headers {
+			hkeys = append(hkeys, k)
+		}
+		sort.Strings(hkeys)
+		for _, k := range hkeys {
+			val := srv.Headers[k]
+			if mcp.ValidateHeaderName(k) == nil && mcp.ValidateHeaderValue(k, val) == nil {
+				cleanHeaders[k] = val
+				continue
 			}
+			plan.SecretsSkipped = append(plan.SecretsSkipped, "mcp:"+srv.Name+".header."+k)
+		}
+		if len(cleanHeaders) == 0 {
+			srv.Headers = nil
+		} else {
+			srv.Headers = cleanHeaders
 		}
 	}
 
 	return srv, true
 }
 
-// parseCodexTOMLMCP parses `[mcp_servers.<name>]` and `[mcp_servers.<name>.env]`
-// blocks from Codex's config.toml without external TOML dependencies.
-func parseCodexTOMLMCP(path string, plan *MigratePlan) ([]mcp.ServerConfig, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	type rawEntry struct {
-		command string
-		args    []string
-		url     string
-		env     map[string]any
-		headers map[string]any
-	}
-	entries := map[string]*rawEntry{}
-	get := func(name string) *rawEntry {
-		if e, ok := entries[name]; ok {
-			return e
-		}
-		e := &rawEntry{env: map[string]any{}, headers: map[string]any{}}
-		entries[name] = e
-		return e
-	}
-
-	var curName, curSub string
-	for _, rawLine := range strings.Split(string(data), "\n") {
-		line := strings.TrimSpace(stripTOMLComment(rawLine))
-		if line == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			section := strings.TrimSpace(line[1 : len(line)-1])
-			curName, curSub = "", ""
-			if strings.HasPrefix(section, "mcp_servers.") {
-				rest := strings.TrimPrefix(section, "mcp_servers.")
-				parts := splitTOMLPath(rest)
-				if len(parts) == 1 {
-					curName = parts[0]
-				} else if len(parts) == 2 && (parts[1] == "env" || parts[1] == "http_headers" || parts[1] == "headers") {
-					curName, curSub = parts[0], parts[1]
-				}
-			}
-			continue
-		}
-		if curName == "" {
-			continue
-		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		k = strings.Trim(strings.TrimSpace(k), `"'`)
-		v = strings.TrimSpace(v)
-		e := get(curName)
-		switch curSub {
-		case "env":
-			e.env[k] = unquoteTOMLString(v)
-		case "http_headers", "headers":
-			e.headers[k] = unquoteTOMLString(v)
-		default:
-			switch k {
-			case "command":
-				e.command = unquoteTOMLString(v)
-			case "url":
-				e.url = unquoteTOMLString(v)
-			case "args":
-				e.args = parseTOMLStringArray(v)
-			case "bearer_token_env_var":
-				// Safe env-var name reference, not a secret.
-			}
-		}
-	}
-
-	names := make([]string, 0, len(entries))
-	for n := range entries {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	var out []mcp.ServerConfig
-	for _, name := range names {
-		e := entries[name]
-		raw := map[string]any{
-			"command": e.command,
-			"url":     e.url,
-			"env":     e.env,
-			"headers": e.headers,
-		}
-		if len(e.args) > 0 {
-			anyArgs := make([]any, len(e.args))
-			for i, a := range e.args {
-				anyArgs[i] = a
-			}
-			raw["args"] = anyArgs
-		}
-		if srv, ok := buildSanitizedServer(name, raw, plan); ok {
-			out = append(out, srv)
-		}
-	}
-	return out, nil
-}
-
-func stripTOMLComment(line string) string {
-	inSingle, inDouble, esc := false, false, false
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		if esc {
-			esc = false
-			continue
-		}
-		if c == '\\' && inDouble {
-			esc = true
-			continue
-		}
-		if c == '\'' && !inDouble {
-			inSingle = !inSingle
-		} else if c == '"' && !inSingle {
-			inDouble = !inDouble
-		} else if c == '#' && !inSingle && !inDouble {
-			return line[:i]
-		}
-	}
-	return line
-}
-
-func splitTOMLPath(s string) []string {
-	var parts []string
-	var cur strings.Builder
-	inQuote := byte(0)
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if inQuote != 0 {
-			if c == inQuote {
-				inQuote = 0
-			} else {
-				cur.WriteByte(c)
-			}
-			continue
-		}
-		if c == '"' || c == '\'' {
-			inQuote = c
-			continue
-		}
-		if c == '.' {
-			parts = append(parts, strings.TrimSpace(cur.String()))
-			cur.Reset()
-			continue
-		}
-		cur.WriteByte(c)
-	}
-	if cur.Len() > 0 {
-		parts = append(parts, strings.TrimSpace(cur.String()))
-	}
-	return parts
-}
-
-func unquoteTOMLString(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
-		var u string
-		if json.Unmarshal([]byte(s), &u) == nil {
-			return u
-		}
-		return s[1 : len(s)-1]
-	}
-	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
-		return s[1 : len(s)-1]
-	}
-	return s
-}
-
-func parseTOMLStringArray(s string) []string {
-	s = strings.TrimSpace(s)
-	if !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "]") {
-		return nil
-	}
-	var out []string
-	if json.Unmarshal([]byte(s), &out) == nil {
-		return out
-	}
-	inner := strings.TrimSpace(s[1 : len(s)-1])
-	if inner == "" {
-		return nil
-	}
-	for _, part := range strings.Split(inner, ",") {
-		if v := unquoteTOMLString(part); v != "" {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-func sanitizeServerEnv(serverName string, raw map[string]any, plan *MigratePlan) map[string]string {
+func sanitizeServerEnv(serverName string, raw map[string]string, plan *MigratePlan) map[string]string {
 	clean := map[string]string{}
 	keys := make([]string, 0, len(raw))
 	for k := range raw {
@@ -880,12 +707,12 @@ func sanitizeServerEnv(serverName string, raw map[string]any, plan *MigratePlan)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		val := fmt.Sprint(raw[k])
-		if isSecretRef(val) {
-			clean[k] = val
+		val := raw[k]
+		if mcp.IsSecretRef(val) {
+			clean[k] = strings.TrimSpace(val)
 			continue
 		}
-		if looksLikeSecretKey(k) || redact.Matches(val) {
+		if mcp.LooksLikeSecretEnvKey(k) || redact.Matches(val) {
 			plan.SecretsSkipped = append(plan.SecretsSkipped, "mcp:"+serverName+".env."+k)
 			continue
 		}
@@ -910,7 +737,7 @@ func sanitizeServerURL(serverName, rawURL string, plan *MigratePlan) string {
 	}
 	q := u.Query()
 	for k, vals := range q {
-		drop := looksLikeSecretKey(k)
+		drop := mcp.LooksLikeSecretEnvKey(k)
 		if !drop {
 			for _, v := range vals {
 				if redact.Matches(v) {
@@ -936,25 +763,59 @@ func sanitizeServerURL(serverName, rawURL string, plan *MigratePlan) string {
 	return res
 }
 
-func isSecretRef(val string) bool {
-	v := strings.TrimSpace(val)
-	if strings.HasPrefix(v, "${") && strings.HasSuffix(v, "}") && len(v) > 3 {
-		return true
+// verifyDestContained ensures that in repo scope (boundary != ""), destPath
+// stays lexically inside boundary, has no leaf symlink, and has no existing
+// symlinked ancestor that redirects writes or backups outside EvalSymlinks(boundary).
+func verifyDestContained(boundary, destPath string) error {
+	if strings.TrimSpace(boundary) == "" {
+		return nil
 	}
-	if strings.HasPrefix(v, "keyring:") && len(v) > len("keyring:") {
-		return true
+	boundaryAbs, err := filepath.Abs(boundary)
+	if err != nil {
+		return err
 	}
-	return false
-}
-
-func looksLikeSecretKey(key string) bool {
-	up := strings.ToUpper(key)
-	for _, tok := range []string{"TOKEN", "SECRET", "API_KEY", "APIKEY", "PASSWORD", "PASSWD", "AUTH", "CREDENTIAL", "PRIVATE_KEY", "BEARER", "COOKIE"} {
-		if strings.Contains(up, tok) {
-			return true
+	boundaryReal := evalPathReal(boundaryAbs)
+	destAbs, err := filepath.Abs(destPath)
+	if err != nil {
+		return err
+	}
+	if !pathWithin(boundaryAbs, destAbs) && !pathWithin(boundaryReal, destAbs) {
+		return fmt.Errorf("migration destination %q escapes repository root", destPath)
+	}
+	// Walk from destAbs up to boundaryAbs/boundaryReal, rejecting any existing
+	// leaf or ancestor symlink and confirming every existing component resolves
+	// inside boundaryReal.
+	for cur := destAbs; ; cur = filepath.Dir(cur) {
+		if cur == boundaryAbs || cur == boundaryReal {
+			break
+		}
+		if lfi, lerr := os.Lstat(cur); lerr == nil {
+			if lfi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("refusing to write or back up through symlink %q in repo scope", cur)
+			}
+			if curReal, rerr := filepath.EvalSymlinks(cur); rerr == nil && !pathWithin(boundaryReal, curReal) {
+				return fmt.Errorf("migration destination %q resolves outside repository root", cur)
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
 		}
 	}
-	return up == "KEY" || strings.HasSuffix(up, "_KEY")
+	return nil
+}
+
+func evalPathReal(p string) string {
+	if p == "" {
+		return ""
+	}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return filepath.Clean(p)
 }
 
 func isSecretFilename(name string) bool {
@@ -1025,7 +886,7 @@ func backupFile(path string, now time.Time, perm os.FileMode) (string, error) {
 	if perm == 0 {
 		perm = 0o600
 	}
-	if err := os.WriteFile(bakPath, data, perm); err != nil {
+	if err := writeFileAtomic(bakPath, data, 0o700, perm); err != nil {
 		return "", fmt.Errorf("write backup %s: %w", bakPath, err)
 	}
 	return bakPath, nil
@@ -1041,19 +902,30 @@ func writeFileAtomic(path string, data []byte, dirPerm, filePerm os.FileMode) er
 		return err
 	}
 	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 	if err := tmp.Chmod(filePerm); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
 		return err
 	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
 		return err
 	}
-	return os.Rename(tmpPath, path)
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

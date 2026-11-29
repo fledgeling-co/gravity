@@ -2,6 +2,8 @@ package plugins
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -113,21 +115,32 @@ func (s *Store) save() error {
 		return err
 	}
 	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
 		return err
 	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
 		return err
 	}
-	return os.Rename(tmpPath, s.path)
+	if err := os.Rename(tmpPath, s.path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // AddMarketplace adds a marketplace from a source (a local path or a git URL). A
@@ -142,8 +155,7 @@ func (s *Store) AddMarketplace(ctx context.Context, source string) (Marketplace,
 		if err := validateGitURL(source); err != nil {
 			return Marketplace{}, err
 		}
-		name := gitRepoName(source)
-		path = filepath.Join(s.cacheDir, name)
+		path = s.gitMarketplaceCachePath(ctx, source)
 		if _, err := os.Stat(path); err == nil {
 			if err := gitPull(ctx, path); err != nil {
 				return Marketplace{}, err
@@ -178,6 +190,16 @@ func (s *Store) AddMarketplace(ctx context.Context, source string) (Marketplace,
 		Sparse: sparse,
 		Added:  s.now().UTC().Format(time.RFC3339),
 	}
+	// Refuse silently hijacking an existing registered marketplace from a
+	// different source URL/path.
+	for _, e := range s.Marketplaces {
+		if e.Name == mk.Name && !sameMarketplaceSource(e, mk) {
+			if clonedFresh {
+				_ = os.RemoveAll(path)
+			}
+			return Marketplace{}, fmt.Errorf("marketplace %q is already registered from a different source (%s)", mk.Name, e.Source)
+		}
+	}
 	out := s.Marketplaces[:0]
 	for _, e := range s.Marketplaces {
 		if e.Name != mk.Name {
@@ -186,6 +208,54 @@ func (s *Store) AddMarketplace(ctx context.Context, source string) (Marketplace,
 	}
 	s.Marketplaces = append(out, mk)
 	return mk, s.save()
+}
+
+func sameMarketplaceSource(a, b Marketplace) bool {
+	if a.IsGit != b.IsGit {
+		return false
+	}
+	if a.IsGit {
+		return strings.TrimSpace(a.Source) == strings.TrimSpace(b.Source)
+	}
+	ap, err1 := filepath.Abs(a.Path)
+	bp, err2 := filepath.Abs(b.Path)
+	if err1 == nil && err2 == nil {
+		return filepath.Clean(ap) == filepath.Clean(bp)
+	}
+	return filepath.Clean(a.Source) == filepath.Clean(b.Source)
+}
+
+func shortSourceHash(source string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(source)))
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// gitMarketplaceCachePath returns the cache directory for a git marketplace
+// URL. It uses `<cacheDir>/<repoName>` when unused or already tracking the same
+// source URL (preserving predictable paths for callers and existing installs),
+// and automatically switches to `<cacheDir>/<repoName>-<shortSHA256(source)>`
+// whenever `<repoName>` is occupied by a different repository or non-matching
+// path so two distinct repos sharing a basename never collide.
+func (s *Store) gitMarketplaceCachePath(ctx context.Context, source string) string {
+	srcTrim := strings.TrimSpace(source)
+	baseName := gitRepoName(srcTrim)
+	primary := filepath.Join(s.cacheDir, baseName)
+	hashed := filepath.Join(s.cacheDir, baseName+"-"+shortSourceHash(srcTrim))
+
+	// If another registered marketplace already owns primary with a different source, use hashed.
+	for _, m := range s.Marketplaces {
+		if filepath.Clean(m.Path) == filepath.Clean(primary) && strings.TrimSpace(m.Source) != srcTrim {
+			return hashed
+		}
+	}
+	if _, err := os.Lstat(primary); err == nil {
+		// Existing entry on disk: only reuse primary if it is a non-symlink git clone of the exact same origin.
+		if lfi, lerr := os.Lstat(primary); lerr == nil && lfi.Mode()&os.ModeSymlink == 0 && gitRemoteOriginURL(ctx, primary) == srcTrim {
+			return primary
+		}
+		return hashed
+	}
+	return primary
 }
 
 // RemoveMarketplace removes a registered marketplace and any installed plugins
@@ -300,10 +370,21 @@ func (s *Store) InstallContext(ctx context.Context, pluginName, marketplaceName 
 	return fmt.Errorf("marketplace %q does not list a plugin %q", marketplaceName, pluginName)
 }
 
-// Uninstall removes an installed plugin by name or name@marketplace.
+// Uninstall removes an installed plugin by name or name@marketplace. Returns
+// false if the plugin was not found OR if persisting plugins.json failed (in
+// which case the in-memory removal is rolled back). Callers needing the exact
+// persistence error should use UninstallPlugin.
 func (s *Store) Uninstall(pluginName string) bool {
+	removed, err := s.UninstallPlugin(pluginName)
+	return removed && err == nil
+}
+
+// UninstallPlugin removes an installed plugin by name or name@marketplace and
+// propagates any persistence error (rolling back in-memory state on save error).
+func (s *Store) UninstallPlugin(pluginName string) (bool, error) {
 	name, market := splitPluginRef(pluginName)
-	out := s.Plugins[:0]
+	prev := append([]Installed(nil), s.Plugins...)
+	out := make([]Installed, 0, len(s.Plugins))
 	found := false
 	for _, p := range s.Plugins {
 		if p.Plugin == name && (market == "" || p.Marketplace == market) {
@@ -312,11 +393,15 @@ func (s *Store) Uninstall(pluginName string) bool {
 		}
 		out = append(out, p)
 	}
-	s.Plugins = out
-	if found {
-		_ = s.save()
+	if !found {
+		return false, nil
 	}
-	return found
+	s.Plugins = out
+	if err := s.save(); err != nil {
+		s.Plugins = prev
+		return false, err
+	}
+	return true, nil
 }
 
 // SetEnabled enables or disables an installed plugin without uninstalling it.
@@ -348,8 +433,9 @@ func (s *Store) FindInstalled(nameOrRef string) (Installed, bool) {
 }
 
 // Update pulls every git-backed marketplace (auto-update, §15.2) and refreshes
-// installed commit SHAs. Local-path marketplaces are already live. Returns the
-// names updated.
+// installed commit SHAs, re-verifying that every installed plugin root still
+// resolves inside its registered marketplace directory. Local-path marketplaces
+// are already live. Returns the names updated.
 func (s *Store) Update(ctx context.Context) ([]string, error) {
 	var updated []string
 	shaChanged := false
@@ -358,6 +444,12 @@ func (s *Store) Update(ctx context.Context) ([]string, error) {
 			continue
 		}
 		if err := gitPull(ctx, mk.Path); err != nil {
+			if shaChanged {
+				_ = s.save()
+			}
+			return updated, fmt.Errorf("update %s: %w", mk.Name, err)
+		}
+		if err := s.verifyMarketplacePluginsContained(mk); err != nil {
 			if shaChanged {
 				_ = s.save()
 			}
@@ -382,7 +474,8 @@ func (s *Store) Update(ctx context.Context) ([]string, error) {
 }
 
 // UpdateMarketplace pulls a single named git-backed marketplace and refreshes
-// commit SHAs for plugins installed from it. Returns true if a git pull ran.
+// commit SHAs for plugins installed from it after re-verifying containment.
+// Returns true if a git pull ran.
 func (s *Store) UpdateMarketplace(ctx context.Context, name string) (bool, error) {
 	mk, ok := s.marketplace(name)
 	if !ok {
@@ -393,6 +486,9 @@ func (s *Store) UpdateMarketplace(ctx context.Context, name string) (bool, error
 	}
 	if err := gitPull(ctx, mk.Path); err != nil {
 		return false, fmt.Errorf("update %s: %w", mk.Name, err)
+	}
+	if err := s.verifyMarketplacePluginsContained(mk); err != nil {
+		return true, fmt.Errorf("update %s: %w", mk.Name, err)
 	}
 	if sha := gitHeadSHA(ctx, mk.Path); sha != "" {
 		changed := false
@@ -415,18 +511,62 @@ func (s *Store) UpdateMarketplace(ctx context.Context, name string) (bool, error
 func (s *Store) SetAutoUpdate(on bool) error { s.AutoUpdate = on; return s.save() }
 
 // Contributions resolves every enabled installed plugin into its components
-// (§15.2, EXT-12). Disabled plugins and plugins whose dir is gone are excluded.
+// (§15.2, EXT-12). Disabled plugins, plugins whose dir is gone, and plugins
+// whose root no longer resolves inside their registered marketplace are excluded.
 func (s *Store) Contributions() []Contribution {
 	var out []Contribution
 	for _, p := range s.Plugins {
 		if !p.Enabled {
 			continue
 		}
+		if mk, ok := s.marketplace(p.Marketplace); ok {
+			if err := pluginRootContained(mk.Path, p.Root); err != nil {
+				continue
+			}
+		}
 		if c, err := Resolve(p.Root); err == nil {
 			out = append(out, c)
 		}
 	}
 	return out
+}
+
+func (s *Store) verifyMarketplacePluginsContained(mk Marketplace) error {
+	for _, p := range s.Plugins {
+		if p.Marketplace != mk.Name {
+			continue
+		}
+		if err := pluginRootContained(mk.Path, p.Root); err != nil {
+			return fmt.Errorf("plugin %q root escapes marketplace %q: %w", p.Plugin, mk.Name, err)
+		}
+	}
+	return nil
+}
+
+// pluginRootContained verifies via EvalSymlinks that pluginRoot exists and
+// stays strictly inside mkPath, catching upstream commits that replace a
+// plugin directory with a symlink pointing outside the marketplace.
+func pluginRootContained(mkPath, pluginRoot string) error {
+	mkAbs, err := filepath.Abs(mkPath)
+	if err != nil {
+		return err
+	}
+	mkReal, err := filepath.EvalSymlinks(mkAbs)
+	if err != nil {
+		return err
+	}
+	rootAbs, err := filepath.Abs(pluginRoot)
+	if err != nil {
+		return err
+	}
+	rootReal, err := filepath.EvalSymlinks(rootAbs)
+	if err != nil {
+		return err
+	}
+	if !withinDir(mkReal, rootReal) {
+		return fmt.Errorf("resolved root %q escapes marketplace %q", rootReal, mkReal)
+	}
+	return nil
 }
 
 func (s *Store) marketplace(name string) (Marketplace, bool) {

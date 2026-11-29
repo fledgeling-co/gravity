@@ -2,12 +2,31 @@ package ext
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"unicode"
+
+	"github.com/fledgeling-co/gravity/internal/config"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
 )
+
+const maxCommandFileBytes = 256 << 10 // 256 KiB cap on markdown slash command files
+
+// gravityConfigDir returns Gravity's user config root, honoring XDG_CONFIG_HOME
+// via config.ConfigDir() when set, and falling back to home/.config/gravity
+// when an explicit home directory is supplied without XDG_CONFIG_HOME (CLI-8).
+func gravityConfigDir(home string) string {
+	if strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")) != "" {
+		return config.ConfigDir()
+	}
+	if strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".config", "gravity")
+	}
+	return config.ConfigDir()
+}
 
 // Skills (EXT-7, EXT-13) and slash commands (EXT-8).
 
@@ -16,7 +35,7 @@ import (
 // cannot shadow a trusted user skill (DiscoverSkills keeps the first seen).
 func SkillDirs(repoRoot, home string) []string {
 	return []string{
-		filepath.Join(home, ".config", "gravity", "skills"),
+		filepath.Join(gravityConfigDir(home), "skills"),
 		filepath.Join(repoRoot, ".agents", "skills"),
 	}
 }
@@ -56,8 +75,10 @@ func SkillDirsWithOptions(repoRoot, home string, extraDirs []string, discoverOth
 		out = append(out, clean)
 	}
 
+	if home != "" || strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")) != "" {
+		add(filepath.Join(gravityConfigDir(home), "skills"))
+	}
 	if home != "" {
-		add(filepath.Join(home, ".config", "gravity", "skills"))
 		add(filepath.Join(home, ".agents", "skills"))
 		if discoverOther {
 			add(filepath.Join(home, ".claude", "skills"))
@@ -118,28 +139,31 @@ type Skill struct {
 }
 
 // DiscoverSkills scans the given directories for subdirectories (including
-// symlinks to directories) containing a SKILL.md, loaded on demand by name
-// (EXT-7). Later directories do not override an earlier skill of the same name.
+// symlinks to directories in trusted user dirs) containing a SKILL.md, loaded
+// on demand by name (EXT-7). Later directories do not override an earlier skill
+// of the same name. Symlinks escaping untrusted repo/plugin directories,
+// SKILL.md symlinks escaping their skill directory, and targets under SBX-3
+// ReadDenied credential paths are always skipped.
 func DiscoverSkills(dirs []string) []Skill {
+	home, _ := os.UserHomeDir()
 	seen := map[string]bool{}
 	var out []Skill
 	for _, dir := range dirs {
+		untrusted, boundary := isUntrustedExtensionDir(dir, home)
+		dirReal, ok := resolveExtensionDir(dir, untrusted, boundary)
+		if !ok {
+			continue
+		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
 		}
 		for _, e := range entries {
-			if !e.IsDir() {
-				if e.Type()&os.ModeSymlink == 0 {
-					continue
-				}
-				fi, err := os.Stat(filepath.Join(dir, e.Name()))
-				if err != nil || !fi.IsDir() {
-					continue
-				}
+			if !e.IsDir() && e.Type()&os.ModeSymlink == 0 {
+				continue
 			}
-			md := filepath.Join(dir, e.Name(), "SKILL.md")
-			if fi, err := os.Stat(md); err != nil || fi.IsDir() {
+			md, ok := resolveSafeSkillMD(dir, e.Name(), untrusted, dirReal, home)
+			if !ok {
 				continue
 			}
 			if seen[e.Name()] {
@@ -151,6 +175,119 @@ func DiscoverSkills(dirs []string) []Skill {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+func isReadDenied(realPath, home string) bool {
+	if home == "" {
+		return false
+	}
+	if sandbox.ReadDenied(realPath, home) {
+		return true
+	}
+	if hr := evalPathReal(home); hr != "" && hr != home && sandbox.ReadDenied(realPath, hr) {
+		return true
+	}
+	return false
+}
+
+// isUntrustedExtensionDir classifies repository and plugin skill/command
+// directories (which must enforce strict EvalSymlinks containment) vs trusted
+// user directories (which allow skill-manager directory symlinks).
+func isUntrustedExtensionDir(dir, home string) (untrusted bool, rootBoundary string) {
+	if strings.TrimSpace(dir) == "" {
+		return false, ""
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return true, dir
+	}
+	homeReal := ""
+	if home != "" {
+		homeReal = evalPathReal(home)
+	}
+	base := filepath.Base(absDir)
+	parent := filepath.Dir(absDir)
+	parentBase := filepath.Base(parent)
+	grandparent := filepath.Dir(parent)
+
+	// <repo>/.agents/skills (distinct from trusted ~/.agents/skills).
+	if base == "skills" && parentBase == ".agents" {
+		if homeReal == "" || evalPathReal(grandparent) != homeReal {
+			return true, grandparent
+		}
+		return false, ""
+	}
+	// <repo>/.gravity/commands
+	if base == "commands" && parentBase == ".gravity" {
+		return true, grandparent
+	}
+	// Plugin directory (<plugin>/skills or <plugin>/commands or nested under <plugin>/.gravity-plugin).
+	cur := parent
+	for depth := 0; depth < 3 && cur != "" && cur != filepath.Dir(cur); depth++ {
+		if fi, err := os.Stat(filepath.Join(cur, ".gravity-plugin")); err == nil && fi.IsDir() {
+			return true, cur
+		}
+		cur = filepath.Dir(cur)
+	}
+	return false, ""
+}
+
+func resolveExtensionDir(dir string, untrusted bool, boundary string) (string, bool) {
+	if strings.TrimSpace(dir) == "" {
+		return "", false
+	}
+	dirReal, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", false
+	}
+	if untrusted && boundary != "" {
+		boundaryReal := evalPathReal(boundary)
+		if !pathWithin(boundaryReal, dirReal) {
+			return "", false
+		}
+	}
+	return dirReal, true
+}
+
+// resolveSafeSkillMD validates a candidate skill directory and its SKILL.md:
+//   - refuses broken/non-dir symlinks;
+//   - in untrusted repo/plugin dirs, requires both the skill dir and SKILL.md
+//     to resolve strictly inside dirReal;
+//   - in all dirs (including trusted user dirs), requires SKILL.md to resolve
+//     strictly inside its own skill directory and never point to an SBX-3
+//     ReadDenied credential path.
+func resolveSafeSkillMD(dir, entryName string, untrusted bool, dirReal, home string) (string, bool) {
+	skillPath := filepath.Join(dir, entryName)
+	skillReal, err := filepath.EvalSymlinks(skillPath)
+	if err != nil {
+		return "", false
+	}
+	fi, err := os.Stat(skillReal)
+	if err != nil || !fi.IsDir() {
+		return "", false
+	}
+	if untrusted && !pathWithin(dirReal, skillReal) {
+		return "", false
+	}
+	md := filepath.Join(skillPath, "SKILL.md")
+	mdReal, err := filepath.EvalSymlinks(md)
+	if err != nil {
+		return "", false
+	}
+	mfi, err := os.Stat(mdReal)
+	if err != nil || mfi.IsDir() {
+		return "", false
+	}
+	if !pathWithin(skillReal, mdReal) {
+		return "", false
+	}
+	if untrusted && !pathWithin(dirReal, mdReal) {
+		return "", false
+	}
+	if isReadDenied(mdReal, home) {
+		return "", false
+	}
+	return md, true
 }
 
 // skillDescription reads a skill's one-line summary from its SKILL.md: the
@@ -301,7 +438,7 @@ func frontMatterKV(line string) (key, val string, ok bool) {
 // name, mirroring SkillDirs.
 func CommandDirs(repoRoot, home string) []string {
 	return []string{
-		filepath.Join(home, ".config", "gravity", "commands"),
+		filepath.Join(gravityConfigDir(home), "commands"),
 		filepath.Join(repoRoot, ".gravity", "commands"),
 	}
 }
@@ -309,12 +446,19 @@ func CommandDirs(repoRoot, home string) []string {
 // DiscoverCommands scans the given directories for *.md files and parses each
 // into a Command (EXT-8). The command name is the file's base name without .md,
 // prefixed with "/". Later directories do not override an earlier command of the
-// same name, so a user command wins over a repo or plugin one. A file that
-// cannot be read is skipped, so one bad command does not sink the set.
+// same name, so a user command wins over a repo or plugin one. Symlinks
+// escaping untrusted repo/plugin directories or targeting SBX-3 ReadDenied
+// paths are skipped, and reads are bounded to maxCommandFileBytes.
 func DiscoverCommands(dirs []string) []Command {
+	home, _ := os.UserHomeDir()
 	seen := map[string]bool{}
 	var out []Command
 	for _, dir := range dirs {
+		untrusted, boundary := isUntrustedExtensionDir(dir, home)
+		dirReal, ok := resolveExtensionDir(dir, untrusted, boundary)
+		if !ok {
+			continue
+		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
@@ -327,7 +471,22 @@ func DiscoverCommands(dirs []string) []Command {
 			if seen[name] {
 				continue
 			}
-			data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			full := filepath.Join(dir, e.Name())
+			realPath, err := filepath.EvalSymlinks(full)
+			if err != nil {
+				continue
+			}
+			fi, err := os.Stat(realPath)
+			if err != nil || fi.IsDir() {
+				continue
+			}
+			if untrusted && !pathWithin(dirReal, realPath) {
+				continue
+			}
+			if isReadDenied(realPath, home) {
+				continue
+			}
+			data, err := readFileBounded(realPath, maxCommandFileBytes)
 			if err != nil {
 				continue
 			}
@@ -336,4 +495,13 @@ func DiscoverCommands(dirs []string) []Command {
 		}
 	}
 	return out
+}
+
+func readFileBounded(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit))
 }

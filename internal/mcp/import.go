@@ -263,6 +263,12 @@ func readJSONSourceFiles(paths []string) (out []rawCandidate, scanned []string, 
 	return out, scanned, warnings
 }
 
+// DedupTargetKey returns a canonical deduplication key for s's transport target
+// (exact (command, args) tuple for stdio; normalized lowercase URL for http).
+func DedupTargetKey(s ServerConfig) string {
+	return dedupTargetKey(s)
+}
+
 func dedupTargetKey(s ServerConfig) string {
 	switch s.Transport {
 	case HTTP:
@@ -332,8 +338,7 @@ func sanitizeImportedServer(s ServerConfig) (ServerConfig, []string, error) {
 		sort.Strings(keys)
 		for _, k := range keys {
 			v := s.Env[k]
-			isSafeRef := envRefRe.MatchString(strings.TrimSpace(v)) || keyringRefRe.MatchString(strings.TrimSpace(v))
-			if !isSafeRef && (redact.Matches(v) || looksLikeSecretEnvKey(k)) {
+			if !IsSecretRef(v) && (redact.Matches(v) || LooksLikeSecretEnvKey(k)) {
 				stripped = append(stripped, fmt.Sprintf("env %s omitted (secret value not copied; set in shell or keyring:<entry>)", k))
 				continue
 			}
@@ -349,17 +354,35 @@ func sanitizeImportedServer(s ServerConfig) (ServerConfig, []string, error) {
 	return s, stripped, nil
 }
 
-func looksLikeSecretEnvKey(key string) bool {
+// LooksLikeSecretEnvKey reports whether an environment variable name indicates
+// a credential/secret key without false-positiving on benign path variables
+// such as PATH, PYTHONPATH, or GOPATH.
+func LooksLikeSecretEnvKey(key string) bool {
 	upper := strings.ToUpper(key)
 	for _, kw := range []string{
 		"TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY",
-		"ACCESS_KEY", "PRIVATE_KEY", "CREDENTIAL", "AUTH", "BEARER", "PAT", "COOKIE",
+		"ACCESS_KEY", "PRIVATE_KEY", "CREDENTIAL", "AUTH", "BEARER", "COOKIE",
 	} {
 		if strings.Contains(upper, kw) {
 			return true
 		}
 	}
+	for _, part := range strings.FieldsFunc(upper, func(r rune) bool {
+		return r == '_' || r == '-' || r == '.'
+	}) {
+		if part == "PAT" || part == "KEY" {
+			return true
+		}
+	}
 	return false
+}
+
+// ParseCodexTOML parses `[mcp_servers.<name>]` sections (including nested
+// `.env`, `.http_headers`, `.headers`, and `.env_http_headers` tables,
+// multi-line arrays, inline tables, `enabled`/`disabled`, and
+// `bearer_token_env_var`) from Codex CLI's `config.toml`.
+func ParseCodexTOML(data []byte) ([]ServerConfig, error) {
+	return parseCodexTOML(data)
 }
 
 // parseCodexTOML parses `[mcp_servers.<name>]` sections (including nested
@@ -418,7 +441,7 @@ func parseCodexTOML(data []byte) ([]ServerConfig, error) {
 				srv.Env = map[string]string{}
 			}
 			srv.Env[k] = unquoteTOMLString(v)
-		case "http_headers":
+		case "http_headers", "headers":
 			if srv.Headers == nil {
 				srv.Headers = map[string]string{}
 			}

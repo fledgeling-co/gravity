@@ -54,13 +54,25 @@ func (s *Store) Doctor(ctx context.Context, fix bool) ([]DoctorCheck, error) {
 				cacheAbs, err1 := filepath.Abs(s.cacheDir)
 				pathAbs, err2 := filepath.Abs(mk.Path)
 				if err1 == nil && err2 == nil && pathAbs != cacheAbs && withinDir(cacheAbs, pathAbs) {
-					if cerr := gitCloneSparse(ctx, mk.Source, pathAbs); cerr == nil {
-						mk.Sparse = true
-						storeDirty = true
-						chk.Status = DoctorOK
-						chk.Fixed = true
-						chk.Summary = "re-cloned missing marketplace"
-						chk.Fix = ""
+					cacheReal := cacheAbs
+					if cr, crErr := filepath.EvalSymlinks(cacheAbs); crErr == nil {
+						cacheReal = cr
+					}
+					// Verify no intermediate or leaf symlink redirects clone/RemoveAll outside cacheReal.
+					_, lerr := os.Lstat(pathAbs)
+					parentReal, perr := filepath.EvalSymlinks(filepath.Dir(pathAbs))
+					if os.IsNotExist(lerr) && perr == nil && withinDir(cacheReal, parentReal) {
+						safePath := filepath.Join(parentReal, filepath.Base(pathAbs))
+						if safePath != cacheReal && withinDir(cacheReal, safePath) {
+							if cerr := gitCloneSparse(ctx, mk.Source, safePath); cerr == nil {
+								mk.Sparse = true
+								storeDirty = true
+								chk.Status = DoctorOK
+								chk.Fixed = true
+								chk.Summary = "re-cloned missing marketplace"
+								chk.Fix = ""
+							}
+						}
 					}
 				}
 			}

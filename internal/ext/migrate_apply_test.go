@@ -14,6 +14,7 @@ import (
 // migrates instructions, skills, and deduplicated MCP servers with timestamped
 // .bak backups and ZERO secret copying.
 func TestMigrateApplyAgyUserWithBackupsDedupAndZeroSecrets(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
 	home := t.TempDir()
 	cwd := t.TempDir()
 	now := time.Date(2026, 11, 29, 12, 30, 45, 0, time.UTC)
@@ -234,6 +235,7 @@ func TestMigrateApplyClaudeRepoScope(t *testing.T) {
 
 // EXT-13: Codex user-scope migration (AGENTS.md, skills, config.toml [mcp_servers.*]).
 func TestMigrateApplyCodexUserTOML(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
 	home := t.TempDir()
 	cwd := t.TempDir()
 	cx := filepath.Join(home, ".codex")
@@ -338,6 +340,7 @@ func TestMigrateApplyRepoRejectsSymlinkedMCPAndParentDir(t *testing.T) {
 // multiple `npx` MCP servers with different args) must NOT be falsely deduped,
 // while an identical (command, args) tuple IS deduped.
 func TestMigrateApplyDistinctNpxServersNotFalselyDeduped(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
 	home := t.TempDir()
 	cwd := t.TempDir()
 	cl := filepath.Join(home, ".claude")
@@ -369,6 +372,7 @@ func TestMigrateApplyDistinctNpxServersNotFalselyDeduped(t *testing.T) {
 // Regression: a contained directory symlink inside a skill directory (e.g.
 // `sub -> .`) must not abort migration with "is a directory".
 func TestMigrateApplyContainedDirSymlinkInSkill(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
 	home := t.TempDir()
 	cwd := t.TempDir()
 	skillDir := filepath.Join(home, ".claude", "skills", "loop-safe")

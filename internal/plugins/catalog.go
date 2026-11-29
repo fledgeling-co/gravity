@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/fledgeling-co/gravity/internal/redact"
+	"github.com/fledgeling-co/gravity/internal/sandbox"
 )
 
 // Cross-marketplace catalog, component inventory, token-cost estimation,
@@ -619,15 +621,31 @@ func ValidatePlugin(root string) []string {
 		return issues
 	}
 
+	rootReal := absRoot
+	if rr, rerr := filepath.EvalSymlinks(absRoot); rerr == nil {
+		rootReal = rr
+	}
+	home, _ := os.UserHomeDir()
+	homeReal := home
+	if hr, herr := filepath.EvalSymlinks(home); herr == nil {
+		homeReal = hr
+	}
+
 	for _, d := range man.Skills {
-		if _, err := containPath(absRoot, d); err != nil {
+		dirPath, err := containPath(absRoot, d)
+		if err != nil {
 			issues = append(issues, fmt.Sprintf("skills path %q escapes plugin root: %v", d, err))
+			continue
 		}
+		issues = append(issues, validateContainedSymlinks("skills", rootReal, dirPath, home, homeReal)...)
 	}
 	for _, d := range man.Commands {
-		if _, err := containPath(absRoot, d); err != nil {
+		dirPath, err := containPath(absRoot, d)
+		if err != nil {
 			issues = append(issues, fmt.Sprintf("commands path %q escapes plugin root: %v", d, err))
+			continue
 		}
+		issues = append(issues, validateContainedSymlinks("commands", rootReal, dirPath, home, homeReal)...)
 	}
 	if hooksPath, err := containPath(absRoot, man.Hooks); err != nil {
 		issues = append(issues, fmt.Sprintf("hooks path %q escapes plugin root: %v", man.Hooks, err))
@@ -677,4 +695,43 @@ func hasUnsafeControl(s string) bool {
 		}
 	}
 	return false
+}
+
+// validateContainedSymlinks walks dir (if it exists) and flags any symlink
+// whose target escapes rootReal or points into a denied credential path (SBX-3).
+func validateContainedSymlinks(kind, rootReal, dir, home, homeReal string) []string {
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() {
+		return nil
+	}
+	var issues []string
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if d.Name() == ".git" && d.IsDir() {
+			return filepath.SkipDir
+		}
+		if d.Type()&os.ModeSymlink == 0 {
+			return nil
+		}
+		rel, rerr := filepath.Rel(rootReal, path)
+		if rerr != nil {
+			rel = path
+		}
+		target, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			issues = append(issues, fmt.Sprintf("%s symlink %q is broken or unresolvable", kind, rel))
+			return nil
+		}
+		if !withinDir(rootReal, target) {
+			issues = append(issues, fmt.Sprintf("%s symlink %q escapes plugin root", kind, rel))
+			return nil
+		}
+		if (home != "" && sandbox.ReadDenied(target, home)) || (homeReal != "" && homeReal != home && sandbox.ReadDenied(target, homeReal)) {
+			issues = append(issues, fmt.Sprintf("%s symlink %q points to a denied credential path", kind, rel))
+		}
+		return nil
+	})
+	return issues
 }

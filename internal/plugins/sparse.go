@@ -3,9 +3,11 @@ package plugins
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,31 +20,66 @@ import (
 // plugin subtrees are materialized on demand via `git sparse-checkout add` only
 // after path containment validation (`containPath`).
 
-// isGitSource reports whether source is a git URL.
+var scpGitURLRe = regexp.MustCompile(`^git@([A-Za-z0-9][A-Za-z0-9._-]*):([^:\s].*)$`)
+
+// isGitSource reports whether source looks like a git URL (including remote
+// helpers and legacy schemes so they are routed through validateGitURL and
+// rejected rather than treated as local filesystem paths).
 func isGitSource(source string) bool {
 	s := strings.TrimSpace(source)
 	return strings.HasSuffix(s, ".git") ||
 		strings.HasPrefix(s, "http://") ||
 		strings.HasPrefix(s, "https://") ||
+		strings.HasPrefix(s, "git://") ||
 		strings.HasPrefix(s, "git@") ||
 		strings.HasPrefix(s, "ssh://") ||
-		strings.HasPrefix(s, "file://")
+		strings.HasPrefix(s, "file://") ||
+		strings.Contains(s, "::")
 }
 
-// validateGitURL rejects empty strings, control characters, and leading dashes
-// that could be interpreted as git flags.
-func validateGitURL(url string) error {
-	u := strings.TrimSpace(url)
+// validateGitURL enforces an explicit transport allowlist (https://, ssh://,
+// file://, or SCP-style git@<host>:<path>), rejecting git remote-helper
+// transports (`ext::`, `fd::`, etc.), plaintext `http://`, control runes, and
+// leading dashes that could be interpreted as git flags.
+func validateGitURL(raw string) error {
+	u := strings.TrimSpace(raw)
 	if u == "" {
 		return fmt.Errorf("empty git URL")
 	}
 	if strings.HasPrefix(u, "-") {
 		return fmt.Errorf("git URL must not start with '-'")
 	}
-	if strings.ContainsAny(u, "\x00\r\n") {
+	if strings.ContainsAny(u, "\x00\r\n") || hasUnsafeControl(u) {
 		return fmt.Errorf("git URL contains control characters")
 	}
-	return nil
+	if strings.Contains(u, "::") {
+		return fmt.Errorf("git remote-helper transport syntax '::' is forbidden")
+	}
+	if strings.HasPrefix(u, "git@") {
+		m := scpGitURLRe.FindStringSubmatch(u)
+		if len(m) != 3 || strings.HasPrefix(m[1], "-") || strings.HasPrefix(m[2], "-") {
+			return fmt.Errorf("invalid SCP git URL %q", u)
+		}
+		return nil
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		return fmt.Errorf("invalid git URL: %w", err)
+	}
+	switch parsed.Scheme {
+	case "https", "ssh":
+		if parsed.Host == "" || strings.HasPrefix(parsed.Hostname(), "-") {
+			return fmt.Errorf("git URL %q missing valid host", u)
+		}
+		return nil
+	case "file":
+		if parsed.Path == "" || strings.HasPrefix(parsed.Path, "-") {
+			return fmt.Errorf("git file URL %q missing valid path", u)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported git URL scheme %q (allowed: https, ssh, file, git@host:path)", parsed.Scheme)
+	}
 }
 
 // validateSparseRelPath validates rel inside base using containPath and returns
@@ -81,10 +118,11 @@ func validateSparseRelPath(base, rel string) (string, error) {
 }
 
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
-	full := args
+	full := []string{"-c", "protocol.ext.allow=never"}
 	if dir != "" {
-		full = append([]string{"-C", dir}, args...)
+		full = append(full, "-C", dir)
 	}
+	full = append(full, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.CombinedOutput()
@@ -149,6 +187,15 @@ func gitPull(ctx context.Context, dir string) error {
 // dir is not a git repository.
 func gitHeadSHA(ctx context.Context, dir string) string {
 	out, err := runGit(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// gitRemoteOriginURL returns the configured origin remote URL of dir, or "".
+func gitRemoteOriginURL(ctx context.Context, dir string) string {
+	out, err := runGit(ctx, dir, "remote", "get-url", "origin")
 	if err != nil {
 		return ""
 	}

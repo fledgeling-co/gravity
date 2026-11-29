@@ -6,6 +6,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"github.com/fledgeling-co/gravity/internal/errs"
 )
 
 // Loading and writing the settings files (CFG-1, CFG-2). One resolver carries
@@ -55,7 +58,14 @@ func Load(repoRoot, configName string) (*Resolver, []error) {
 	}
 
 	if repoRoot != "" {
-		data, err := os.ReadFile(RepoSettingsPath(repoRoot))
+		safePath, pathErr := containedRepoSettingsPath(repoRoot, false)
+		var data []byte
+		var err error
+		if pathErr != nil {
+			err = pathErr
+		} else {
+			data, err = os.ReadFile(safePath)
+		}
 		switch {
 		case err == nil:
 			rc, perr := ParseConfiguration("repo", data)
@@ -175,7 +185,14 @@ func loadOrNew(configName string) (Configuration, error) {
 }
 
 func loadRepo(repoRoot string) (Configuration, error) {
-	data, err := os.ReadFile(RepoSettingsPath(repoRoot))
+	safePath, err := containedRepoSettingsPath(repoRoot, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Configuration{Name: "repo", Settings: map[string]string{}}, nil
+	}
+	if err != nil {
+		return Configuration{}, err
+	}
+	data, err := os.ReadFile(safePath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Configuration{Name: "repo", Settings: map[string]string{}}, nil
 	}
@@ -186,12 +203,73 @@ func loadRepo(repoRoot string) (Configuration, error) {
 }
 
 func saveRepo(repoRoot string, cfg Configuration) error {
+	safePath, err := containedRepoSettingsPath(repoRoot, true)
+	if err != nil {
+		return err
+	}
 	data, err := cfg.Marshal()
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(RepoOverrideDir(repoRoot), 0o755); err != nil {
-		return err
+	return writeFileAtomic(safePath, data, 0o755, 0o644)
+}
+
+// containedRepoSettingsPath verifies that .gravity and .gravity/settings.yaml
+// stay strictly within EvalSymlinks(repoRoot) and refuses symlinks on write.
+func containedRepoSettingsPath(repoRoot string, forWrite bool) (string, error) {
+	repoAbs, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return "", err
 	}
-	return os.WriteFile(RepoSettingsPath(repoRoot), data, 0o644)
+	repoReal, err := filepath.EvalSymlinks(repoAbs)
+	if err != nil {
+		return "", err
+	}
+	overrideDir := RepoOverrideDir(repoReal)
+	if lfi, lerr := os.Lstat(overrideDir); lerr == nil {
+		if forWrite && lfi.Mode()&os.ModeSymlink != 0 {
+			return "", errs.New(errs.ReasonPathOutsideWorkspace,
+				"refusing to write repo config through symlinked .gravity directory",
+				map[string]string{"path": overrideDir})
+		}
+		dirReal, derr := filepath.EvalSymlinks(overrideDir)
+		if derr != nil || !withinDir(repoReal, dirReal) {
+			return "", errs.New(errs.ReasonPathOutsideWorkspace,
+				".gravity directory escapes repository root",
+				map[string]string{"path": overrideDir})
+		}
+	} else if !errors.Is(lerr, fs.ErrNotExist) {
+		return "", lerr
+	} else if !forWrite {
+		return "", fs.ErrNotExist
+	}
+
+	settingsPath := RepoSettingsPath(repoReal)
+	if lfi, lerr := os.Lstat(settingsPath); lerr == nil {
+		if forWrite && lfi.Mode()&os.ModeSymlink != 0 {
+			return "", errs.New(errs.ReasonPathOutsideWorkspace,
+				"refusing to write repo config through symlinked settings.yaml",
+				map[string]string{"path": settingsPath})
+		}
+		fileReal, ferr := filepath.EvalSymlinks(settingsPath)
+		if ferr != nil || !withinDir(repoReal, fileReal) {
+			return "", errs.New(errs.ReasonPathOutsideWorkspace,
+				".gravity/settings.yaml escapes repository root",
+				map[string]string{"path": settingsPath})
+		}
+		return fileReal, nil
+	} else if !errors.Is(lerr, fs.ErrNotExist) {
+		return "", lerr
+	} else if !forWrite {
+		return "", fs.ErrNotExist
+	}
+	return settingsPath, nil
+}
+
+func withinDir(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +15,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
@@ -42,6 +45,8 @@ type OAuthToken struct {
 	ExpiresAt    time.Time `json:"expires_at,omitempty"`
 	ClientID     string    `json:"client_id,omitempty"`
 	TokenURL     string    `json:"token_url,omitempty"`
+	ResourceURL  string    `json:"resource_url,omitempty"`
+	ServerScope  string    `json:"server_scope,omitempty"`
 }
 
 // Expired reports whether the token is expired (with a 30s safety skew) at now.
@@ -78,16 +83,145 @@ type OAuthLoginOptions struct {
 	Now          func() time.Time
 }
 
+var (
+	oauthRefreshMu    sync.Mutex
+	oauthRefreshLocks = map[string]*sync.Mutex{}
+)
+
+func oauthAccountMutex(account string) *sync.Mutex {
+	oauthRefreshMu.Lock()
+	defer oauthRefreshMu.Unlock()
+	m, ok := oauthRefreshLocks[account]
+	if !ok {
+		m = &sync.Mutex{}
+		oauthRefreshLocks[account] = m
+	}
+	return m
+}
+
+func normalizedServerScope(scope string) string {
+	switch strings.TrimSpace(scope) {
+	case ScopeProject:
+		return ScopeProject
+	case ScopePlugin:
+		return ScopePlugin
+	default:
+		return ScopeUser
+	}
+}
+
+// canonicalResourceURL normalizes an HTTP(S) server URL (lowercase scheme and
+// host, default port stripped, cleaned path without trailing slash) for strict
+// OAuth token origin and resource binding (SEC-1).
+func canonicalResourceURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", fmt.Errorf("invalid server URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	hostPort := host
+	if strings.Contains(host, ":") {
+		hostPort = "[" + host + "]"
+	}
+	if port != "" {
+		hostPort += ":" + port
+	}
+	p := u.Path
+	if p != "" {
+		p = path.Clean(p)
+		if p == "." || p == "/" {
+			p = ""
+		} else {
+			p = strings.TrimRight(p, "/")
+		}
+	}
+	return scheme + "://" + hostPort + p, nil
+}
+
+func shortOriginHash(rawURL string) string {
+	canon, err := canonicalResourceURL(rawURL)
+	if err != nil {
+		canon = strings.TrimSpace(rawURL)
+	}
+	sum := sha256.Sum256([]byte(canon))
+	return hex.EncodeToString(sum[:])[:12]
+}
+
 // OAuthTokenKeyringAccount returns the OS keyring account name for s's token.
+// Project and plugin servers are namespaced by scope + server name + canonical
+// URL hash so they can never collide with or overwrite user-scoped tokens.
 func OAuthTokenKeyringAccount(s ServerConfig) string {
-	if s.OAuth != nil && strings.TrimSpace(s.OAuth.KeyringAccount) != "" {
-		return strings.TrimSpace(s.OAuth.KeyringAccount)
+	scope := normalizedServerScope(s.Scope)
+	if scope == ScopeUser && s.OAuth != nil {
+		if acct := strings.TrimSpace(s.OAuth.KeyringAccount); isValidOAuthKeyringAccount(acct) {
+			return acct
+		}
+	}
+	if scope != ScopeUser {
+		return "mcp-oauth:" + scope + ":" + s.Name + ":" + shortOriginHash(s.URL)
 	}
 	return "mcp-oauth:" + s.Name
 }
 
 func oauthClientSecretKeyringAccount(s ServerConfig) string {
+	scope := normalizedServerScope(s.Scope)
+	if scope != ScopeUser {
+		return "mcp-oauth-client:" + scope + ":" + s.Name + ":" + shortOriginHash(s.URL)
+	}
 	return "mcp-oauth-client:" + s.Name
+}
+
+func validateTokenFields(serverName, stage string, tok OAuthToken) error {
+	if tok.AccessToken == "" {
+		return oauthFailed(serverName, stage, "OAuth token has an empty access_token", nil)
+	}
+	if strings.ContainsAny(tok.AccessToken, "\r\n\x00") || hasControlRune(tok.AccessToken) {
+		return oauthFailed(serverName, stage, "OAuth access_token contains unsupported control characters", nil)
+	}
+	if strings.ContainsAny(tok.TokenType, "\r\n\x00") || hasControlRune(tok.TokenType) {
+		return oauthFailed(serverName, stage, "OAuth token_type contains unsupported control characters", nil)
+	}
+	if strings.ContainsAny(tok.RefreshToken, "\r\n\x00") || hasControlRune(tok.RefreshToken) {
+		return oauthFailed(serverName, stage, "OAuth refresh_token contains unsupported control characters", nil)
+	}
+	return nil
+}
+
+func formatOAuthAuthorizationHeader(serverName string, tok OAuthToken) (string, error) {
+	if err := validateTokenFields(serverName, "token", tok); err != nil {
+		return "", err
+	}
+	scheme := strings.TrimSpace(tok.TokenType)
+	if scheme == "" {
+		scheme = "Bearer"
+	}
+	if strings.ContainsAny(scheme, " \t\r\n\x00") {
+		return "", oauthFailed(serverName, "token", "OAuth token_type contains invalid whitespace or control characters", nil)
+	}
+	return scheme + " " + tok.AccessToken, nil
+}
+
+func wrapOAuthHTTPClient(c *http.Client, timeout time.Duration) *http.Client {
+	rejectRedirect := func(req *http.Request, _ []*http.Request) error {
+		return fmt.Errorf("OAuth redirect to %s blocked", req.URL.Redacted())
+	}
+	if c == nil {
+		return &http.Client{
+			Timeout:       timeout,
+			CheckRedirect: rejectRedirect,
+		}
+	}
+	if c.CheckRedirect == nil {
+		cp := *c
+		cp.CheckRedirect = rejectRedirect
+		return &cp
+	}
+	return c
 }
 
 func oauthFailed(server, stage, msg string, cause error) error {
@@ -102,25 +236,50 @@ func oauthFailed(server, stage, msg string, cause error) error {
 	return e
 }
 
-// SaveOAuthToken writes tok as compact single-line JSON into the OS keyring.
+// SaveOAuthToken writes tok as compact single-line JSON into the OS keyring,
+// binding it to s's canonical ResourceURL and scope.
 func SaveOAuthToken(ctx context.Context, kr keyring.Keyring, s ServerConfig, tok OAuthToken) error {
 	if kr == nil {
 		return oauthFailed(s.Name, "keyring", "OS keyring is unavailable; refusing to persist OAuth token outside keyring", nil)
 	}
-	if tok.AccessToken == "" {
-		return oauthFailed(s.Name, "keyring", "OAuth token response had an empty access_token", nil)
+	if err := validateTokenFields(s.Name, "keyring", tok); err != nil {
+		return err
+	}
+	if strings.TrimSpace(s.URL) != "" {
+		canon, err := canonicalResourceURL(s.URL)
+		if err != nil {
+			return oauthFailed(s.Name, "keyring", "cannot bind OAuth token to invalid server URL", err)
+		}
+		if tok.ResourceURL == "" {
+			tok.ResourceURL = canon
+		} else {
+			tokCanon, terr := canonicalResourceURL(tok.ResourceURL)
+			if terr != nil || tokCanon != canon {
+				return oauthFailed(s.Name, "keyring", "OAuth token resource URL does not match server URL", nil)
+			}
+			tok.ResourceURL = tokCanon
+		}
+	}
+	if tok.ServerScope == "" {
+		tok.ServerScope = normalizedServerScope(s.Scope)
+	}
+	acct := OAuthTokenKeyringAccount(s)
+	if !isValidOAuthKeyringAccount(acct) {
+		return oauthFailed(s.Name, "keyring", "OAuth keyring account is outside the mcp-oauth: namespace", nil)
 	}
 	raw, err := json.Marshal(tok)
 	if err != nil {
 		return oauthFailed(s.Name, "keyring", "could not encode OAuth token", err)
 	}
-	if err := kr.Set(ctx, keyring.Service, OAuthTokenKeyringAccount(s), string(raw)); err != nil {
+	if err := kr.Set(ctx, keyring.Service, acct, string(raw)); err != nil {
 		return oauthFailed(s.Name, "keyring", "could not save OAuth token to OS keyring", err)
 	}
 	return nil
 }
 
-// LoadOAuthToken reads s's OAuth token from the OS keyring.
+// LoadOAuthToken reads s's OAuth token from the OS keyring and enforces control-
+// character hygiene plus canonical ResourceURL and scope binding whenever s
+// carries a URL or scope.
 func LoadOAuthToken(ctx context.Context, kr keyring.Keyring, s ServerConfig) (OAuthToken, error) {
 	if kr == nil {
 		var err error
@@ -129,7 +288,16 @@ func LoadOAuthToken(ctx context.Context, kr keyring.Keyring, s ServerConfig) (OA
 			return OAuthToken{}, oauthFailed(s.Name, "keyring", "OS keyring is unavailable", err)
 		}
 	}
-	raw, err := kr.Get(ctx, keyring.Service, OAuthTokenKeyringAccount(s))
+	if s.OAuth != nil && strings.TrimSpace(s.OAuth.KeyringAccount) != "" {
+		if s.Scope == ScopeProject || s.Scope == ScopePlugin || !isValidOAuthKeyringAccount(strings.TrimSpace(s.OAuth.KeyringAccount)) {
+			return OAuthToken{}, oauthFailed(s.Name, "keyring", fmt.Sprintf("OAuth keyring_account for %q is invalid", s.Name), nil)
+		}
+	}
+	acct := OAuthTokenKeyringAccount(s)
+	if !isValidOAuthKeyringAccount(acct) {
+		return OAuthToken{}, oauthFailed(s.Name, "keyring", "OAuth keyring account is outside the mcp-oauth: namespace", nil)
+	}
+	raw, err := kr.Get(ctx, keyring.Service, acct)
 	if err != nil {
 		return OAuthToken{}, oauthFailed(s.Name, "keyring", fmt.Sprintf("no stored OAuth token for MCP server %q", s.Name), err)
 	}
@@ -137,8 +305,26 @@ func LoadOAuthToken(ctx context.Context, kr keyring.Keyring, s ServerConfig) (OA
 	if err := json.Unmarshal([]byte(raw), &tok); err != nil {
 		return OAuthToken{}, oauthFailed(s.Name, "keyring", fmt.Sprintf("stored OAuth token for %q is malformed", s.Name), err)
 	}
-	if tok.AccessToken == "" {
-		return OAuthToken{}, oauthFailed(s.Name, "keyring", fmt.Sprintf("stored OAuth token for %q is empty", s.Name), nil)
+	if err := validateTokenFields(s.Name, "keyring", tok); err != nil {
+		return OAuthToken{}, err
+	}
+	if strings.TrimSpace(s.URL) != "" {
+		wantCanon, err := canonicalResourceURL(s.URL)
+		if err != nil {
+			return OAuthToken{}, oauthFailed(s.Name, "keyring", fmt.Sprintf("MCP server %q has invalid URL for OAuth binding", s.Name), err)
+		}
+		if strings.TrimSpace(tok.ResourceURL) == "" {
+			return OAuthToken{}, oauthFailed(s.Name, "keyring", fmt.Sprintf("stored OAuth token for %q is not bound to a server URL; re-run gty mcp login %s", s.Name, s.Name), nil)
+		}
+		gotCanon, err := canonicalResourceURL(tok.ResourceURL)
+		if err != nil || gotCanon != wantCanon {
+			return OAuthToken{}, oauthFailed(s.Name, "keyring", fmt.Sprintf("stored OAuth token for %q is bound to a different server URL/origin", s.Name), nil)
+		}
+	}
+	if strings.TrimSpace(s.URL) != "" || strings.TrimSpace(s.Scope) != "" {
+		if strings.TrimSpace(tok.ServerScope) == "" || normalizedServerScope(tok.ServerScope) != normalizedServerScope(s.Scope) {
+			return OAuthToken{}, oauthFailed(s.Name, "keyring", fmt.Sprintf("stored OAuth token for %q is bound to a different server scope", s.Name), nil)
+		}
 	}
 	return tok, nil
 }
@@ -178,8 +364,13 @@ func HasValidOAuthToken(ctx context.Context, kr keyring.Keyring, s ServerConfig)
 }
 
 // LoadValidOAuthToken loads s's token from the keyring, refreshing it via the
-// token endpoint if expired and a refresh token is present.
+// token endpoint if expired and a refresh token is present. Concurrent refresh
+// attempts for the same keyring account are serialized to prevent single-use
+// OAuth 2.1 refresh token replay revocation.
 func LoadValidOAuthToken(ctx context.Context, kr keyring.Keyring, httpClient *http.Client, s ServerConfig) (OAuthToken, error) {
+	if strings.TrimSpace(s.URL) == "" {
+		return OAuthToken{}, oauthFailed(s.Name, "validate", fmt.Sprintf("MCP server %q requires a server URL for OAuth token binding", s.Name), nil)
+	}
 	if kr == nil {
 		var err error
 		kr, err = keyring.OS()
@@ -197,6 +388,20 @@ func LoadValidOAuthToken(ctx context.Context, kr keyring.Keyring, httpClient *ht
 	if tok.RefreshToken == "" {
 		return OAuthToken{}, oauthFailed(s.Name, "refresh", fmt.Sprintf("OAuth token for %q expired and has no refresh token", s.Name), nil)
 	}
+	mu := oauthAccountMutex(OAuthTokenKeyringAccount(s))
+	mu.Lock()
+	defer mu.Unlock()
+	// Re-read inside the lock: another goroutine may have already refreshed and stored a fresh token.
+	tok, err = LoadOAuthToken(ctx, kr, s)
+	if err != nil {
+		return OAuthToken{}, err
+	}
+	if !tok.Expired(time.Now()) {
+		return tok, nil
+	}
+	if tok.RefreshToken == "" {
+		return OAuthToken{}, oauthFailed(s.Name, "refresh", fmt.Sprintf("OAuth token for %q expired and has no refresh token", s.Name), nil)
+	}
 	return RefreshOAuthToken(ctx, kr, httpClient, s, tok)
 }
 
@@ -204,9 +409,13 @@ func LoadValidOAuthToken(ctx context.Context, kr keyring.Keyring, httpClient *ht
 // endpoints from explicit OAuthConfig overrides or RFC 9728 / RFC 8414
 // well-known discovery documents.
 func DiscoverOAuthMetadata(ctx context.Context, httpClient *http.Client, serverName, serverURL string, cfg *OAuthConfig) (OAuthMetadata, error) {
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 15 * time.Second}
+	httpClient = wrapOAuthHTTPClient(httpClient, 15*time.Second)
+	serverU, err := validateOAuthEndpointURL(serverName, "discovery", "server_url", serverURL, true)
+	if err != nil {
+		return OAuthMetadata{}, err
 	}
+	allowLoopback := isLoopbackHost(serverU.Hostname())
+
 	var meta OAuthMetadata
 	if cfg != nil {
 		meta.Issuer = cfg.Issuer
@@ -215,7 +424,7 @@ func DiscoverOAuthMetadata(ctx context.Context, httpClient *http.Client, serverN
 		meta.RegistrationEndpoint = cfg.RegistrationURL
 	}
 	if meta.AuthorizationEndpoint != "" && meta.TokenEndpoint != "" {
-		if err := validateMetadataEndpoints(serverName, meta); err != nil {
+		if err := validateMetadataEndpoints(serverName, meta, allowLoopback); err != nil {
 			return OAuthMetadata{}, err
 		}
 		return meta, nil
@@ -223,15 +432,11 @@ func DiscoverOAuthMetadata(ctx context.Context, httpClient *http.Client, serverN
 
 	issuerBase := strings.TrimRight(meta.Issuer, "/")
 	if issuerBase != "" {
-		if _, err := validateOAuthEndpointURL(serverName, "discovery", "issuer", issuerBase); err != nil {
+		if _, err := validateOAuthEndpointURL(serverName, "discovery", "issuer", issuerBase, allowLoopback); err != nil {
 			return OAuthMetadata{}, err
 		}
 	} else {
-		u, err := validateOAuthEndpointURL(serverName, "discovery", "server_url", serverURL)
-		if err != nil {
-			return OAuthMetadata{}, err
-		}
-		origin := u.Scheme + "://" + u.Host
+		origin := serverU.Scheme + "://" + serverU.Host
 		// Try RFC 9728 Protected Resource Metadata first.
 		prmURL := origin + "/.well-known/oauth-protected-resource"
 		var prm struct {
@@ -240,7 +445,7 @@ func DiscoverOAuthMetadata(ctx context.Context, httpClient *http.Client, serverN
 		}
 		if fetchJSON(ctx, httpClient, prmURL, &prm) == nil && len(prm.AuthorizationServers) > 0 {
 			cand := strings.TrimRight(prm.AuthorizationServers[0], "/")
-			if _, cerr := validateOAuthEndpointURL(serverName, "discovery", "authorization_server", cand); cerr != nil {
+			if _, cerr := validateOAuthEndpointURL(serverName, "discovery", "authorization_server", cand, allowLoopback); cerr != nil {
 				return OAuthMetadata{}, cerr
 			}
 			issuerBase = cand
@@ -259,8 +464,14 @@ func DiscoverOAuthMetadata(ctx context.Context, httpClient *http.Client, serverN
 		issuerBase + "/.well-known/oauth-authorization-server",
 		issuerBase + "/.well-known/openid-configuration",
 	} {
-		if err := fetchJSON(ctx, httpClient, candidate, &discovered); err == nil &&
-			discovered.AuthorizationEndpoint != "" && discovered.TokenEndpoint != "" {
+		var cand OAuthMetadata
+		if err := fetchJSON(ctx, httpClient, candidate, &cand); err == nil &&
+			cand.AuthorizationEndpoint != "" && cand.TokenEndpoint != "" {
+			if cand.Issuer != "" && strings.TrimRight(cand.Issuer, "/") != issuerBase {
+				lastErr = fmt.Errorf("discovered issuer %q does not match expected issuer %q", cand.Issuer, issuerBase)
+				continue
+			}
+			discovered = cand
 			lastErr = nil
 			break
 		} else if err != nil {
@@ -288,7 +499,7 @@ func DiscoverOAuthMetadata(ctx context.Context, httpClient *http.Client, serverN
 		return OAuthMetadata{}, oauthFailed(serverName, "discovery",
 			fmt.Sprintf("OAuth discovery for %q did not provide authorization and token endpoints", serverName), lastErr)
 	}
-	if err := validateMetadataEndpoints(serverName, meta); err != nil {
+	if err := validateMetadataEndpoints(serverName, meta, allowLoopback); err != nil {
 		return OAuthMetadata{}, err
 	}
 	if len(meta.CodeChallengeMethods) > 0 && !containsString(meta.CodeChallengeMethods, "S256") {
@@ -298,16 +509,24 @@ func DiscoverOAuthMetadata(ctx context.Context, httpClient *http.Client, serverN
 	return meta, nil
 }
 
-func validateOAuthEndpointURL(serverName, stage, field, raw string) (*url.URL, error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && !isLoopbackHTTP(u)) {
+func validateOAuthEndpointURL(serverName, stage, field, raw string, allowLoopback bool) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || (u.Scheme != "https" && !(allowLoopback && isLoopbackHTTP(u))) {
 		return nil, oauthFailed(serverName, stage,
-			fmt.Sprintf("OAuth %s for %q must use https (or loopback http)", field, serverName), err)
+			fmt.Sprintf("OAuth %s for %q must use https (or loopback http for loopback servers)", field, serverName), err)
+	}
+	if u.User != nil {
+		return nil, oauthFailed(serverName, stage,
+			fmt.Sprintf("OAuth %s for %q must not embed credentials", field, serverName), nil)
+	}
+	if !allowLoopback && isLoopbackOrLinkLocalHost(u.Hostname()) {
+		return nil, oauthFailed(serverName, stage,
+			fmt.Sprintf("OAuth %s for remote server %q cannot target loopback or link-local addresses", field, serverName), nil)
 	}
 	return u, nil
 }
 
-func validateMetadataEndpoints(serverName string, meta OAuthMetadata) error {
+func validateMetadataEndpoints(serverName string, meta OAuthMetadata, allowLoopback bool) error {
 	for _, ep := range []struct {
 		name string
 		raw  string
@@ -319,7 +538,7 @@ func validateMetadataEndpoints(serverName string, meta OAuthMetadata) error {
 		if ep.raw == "" {
 			continue
 		}
-		if _, err := validateOAuthEndpointURL(serverName, "discovery", ep.name, ep.raw); err != nil {
+		if _, err := validateOAuthEndpointURL(serverName, "discovery", ep.name, ep.raw, allowLoopback); err != nil {
 			return err
 		}
 	}
@@ -329,12 +548,14 @@ func validateMetadataEndpoints(serverName string, meta OAuthMetadata) error {
 // RegisterOAuthClient performs RFC 7591 Dynamic Client Registration for a
 // public PKCE loopback client (MCP-2).
 func RegisterOAuthClient(ctx context.Context, httpClient *http.Client, serverName, registrationURL, redirectURI string) (DynamicClientRegistration, error) {
-	if _, err := validateOAuthEndpointURL(serverName, "registration", "registration_endpoint", registrationURL); err != nil {
+	return registerOAuthClient(ctx, httpClient, serverName, registrationURL, redirectURI, true)
+}
+
+func registerOAuthClient(ctx context.Context, httpClient *http.Client, serverName, registrationURL, redirectURI string, allowLoopback bool) (DynamicClientRegistration, error) {
+	if _, err := validateOAuthEndpointURL(serverName, "registration", "registration_endpoint", registrationURL, allowLoopback); err != nil {
 		return DynamicClientRegistration{}, err
 	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 15 * time.Second}
-	}
+	httpClient = wrapOAuthHTTPClient(httpClient, 15*time.Second)
 	payload := map[string]any{
 		"client_name":                oauthClientName,
 		"redirect_uris":              []string{redirectURI},
@@ -395,10 +616,8 @@ func OAuthLogin(ctx context.Context, s ServerConfig, opts OAuthLoginOptions) (OA
 			return OAuthToken{}, oauthFailed(s.Name, "keyring", "OS keyring is unavailable; cannot store OAuth tokens safely", err)
 		}
 	}
-	httpClient := opts.HTTPClient
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
-	}
+	httpClient := wrapOAuthHTTPClient(opts.HTTPClient, 30*time.Second)
+	allowLoopback := isLoopbackURL(s.URL)
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -424,7 +643,7 @@ func OAuthLogin(ctx context.Context, s ServerConfig, opts OAuthLoginOptions) (OA
 	if s.OAuth != nil && strings.TrimSpace(s.OAuth.ClientID) != "" {
 		clientID = strings.TrimSpace(s.OAuth.ClientID)
 	} else if meta.RegistrationEndpoint != "" {
-		reg, rerr := RegisterOAuthClient(ctx, httpClient, s.Name, meta.RegistrationEndpoint, redirectURI)
+		reg, rerr := registerOAuthClient(ctx, httpClient, s.Name, meta.RegistrationEndpoint, redirectURI, allowLoopback)
 		if rerr != nil {
 			return OAuthToken{}, rerr
 		}
@@ -513,7 +732,7 @@ func OAuthLogin(ctx context.Context, s ServerConfig, opts OAuthLoginOptions) (OA
 		form.Set("client_secret", clientSecret)
 	}
 
-	tok, err := exchangeOAuthToken(ctx, httpClient, s.Name, meta.TokenEndpoint, form, clientID, nowFn())
+	tok, err := exchangeOAuthToken(ctx, httpClient, s.Name, meta.TokenEndpoint, form, clientID, nowFn(), allowLoopback)
 	if err != nil {
 		return OAuthToken{}, err
 	}
@@ -531,9 +750,11 @@ func OAuthLogin(ctx context.Context, s ServerConfig, opts OAuthLoginOptions) (OA
 // RefreshOAuthToken exchanges a stored refresh token for a fresh access token
 // and persists the refreshed token back to the OS keyring.
 func RefreshOAuthToken(ctx context.Context, kr keyring.Keyring, httpClient *http.Client, s ServerConfig, prev OAuthToken) (OAuthToken, error) {
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
+	if strings.TrimSpace(s.URL) == "" {
+		return OAuthToken{}, oauthFailed(s.Name, "refresh", fmt.Sprintf("MCP server %q requires a server URL for OAuth refresh", s.Name), nil)
 	}
+	httpClient = wrapOAuthHTTPClient(httpClient, 30*time.Second)
+	allowLoopback := isLoopbackURL(s.URL)
 	tokenURL := prev.TokenURL
 	if tokenURL == "" && s.OAuth != nil {
 		tokenURL = s.OAuth.TokenURL
@@ -560,7 +781,7 @@ func RefreshOAuthToken(ctx context.Context, kr keyring.Keyring, httpClient *http
 			form.Set("client_secret", secret)
 		}
 	}
-	tok, err := exchangeOAuthToken(ctx, httpClient, s.Name, tokenURL, form, clientID, time.Now())
+	tok, err := exchangeOAuthToken(ctx, httpClient, s.Name, tokenURL, form, clientID, time.Now(), allowLoopback)
 	if err != nil {
 		return OAuthToken{}, err
 	}
@@ -573,10 +794,11 @@ func RefreshOAuthToken(ctx context.Context, kr keyring.Keyring, httpClient *http
 	return tok, nil
 }
 
-func exchangeOAuthToken(ctx context.Context, httpClient *http.Client, serverName, tokenURL string, form url.Values, clientID string, now time.Time) (OAuthToken, error) {
-	if _, err := validateOAuthEndpointURL(serverName, "token", "token_endpoint", tokenURL); err != nil {
+func exchangeOAuthToken(ctx context.Context, httpClient *http.Client, serverName, tokenURL string, form url.Values, clientID string, now time.Time, allowLoopback bool) (OAuthToken, error) {
+	if _, err := validateOAuthEndpointURL(serverName, "token", "token_endpoint", tokenURL, allowLoopback); err != nil {
 		return OAuthToken{}, err
 	}
+	httpClient = wrapOAuthHTTPClient(httpClient, 30*time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return OAuthToken{}, oauthFailed(serverName, "token", "invalid OAuth token endpoint", err)
@@ -628,6 +850,9 @@ func exchangeOAuthToken(ctx context.Context, httpClient *http.Client, serverName
 		Scope:        tr.Scope,
 		ClientID:     clientID,
 		TokenURL:     tokenURL,
+	}
+	if err := validateTokenFields(serverName, "token", tok); err != nil {
+		return OAuthToken{}, err
 	}
 	if tr.ExpiresIn > 0 {
 		tok.ExpiresAt = now.Add(time.Duration(tr.ExpiresIn) * time.Second).UTC()

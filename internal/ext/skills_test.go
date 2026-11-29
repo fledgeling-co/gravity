@@ -54,6 +54,7 @@ func TestDiscoverSkillsSymlinkedDir(t *testing.T) {
 }
 
 func TestSkillDirs(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
 	dirs := SkillDirs("/repo", "/home/u")
 	// user dir first, so a user skill takes priority over a repo skill
 	if dirs[0] != "/home/u/.config/gravity/skills" {
@@ -66,6 +67,7 @@ func TestSkillDirs(t *testing.T) {
 
 // EXT-13: SkillDirsWithOptions honors exact precedence and cross-harness opt-in.
 func TestSkillDirsWithOptionsPrecedence(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
 	gotOff := SkillDirsWithOptions("/repo", "/home/u", []string{"~/custom-skills", "/opt/skills"}, false)
 	wantOff := []string{
 		"/home/u/.config/gravity/skills",
@@ -189,6 +191,7 @@ func TestRunHookFailClosed(t *testing.T) {
 // Markdown commands are discovered from the command dirs, user before repo, with
 // front-matter descriptions parsed (EXT-8).
 func TestDiscoverCommands(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
 	home := t.TempDir()
 	repo := t.TempDir()
 	udir := filepath.Join(home, ".config", "gravity", "commands")

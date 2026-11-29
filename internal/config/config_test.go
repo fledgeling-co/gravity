@@ -424,3 +424,88 @@ func TestWave12RepoNarrowingSecurity(t *testing.T) {
 		t.Errorf("repo could not lower context.working_view_tokens: got %q/%s", res.Value, res.Source)
 	}
 }
+
+// b4-011: validate concurrency.max and mcp.idle_timeout_minutes bounds, and
+// ensure untrusted repos cannot disable auto-compaction, delay compaction,
+// extend idle MCP timeouts, or widen thinking effort.
+func TestSpendAndIntegerConfigBounds(t *testing.T) {
+	// concurrency.max and mcp.idle_timeout_minutes reject invalid/out-of-bounds values.
+	for _, bad := range []string{"0", "-5", "abc", "1.5", "65", "99999"} {
+		assertReason(t, New().Set("concurrency.max", bad), errs.ReasonInvalidConfigValue)
+	}
+	for _, okVal := range []string{"1", "4", "64"} {
+		if err := New().Set("concurrency.max", okVal); err != nil {
+			t.Errorf("Set(concurrency.max, %q) failed: %v", okVal, err)
+		}
+	}
+	for _, bad := range []string{"0", "-1", "abc", "1.5", "1441", "999999"} {
+		assertReason(t, New().Set("mcp.idle_timeout_minutes", bad), errs.ReasonInvalidConfigValue)
+	}
+	for _, okVal := range []string{"1", "10", "1440"} {
+		if err := New().Set("mcp.idle_timeout_minutes", okVal); err != nil {
+			t.Errorf("Set(mcp.idle_timeout_minutes, %q) failed: %v", okVal, err)
+		}
+	}
+
+	// Untrusted repo cannot disable context.auto_compact, but can re-enable it.
+	r := New().WithEnv(noEnv)
+	r.SetRepo("context.auto_compact", "false")
+	if res, _ := r.Resolve("context.auto_compact"); res.Value != "true" || res.Source == LayerRepo {
+		t.Errorf("repo disabled context.auto_compact: %q/%s", res.Value, res.Source)
+	}
+	r = New().WithEnv(noEnv)
+	r.SetUser("context.auto_compact", "false")
+	r.SetRepo("context.auto_compact", "true")
+	if res, _ := r.Resolve("context.auto_compact"); res.Value != "true" || res.Source != LayerRepo {
+		t.Errorf("repo should be able to tighten context.auto_compact to true: %q/%s", res.Value, res.Source)
+	}
+
+	// Untrusted repo cannot raise context.compact_threshold_pct or mcp.idle_timeout_minutes, but can lower them.
+	r = New().WithEnv(noEnv)
+	r.SetRepo("context.compact_threshold_pct", "99")
+	if res, _ := r.Resolve("context.compact_threshold_pct"); res.Value != "80" || res.Source == LayerRepo {
+		t.Errorf("repo raised context.compact_threshold_pct: %q/%s", res.Value, res.Source)
+	}
+	r = New().WithEnv(noEnv)
+	r.SetRepo("context.compact_threshold_pct", "50")
+	if res, _ := r.Resolve("context.compact_threshold_pct"); res.Value != "50" || res.Source != LayerRepo {
+		t.Errorf("repo could not lower context.compact_threshold_pct: %q/%s", res.Value, res.Source)
+	}
+	r = New().WithEnv(noEnv)
+	r.SetRepo("mcp.idle_timeout_minutes", "60")
+	if res, _ := r.Resolve("mcp.idle_timeout_minutes"); res.Value != "10" || res.Source == LayerRepo {
+		t.Errorf("repo raised mcp.idle_timeout_minutes: %q/%s", res.Value, res.Source)
+	}
+	r = New().WithEnv(noEnv)
+	r.SetRepo("mcp.idle_timeout_minutes", "5")
+	if res, _ := r.Resolve("mcp.idle_timeout_minutes"); res.Value != "5" || res.Source != LayerRepo {
+		t.Errorf("repo could not lower mcp.idle_timeout_minutes: %q/%s", res.Value, res.Source)
+	}
+
+	// Untrusted repo cannot force higher thinking.* levels, but can lower thinking effort.
+	for _, key := range []string{"thinking.level", "thinking.plan", "thinking.act", "thinking.verify"} {
+		r = New().WithEnv(noEnv)
+		r.SetRepo(key, "xhigh")
+		if res, _ := r.Resolve(key); res.Value != "" || res.Source == LayerRepo {
+			t.Errorf("repo raised %s from default to %q/%s", key, res.Value, res.Source)
+		}
+		r = New().WithEnv(noEnv)
+		r.SetUser(key, "low")
+		r.SetRepo(key, "high")
+		if res, _ := r.Resolve(key); res.Value != "low" || res.Source != LayerUser {
+			t.Errorf("repo raised %s over user=low to %q/%s", key, res.Value, res.Source)
+		}
+		r = New().WithEnv(noEnv)
+		r.SetUser(key, "low")
+		r.SetRepo(key, "")
+		if res, _ := r.Resolve(key); res.Value != "low" || res.Source != LayerUser {
+			t.Errorf("repo cleared %s over user=low to %q/%s", key, res.Value, res.Source)
+		}
+		r = New().WithEnv(noEnv)
+		r.SetUser(key, "high")
+		r.SetRepo(key, "low")
+		if res, _ := r.Resolve(key); res.Value != "low" || res.Source != LayerRepo {
+			t.Errorf("repo could not lower %s from high to low: %q/%s", key, res.Value, res.Source)
+		}
+	}
+}
