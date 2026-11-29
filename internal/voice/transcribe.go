@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -404,7 +405,17 @@ func ReadValidatedAudioFile(audioPath string, maxBytes int64, home string) ([]by
 		return nil, "", err
 	}
 
-	f, err := os.Open(resolved)
+	preInfo, err := os.Stat(resolved)
+	if err != nil {
+		return nil, "", errs.New(errs.ReasonVoiceUnavailable,
+			fmt.Sprintf("cannot stat audio file: %s", sanitizeText(err.Error())), nil)
+	}
+	if !preInfo.Mode().IsRegular() {
+		return nil, "", errs.New(errs.ReasonMediaUnsupported,
+			"audio path must be a regular file", nil)
+	}
+
+	f, err := os.OpenFile(resolved, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, "", errs.New(errs.ReasonVoiceUnavailable,
 			fmt.Sprintf("cannot open audio file: %s", sanitizeText(err.Error())), nil)
@@ -605,8 +616,9 @@ func deepestAncestorEval(absPath string) string {
 	}
 }
 
-// sanitizeText strips ANSI/OSC/CSI escapes and C0/DEL/C1 control characters
-// (SEC-3), flattening newlines to single spaces for safe composer insertion.
+// sanitizeText strips ANSI/OSC/CSI escapes, C0/DEL/C1 control characters, and
+// Unicode bidi override / invisible format runes (SEC-3), flattening newlines
+// to single spaces for safe composer insertion.
 func sanitizeText(s string) string {
 	stripped := ansi.Strip(s)
 	if strings.ContainsRune(stripped, '\x1b') {
@@ -616,15 +628,25 @@ func sanitizeText(s string) string {
 	b.Grow(len(stripped))
 	for _, r := range stripped {
 		switch {
-		case r == '\n' || r == '\r' || r == '\t':
+		case r == '\n' || r == '\r' || r == '\t' || r == 0x2028 || r == 0x2029:
 			b.WriteByte(' ')
 		case r < 0x20 || (r >= 0x7f && r <= 0x9f):
 			// drop C0, DEL, C1 controls
+		case isBidiOrFormatControl(r):
+			// drop Unicode bidi overrides / isolates / invisible format controls
 		default:
 			b.WriteRune(r)
 		}
 	}
 	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+func isBidiOrFormatControl(r rune) bool {
+	return (r >= 0x202a && r <= 0x202e) || // LRE, RLE, PDF, LRO, RLO
+		(r >= 0x2066 && r <= 0x2069) || // LRI, RLI, FSI, PDI
+		r == 0x200e || r == 0x200f || // LRM, RLM
+		r == 0x061c || // ALM
+		r == 0xfeff // BOM
 }
 
 func stripUnclosedEscapes(s string) string {

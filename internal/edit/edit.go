@@ -26,33 +26,85 @@ func hashContent(b []byte) string {
 // Tracker records which files were read this session and their hash at read time
 // (EDIT-1, EDIT-2).
 type Tracker struct {
-	mu     sync.Mutex // reads run concurrently (LOOP-2), and each notes what it read
-	hashes map[string]string
+	mu      sync.Mutex        // reads run concurrently (LOOP-2), and each notes what it read
+	hashes  map[string]string // canonical path → content hash
+	aliases map[string]string // raw/cleaned path spelling → canonical path
 }
 
 // NewTracker returns an empty tracker.
-func NewTracker() *Tracker { return &Tracker{hashes: map[string]string{}} }
+func NewTracker() *Tracker {
+	return &Tracker{hashes: map[string]string{}, aliases: map[string]string{}}
+}
 
 // Record notes a file's content as the last-read state.
 func (t *Tracker) Record(path string, content []byte) {
 	h := hashContent(content)
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.hashes == nil {
+		t.hashes = map[string]string{}
+	}
 	t.hashes[path] = h
+	if t.aliases != nil {
+		if canon, ok := t.aliases[filepath.Clean(path)]; ok {
+			t.hashes[canon] = h
+		}
+	}
+}
+
+// recordCanonical records content keyed by its canonical path while remembering
+// rawPath as an alias so callers querying Tracker with the relative path still
+// observe the same entry.
+func (t *Tracker) recordCanonical(real, rawPath string, content []byte) {
+	h := hashContent(content)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.hashes == nil {
+		t.hashes = map[string]string{}
+	}
+	if t.aliases == nil {
+		t.aliases = map[string]string{}
+	}
+	t.hashes[real] = h
+	if rawPath != "" && rawPath != real {
+		t.aliases[rawPath] = real
+		if cleaned := filepath.Clean(rawPath); cleaned != real {
+			t.aliases[cleaned] = real
+		}
+	}
+}
+
+func (t *Tracker) lookupLocked(path string) (string, bool) {
+	if h, ok := t.hashes[path]; ok {
+		return h, true
+	}
+	if t.aliases != nil {
+		if canon, ok := t.aliases[path]; ok {
+			if h, ok2 := t.hashes[canon]; ok2 {
+				return h, true
+			}
+		}
+		if canon, ok := t.aliases[filepath.Clean(path)]; ok {
+			if h, ok2 := t.hashes[canon]; ok2 {
+				return h, true
+			}
+		}
+	}
+	return "", false
 }
 
 // WasRead reports whether the file was read this session.
 func (t *Tracker) WasRead(path string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	_, ok := t.hashes[path]
+	_, ok := t.lookupLocked(path)
 	return ok
 }
 
 // Matches reports whether content still equals what was last read.
 func (t *Tracker) Matches(path string, content []byte) bool {
 	t.mu.Lock()
-	h, ok := t.hashes[path]
+	h, ok := t.lookupLocked(path)
 	t.mu.Unlock()
 	return ok && h == hashContent(content)
 }
@@ -186,7 +238,7 @@ func (e *Engine) ApplyGated(path string, edits []Edit) (ApplyResult, error) {
 		return ApplyResult{}, errs.New(errs.ReasonFileTooLarge, "file too large to edit whole: "+path,
 			map[string]string{"path": path})
 	}
-	if !e.tracker.WasRead(path) {
+	if !e.tracker.WasRead(real) {
 		return ApplyResult{}, errs.New(errs.ReasonEditReadBeforeWrite, "file was not read this session: "+path,
 			map[string]string{"path": path})
 	}
@@ -194,7 +246,7 @@ func (e *Engine) ApplyGated(path string, edits []Edit) (ApplyResult, error) {
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	if !e.tracker.Matches(path, cur) {
+	if !e.tracker.Matches(real, cur) {
 		return ApplyResult{}, errs.New(errs.ReasonEditStaleRead, "file changed since it was read: "+path,
 			map[string]string{"path": path})
 	}
@@ -211,16 +263,14 @@ func (e *Engine) ApplyGated(path string, edits []Edit) (ApplyResult, error) {
 		// leave the file as it was; report the break and the revert
 		return ApplyResult{Rungs: rungs, Syntax: syn, Reverted: true}, nil
 	}
-	if e.Hist != nil {
-		e.Hist.Record(path, e.Turn, cur, true) // snapshot pre-edit state for /rewind (EDIT-10)
-	}
 	out := workspace.Restore(next, enc, ending)
 	if err := atomicWrite(real, out); err != nil {
 		return ApplyResult{Rungs: rungs, Syntax: syn}, err
 	}
-	e.tracker.Record(path, out)
+	e.tracker.recordCanonical(real, path, out)
 	if e.Hist != nil {
-		e.Hist.NoteWrite(path, out)
+		e.Hist.Record(real, e.Turn, cur, true) // snapshot pre-edit state after write succeeds (EDIT-10)
+		e.Hist.NoteWrite(real, out)
 	}
 	return ApplyResult{Rungs: rungs, Syntax: syn}, nil
 }
@@ -240,7 +290,7 @@ func (e *Engine) Read(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	e.tracker.Record(path, b)
+	e.tracker.recordCanonical(real, path, b)
 	return b, nil
 }
 
@@ -254,7 +304,7 @@ func (e *Engine) Apply(path string, edits []Edit) error {
 		return errs.New(errs.ReasonFileTooLarge, "file too large to edit whole: "+path,
 			map[string]string{"path": path})
 	}
-	if !e.tracker.WasRead(path) {
+	if !e.tracker.WasRead(real) {
 		return errs.New(errs.ReasonEditReadBeforeWrite, "file was not read this session: "+path,
 			map[string]string{"path": path})
 	}
@@ -262,7 +312,7 @@ func (e *Engine) Apply(path string, edits []Edit) error {
 	if err != nil {
 		return err
 	}
-	if !e.tracker.Matches(path, cur) {
+	if !e.tracker.Matches(real, cur) {
 		return errs.New(errs.ReasonEditStaleRead, "file changed since it was read: "+path,
 			map[string]string{"path": path})
 	}
@@ -273,7 +323,7 @@ func (e *Engine) Apply(path string, edits []Edit) error {
 	if err := atomicWrite(real, []byte(next)); err != nil {
 		return err
 	}
-	e.tracker.Record(path, []byte(next)) // the written content is the new known state
+	e.tracker.recordCanonical(real, path, []byte(next)) // the written content is the new known state
 	return nil
 }
 
@@ -321,7 +371,15 @@ func (e *Engine) Write(path string, content []byte) error {
 			return errs.New(errs.ReasonEditTargetNotUnique, "path is a directory: "+path,
 				map[string]string{"path": path})
 		}
-		if !e.tracker.WasRead(path) {
+		if !fi.Mode().IsRegular() {
+			return errs.New(errs.ReasonEditTargetNotUnique, "path is not a regular file: "+path,
+				map[string]string{"path": path})
+		}
+		if fi.Size() > e.ws.Max() {
+			return errs.New(errs.ReasonFileTooLarge, "file too large to replace whole: "+path,
+				map[string]string{"path": path})
+		}
+		if !e.tracker.WasRead(real) {
 			return errs.New(errs.ReasonEditReadBeforeWrite, "file exists but was not read this session: "+path,
 				map[string]string{"path": path})
 		}
@@ -329,7 +387,7 @@ func (e *Engine) Write(path string, content []byte) error {
 		if readErr != nil {
 			return readErr
 		}
-		if !e.tracker.Matches(path, cur) {
+		if !e.tracker.Matches(real, cur) {
 			return errs.New(errs.ReasonEditStaleRead, "file changed since it was read: "+path,
 				map[string]string{"path": path})
 		}
@@ -337,16 +395,16 @@ func (e *Engine) Write(path string, content []byte) error {
 		// WS-4: an existing file keeps its encoding and line ending.
 		_, enc, ending := workspace.Normalize(cur)
 		content = workspace.Restore(strings.ReplaceAll(string(content), "\r\n", "\n"), enc, ending)
-	}
-	if e.Hist != nil {
-		e.Hist.Record(path, e.Turn, pre, existed) // snapshot pre-edit state for /rewind (EDIT-10)
+	} else if !os.IsNotExist(statErr) {
+		return statErr
 	}
 	if err := atomicWrite(real, content); err != nil {
 		return err
 	}
-	e.tracker.Record(path, content)
+	e.tracker.recordCanonical(real, path, content)
 	if e.Hist != nil {
-		e.Hist.NoteWrite(path, content)
+		e.Hist.Record(real, e.Turn, pre, existed) // snapshot pre-edit state after write succeeds (EDIT-10)
+		e.Hist.NoteWrite(real, content)
 	}
 	return nil
 }
@@ -356,5 +414,9 @@ func (e *Engine) Write(path string, content []byte) error {
 // view_file uses this to share the edit engine's read-tracking: a file the model
 // viewed is editable, and one changed on disk since is caught.
 func (e *Engine) NoteRead(path string, content []byte) {
+	if real, err := e.resolve(path); err == nil {
+		e.tracker.recordCanonical(real, path, content)
+		return
+	}
 	e.tracker.Record(path, content)
 }

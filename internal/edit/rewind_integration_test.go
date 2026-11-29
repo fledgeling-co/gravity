@@ -30,9 +30,15 @@ func TestEngineRecordsHistoryForRewind(t *testing.T) {
 		t.Fatalf("write did not apply: %q", b)
 	}
 
-	read := func(s string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, s)) }
-	write := func(s string, b []byte) error { return os.WriteFile(filepath.Join(dir, s), b, 0o644) }
-	remove := func(s string) error { return os.Remove(filepath.Join(dir, s)) }
+	resolve := func(s string) string {
+		if filepath.IsAbs(s) {
+			return s
+		}
+		return filepath.Join(dir, s)
+	}
+	read := func(s string) ([]byte, error) { return os.ReadFile(resolve(s)) }
+	write := func(s string, b []byte) error { return os.WriteFile(resolve(s), b, 0o644) }
+	remove := func(s string) error { return os.Remove(resolve(s)) }
 	if err := eng.Hist.Rewind(0, read, write, remove); err != nil {
 		t.Fatalf("rewind: %v", err)
 	}

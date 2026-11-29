@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
+	"github.com/fledgeling-co/gravity/internal/redact"
 	"github.com/fledgeling-co/gravity/internal/sandbox"
 )
 
@@ -27,7 +29,12 @@ func TestLSPDiagnose(t *testing.T) {
 		t.Fatalf("build fakelsp: %v\n%s", err, out)
 	}
 
-	srv := LSPServer{Langs: []string{".go"}, Command: bin, LanguageID: "go"}
+	srv := LSPServer{
+		Langs:      []string{".go"},
+		Command:    bin,
+		LanguageID: "go",
+		Wrap:       func(argv []string) ([]string, error) { return argv, nil },
+	}
 	ds, err := srv.Diagnose(context.Background(), "file:///x/main.go", "package x\n\n Foo()\n", 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +52,12 @@ func TestLSPDiagnose(t *testing.T) {
 }
 
 func TestLSPMissingServer(t *testing.T) {
-	srv := LSPServer{Langs: []string{".go"}, Command: "/nonexistent/lsp", LanguageID: "go"}
+	srv := LSPServer{
+		Langs:      []string{".go"},
+		Command:    "/nonexistent/lsp",
+		LanguageID: "go",
+		Wrap:       func(argv []string) ([]string, error) { return argv, nil },
+	}
 	_, err := srv.Diagnose(context.Background(), "file:///x.go", "package x\n", time.Second)
 	if err == nil {
 		t.Error("a missing server should error, not hang")
@@ -545,5 +557,152 @@ func TestLSPPoolConcurrentQueriesRace(t *testing.T) {
 	close(errsCh)
 	for err := range errsCh {
 		t.Fatalf("concurrent query failed: %v", err)
+	}
+}
+
+// b5-008: LSPServer.Diagnose fails closed when Wrap == nil, DiagnoseFile
+// redacts secrets from diagnostics, and filteredLSPEnv strips secret patterns.
+func TestLSPSecurityHardening(t *testing.T) {
+	// 1. LSPServer.Diagnose with Wrap == nil refuses to run.
+	marker := filepath.Join(t.TempDir(), "ran")
+	srv := LSPServer{
+		Langs:      []string{".go"},
+		Command:    "/bin/sh",
+		Args:       []string{"-c", "touch " + marker},
+		LanguageID: "go",
+	}
+	_, err := srv.Diagnose(context.Background(), "file:///x.go", "package x\n", time.Second)
+	var ge *errs.Error
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonSandboxUnavailable {
+		t.Fatalf("Diagnose without Wrap: err=%v, want SANDBOX_UNAVAILABLE", err)
+	}
+	if _, serr := os.Stat(marker); serr == nil {
+		t.Fatal("SBX-6 escape: unwrapped LSPServer.Diagnose executed command")
+	}
+
+	// 2. filteredLSPEnv strips broad secret-key patterns while keeping normal vars.
+	gotEnv := filteredLSPEnv([]string{
+		"PATH=/usr/bin",
+		"HOME=/tmp/home",
+		"STRIPE_SECRET_KEY=sk_live_123",
+		"NPM_TOKEN=npm_abc",
+		"DATABASE_PASSWORD=hunter2",
+		"MY_CUSTOM_API_KEY=xyz",
+		"lower_token=abc",
+		"GOPATH=/tmp/go",
+	})
+	joined := strings.Join(gotEnv, "\n")
+	for _, banned := range []string{"STRIPE_SECRET_KEY", "NPM_TOKEN", "DATABASE_PASSWORD", "MY_CUSTOM_API_KEY", "lower_token"} {
+		if strings.Contains(joined, banned) {
+			t.Errorf("filteredLSPEnv leaked %s: %v", banned, gotEnv)
+		}
+	}
+	for _, keep := range []string{"PATH=/usr/bin", "HOME=/tmp/home", "GOPATH=/tmp/go"} {
+		if !strings.Contains(joined, keep) {
+			t.Errorf("filteredLSPEnv dropped %s: %v", keep, gotEnv)
+		}
+	}
+
+	// 3. LSPPool.DiagnoseFile redacts secrets from Message and Source.
+	ws := t.TempDir()
+	goFile := filepath.Join(ws, "secret.go")
+	src := "package main\n// DIAG_SECRET\nfunc main() { BROKEN() }\n"
+	if err := os.WriteFile(goFile, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	red := redact.New()
+	red.AddLiteral("helperlsp")
+	pool := NewLSPPool(LSPPoolConfig{
+		WorkspaceRoot: ws,
+		Servers:       []LSPServer{helperLSPServer([]string{".go"}, "go")},
+		Sandbox:       LSPSandboxOptions{Enforce: false},
+		BaseEnv:       append(os.Environ(), "GO_WANT_LSP_HELPER=1"),
+		Redactor:      red,
+	})
+	defer pool.Close()
+
+	ds, err := pool.DiagnoseFile(context.Background(), goFile, src, 5*time.Second)
+	if err != nil {
+		t.Fatalf("DiagnoseFile: %v", err)
+	}
+	if len(ds) == 0 {
+		t.Fatal("expected at least one diagnostic")
+	}
+	if strings.Contains(ds[0].Message, "ghp_1234567890abcdefghij1234567890") {
+		t.Fatalf("DiagnoseFile leaked secret in Message: %q", ds[0].Message)
+	}
+	if strings.Contains(ds[0].Source, "helperlsp") {
+		t.Fatalf("DiagnoseFile leaked secret in Source: %q", ds[0].Source)
+	}
+}
+
+// b5-009: readLoop dispatches server-initiated JSON-RPC replies off-goroutine
+// so a blocked stdin pipe / busy writeMu never stalls draining stdout or Close.
+func TestLSPReadLoopDoesNotDeadlockOnBlockedStdin(t *testing.T) {
+	srvInR, srvInW := io.Pipe()
+	srvOutR, srvOutW := io.Pipe()
+	defer srvInR.Close()
+
+	c := &lspClient{
+		in:          srvInW,
+		pending:     map[int]chan lspRPCOutcome{},
+		docs:        map[string]*openedDoc{},
+		diags:       map[string][]LSPDiagnostic{},
+		diagVersion: map[string]int{},
+		diagWaiters: map[string][]chan struct{}{},
+		readDone:    make(chan struct{}),
+		replyCh:     make(chan any, 8),
+		replyStop:   make(chan struct{}),
+		replyDone:   make(chan struct{}),
+	}
+	// Register a pending client response that arrives AFTER server-initiated requests.
+	respCh := make(chan lspRPCOutcome, 1)
+	c.pending[42] = respCh
+
+	go c.replyLoop()
+	go c.readLoop(bufio.NewReader(srvOutR))
+
+	writeFrame := func(v map[string]any) {
+		b, _ := json.Marshal(v)
+		_, _ = fmt.Fprintf(srvOutW, "Content-Length: %d\r\n\r\n%s", len(b), b)
+	}
+
+	// Nobody is reading srvInR (stdin pipe is completely blocked!).
+	// Send multiple server-initiated requests followed by response id=42.
+	for i := 1; i <= 12; i++ {
+		writeFrame(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      i,
+			"method":  "workspace/configuration",
+			"params":  map[string]any{},
+		})
+	}
+	writeFrame(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      42,
+		"result":  map[string]any{"ok": true},
+	})
+
+	// Response 42 MUST arrive even though stdin is completely blocked.
+	select {
+	case out := <-respCh:
+		if out.err != nil {
+			t.Fatalf("unexpected rpc error: %v", out.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("readLoop deadlocked on server-initiated replies while stdin was blocked")
+	}
+
+	// Close must also finish promptly without deadlocking even with blocked stdin.
+	_ = srvOutW.Close()
+	closed := make(chan struct{})
+	go func() {
+		_ = c.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("lspClient.Close deadlocked with blocked stdin")
 	}
 }

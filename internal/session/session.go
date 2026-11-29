@@ -127,39 +127,52 @@ func validSessionID(id string) error {
 }
 
 // Create makes a new session directory and takes the writer lock (SESS-5).
+// It refuses to overwrite an existing session directory.
 func Create(root, id string) (*Session, error) {
 	if err := validSessionID(id); err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(root, id)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, err
 	}
-	// Tighten the mode in case the directory already existed with looser perms:
-	// the event log holds prompts and tool output and must stay user-only (SEC-1).
+	dir := filepath.Join(root, id)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		if os.IsExist(err) {
+			return nil, fmt.Errorf("session %q already exists: %w", id, os.ErrExist)
+		}
+		return nil, err
+	}
+	// Tighten the mode regardless of process umask: the event log holds prompts
+	// and tool output and must stay user-only (SEC-1).
 	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	m := Meta{ID: id, Schema: SchemaVersion}
 	s := &Session{ID: id, Dir: dir, meta: m, now: time.Now}
 	locked, err := s.acquireLock()
 	if err != nil {
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	if !locked {
+		_ = os.RemoveAll(dir)
 		return nil, errs.New(errs.ReasonSessionLocked, "another process holds this session",
 			map[string]string{"session": id})
 	}
 	if err := writeMeta(dir, m); err != nil {
 		_ = s.Close()
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	if err := s.openLog(); err != nil {
 		_ = s.Close()
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	if err := s.Append(Event{Type: EventSessionStart, Data: map[string]any{"schema": SchemaVersion}}); err != nil {
 		_ = s.Close()
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	return s, nil
@@ -480,9 +493,9 @@ func (s *Session) Append(ev Event) error {
 		return errs.New(errs.ReasonSessionReadOnly, "this session is attached read-only",
 			map[string]string{"session": s.ID})
 	}
-	if s.Redactor != nil { // SEC-2: no secret value reaches the session log
-		ev.Data = redactMap(s.Redactor, ev.Data)
-	}
+	// SEC-2: always scrub default secret shapes (plus any configured Redactor)
+	// before an event reaches disk.
+	ev.Data = redactMap(layeredRedactor{extra: s.Redactor}, ev.Data)
 	s.seq++
 	ev.Seq = s.seq
 	if ev.Time.IsZero() {
@@ -718,17 +731,71 @@ func redactMap(r Redactor, m map[string]any) map[string]any {
 }
 
 func redactAny(r Redactor, v any) any {
+	out, _ := redactAnyTracked(r, v)
+	return out
+}
+
+func redactAnyTracked(r Redactor, v any) (any, bool) {
 	switch t := v.(type) {
 	case string:
-		return r.Redact(t)
+		red := r.Redact(t)
+		return red, red != t
 	case map[string]any:
-		return redactMap(r, t)
-	case []any:
-		out := make([]any, len(t))
-		for i, x := range t {
-			out[i] = redactAny(r, x)
+		if t == nil {
+			return t, false
 		}
-		return out
+		out := make(map[string]any, len(t))
+		changed := false
+		for k, val := range t {
+			rv, c := redactAnyTracked(r, val)
+			out[k] = rv
+			if c {
+				changed = true
+			}
+		}
+		return out, changed
+	case map[string]string:
+		if t == nil {
+			return t, false
+		}
+		out := make(map[string]string, len(t))
+		changed := false
+		for k, val := range t {
+			rv := r.Redact(val)
+			out[k] = rv
+			if rv != val {
+				changed = true
+			}
+		}
+		return out, changed
+	case []any:
+		if t == nil {
+			return t, false
+		}
+		out := make([]any, len(t))
+		changed := false
+		for i, x := range t {
+			rv, c := redactAnyTracked(r, x)
+			out[i] = rv
+			if c {
+				changed = true
+			}
+		}
+		return out, changed
+	case []string:
+		if t == nil {
+			return t, false
+		}
+		out := make([]string, len(t))
+		changed := false
+		for i, x := range t {
+			rv := r.Redact(x)
+			out[i] = rv
+			if rv != x {
+				changed = true
+			}
+		}
+		return out, changed
 	}
-	return v
+	return v, false
 }

@@ -131,12 +131,20 @@ func New(opts Options) (*Scheduler, error) {
 	now := s.clock()
 	for _, loaded := range st.Tasks {
 		t := cloneTask(loaded)
+		t.ID = strings.TrimSpace(t.ID)
+		if t.ID == "" {
+			continue // ignore corrupted nameless task entries
+		}
 		sp, perr := ParseSpec(t.Spec)
 		if perr != nil {
 			t.Status = StatusFailed
 			t.LastError = s.redactor.Redact(perr.Error())
 		} else {
 			s.specs[t.ID] = sp
+		}
+		if !isKnownStatus(t.Status) {
+			t.Status = StatusFailed
+			t.LastError = "unknown status in schedule store"
 		}
 		// Sanitize persisted counters/spend so a tampered schedules.json cannot
 		// inflate iteration or spend caps (fail closed on corrupt values).
@@ -317,9 +325,13 @@ func (s *Scheduler) Pause(id string) (Task, error) {
 	case StatusPaused:
 		return cloneTask(*t), nil
 	case StatusActive:
+		prevStatus := t.Status
+		prevUpdated := t.UpdatedAt
 		t.Status = StatusPaused
 		t.UpdatedAt = s.clock()
 		if err := s.persistLocked(); err != nil {
+			t.Status = prevStatus
+			t.UpdatedAt = prevUpdated
 			return Task{}, err
 		}
 		s.signalWake()
@@ -369,10 +381,16 @@ func (s *Scheduler) Resume(id string) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
+	prevStatus := t.Status
+	prevNextRun := t.NextRunAt
+	prevUpdated := t.UpdatedAt
 	t.Status = StatusActive
 	t.NextRunAt = nextRun
 	t.UpdatedAt = now
 	if err := s.persistLocked(); err != nil {
+		t.Status = prevStatus
+		t.NextRunAt = prevNextRun
+		t.UpdatedAt = prevUpdated
 		return Task{}, err
 	}
 	if s.runner != nil {
@@ -394,13 +412,17 @@ func (s *Scheduler) Stop(id string) (Task, error) {
 	if !ok {
 		return Task{}, fmt.Errorf("schedule %q not found", id)
 	}
-	if cancel, running := s.inFlight[id]; running {
-		cancel()
-	}
+	prevStatus := t.Status
+	prevUpdated := t.UpdatedAt
 	t.Status = StatusStopped
 	t.UpdatedAt = s.clock()
 	if err := s.persistLocked(); err != nil {
+		t.Status = prevStatus
+		t.UpdatedAt = prevUpdated
 		return Task{}, err
+	}
+	if cancel, running := s.inFlight[id]; running {
+		cancel()
 	}
 	s.signalWake()
 	return cloneTask(*t), nil
@@ -613,7 +635,7 @@ func (s *Scheduler) executeReservedTask(runCtx context.Context, id string, cance
 		return RunRecord{}, errs.New(errs.ReasonBudgetExhausted,
 			t.LastError, map[string]string{"id": id})
 	}
-	if t.Status == StatusStopped || t.Status == StatusCompleted || t.Status == StatusFailed {
+	if t.Status != StatusActive && t.Status != StatusPaused {
 		status := t.Status
 		s.mu.Unlock()
 		return RunRecord{}, fmt.Errorf("schedule %q is %s and cannot run", id, status)

@@ -13,10 +13,10 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
 	"github.com/fledgeling-co/gravity/internal/redact"
+	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
 // Portable session export (redacted Markdown and `.zip`) and zip-slip-hardened
@@ -407,7 +407,7 @@ func ExportZip(root, id string, w io.Writer, r Redactor) error {
 				_ = zw.Close()
 				return rerr
 			}
-			if utf8.Valid(data) {
+			if !workspace.IsBinary(data) {
 				data = []byte(red.Redact(string(data)))
 			}
 			entryName := path.Join(artifactsName, filepath.ToSlash(rel))
@@ -451,6 +451,18 @@ func redactJSONBytes(red Redactor, raw []byte) ([]byte, error) {
 	}
 	v = redactAny(red, v)
 	return json.Marshal(v)
+}
+
+func redactJSONBytesPreserve(red Redactor, raw []byte) ([]byte, error) {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, err
+	}
+	rv, changed := redactAnyTracked(red, v)
+	if !changed {
+		return raw, nil
+	}
+	return json.Marshal(rv)
 }
 
 // ImportZip validates and imports a portable `.zip` session archive into root.
@@ -581,6 +593,10 @@ func ImportZipReader(root string, ra io.ReaderAt, size int64, opts ImportOptions
 
 		if cleanRel == metaName {
 			hasMeta = true
+		} else if cleanRel == workdirName {
+			data = []byte(strings.TrimSpace(red.Redact(string(data))))
+		} else if strings.HasPrefix(cleanRel, artifactsName+"/") && !workspace.IsBinary(data) {
+			data = []byte(red.Redact(string(data)))
 		}
 		if err := writeFileAtomic(dest, data, 0o600); err != nil {
 			return Summary{}, err
@@ -613,9 +629,9 @@ func ImportZipReader(root string, ra io.ReaderAt, size int64, opts ImportOptions
 		return Summary{}, unsafeImportErr("archive contains unsafe session id", targetID)
 	}
 
-	// Validate events.jsonl & history.json contents strictly if present.
+	// Validate & redact events.jsonl and history.json strictly if present.
 	if evPath := filepath.Join(stageDir, logName); fileExists(evPath) {
-		if err := validateStrictEventsJSONL(evPath); err != nil {
+		if err := validateAndRedactEventsJSONL(evPath, red); err != nil {
 			return Summary{}, unsafeImportErr("archive events.jsonl is corrupt: "+err.Error(), logName)
 		}
 	}
@@ -628,11 +644,19 @@ func ImportZipReader(root string, ra io.ReaderAt, size int64, opts ImportOptions
 		if err := json.Unmarshal(raw, &arr); err != nil {
 			return Summary{}, unsafeImportErr("archive history.json is corrupt: "+err.Error(), historyName)
 		}
+		scrubbed, rerr := redactJSONBytesPreserve(red, raw)
+		if rerr != nil {
+			return Summary{}, unsafeImportErr("archive history.json could not be redacted: "+rerr.Error(), historyName)
+		}
+		if err := writeFileAtomic(hPath, scrubbed, 0o600); err != nil {
+			return Summary{}, err
+		}
 	}
 
-	// Migrate older schema forward inside the staging directory before publishing.
+	// Migrate older schema forward inside the staging directory before publishing
+	// without probing arbitrary host filesystem paths from untrusted workdir.
 	if m.Schema < SchemaVersion {
-		if err := applyMigrations(stageDir, m.Schema, SchemaVersion, migrations); err != nil {
+		if err := applyMigrations(stageDir, m.Schema, SchemaVersion, importMigrations); err != nil {
 			return Summary{}, err
 		}
 		if updated, rerr := readMeta(stageDir); rerr == nil {
@@ -757,14 +781,16 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// validateStrictEventsJSONL ensures every non-empty line in an imported archive's
-// events.jsonl is valid JSON (unlike live-log torn-tail recovery, an archive must
-// not smuggle trailing garbage or a single corrupt line).
-func validateStrictEventsJSONL(p string) error {
+// validateAndRedactEventsJSONL ensures every non-empty line in an imported
+// archive's events.jsonl is valid JSON (unlike live-log torn-tail recovery, an
+// archive must not smuggle trailing garbage or a single corrupt line) and
+// rewrites the file with every event payload scrubbed through red.
+func validateAndRedactEventsJSONL(p string, red Redactor) error {
 	raw, err := os.ReadFile(p)
 	if err != nil {
 		return err
 	}
+	var out bytes.Buffer
 	for i, line := range bytes.Split(raw, []byte("\n")) {
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) == 0 {
@@ -774,8 +800,15 @@ func validateStrictEventsJSONL(p string) error {
 		if err := json.Unmarshal(trimmed, &ev); err != nil {
 			return fmt.Errorf("line %d: %w", i+1, err)
 		}
+		ev.Data = redactMap(red, ev.Data)
+		b, err := json.Marshal(ev)
+		if err != nil {
+			return fmt.Errorf("line %d: %w", i+1, err)
+		}
+		out.Write(b)
+		out.WriteByte('\n')
 	}
-	return nil
+	return writeFileAtomic(p, out.Bytes(), 0o600)
 }
 
 func unsafeImportErr(msg, entry string) error {

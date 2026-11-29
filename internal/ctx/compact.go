@@ -258,23 +258,32 @@ func buildCompactionSnapshot(head model.Content, replaced []model.Content) model
 	b.WriteString("Earlier turns were compacted to stay within the working-view budget (CTX-5). State so far:\n")
 	if goal != "" {
 		g := strings.Join(strings.Fields(goal), " ")
-		if len(g) > 500 {
-			g = g[:500] + "…"
+		runes := []rune(g)
+		if len(runes) > 500 {
+			g = string(runes[:500]) + "…"
 		}
-		b.WriteString("- Goal: " + g + "\n")
+		b.WriteString("- Goal: " + neutralizeContextBody(g) + "\n")
 	}
 	if len(filesChanged) > 0 {
-		b.WriteString("- Files changed: " + strings.Join(capSlice(filesChanged, 40), ", ") + "\n")
+		b.WriteString("- Files changed: " + strings.Join(sanitizeCompactionItems(capSlice(filesChanged, 40)), ", ") + "\n")
 	}
 	if len(filesRead) > 0 {
-		b.WriteString("- Files read: " + strings.Join(capSlice(filesRead, 40), ", ") + "\n")
+		b.WriteString("- Files read: " + strings.Join(sanitizeCompactionItems(capSlice(filesRead, 40)), ", ") + "\n")
 	}
 	if len(actions) > 0 {
-		b.WriteString(fmt.Sprintf("- %d earlier tool actions (%s)\n", len(actions), strings.Join(dedupeLimited(actions, 12), ", ")))
+		b.WriteString(fmt.Sprintf("- %d earlier tool actions (%s)\n", len(actions), strings.Join(sanitizeCompactionItems(dedupeLimited(actions, 12)), ", ")))
 	}
 	b.WriteString("The most recent turns follow verbatim.\n")
 	b.WriteString("</compacted_context>")
 	return model.Content{Role: model.RoleUser, Parts: []model.Part{{Text: b.String()}}}
+}
+
+func sanitizeCompactionItems(xs []string) []string {
+	out := make([]string, len(xs))
+	for i, x := range xs {
+		out[i] = neutralizeContextBody(strings.Join(strings.Fields(x), " "))
+	}
+	return out
 }
 
 func capSlice(xs []string, max int) []string {

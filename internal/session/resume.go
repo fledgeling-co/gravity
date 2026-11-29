@@ -153,13 +153,19 @@ func lockedByLiveWriter(sdir string) bool {
 
 const historyName = "history.json"
 
-// SaveHistory atomically writes the raw conversation bytes to the session dir
-// at 0600, requiring writer ownership so a crash or read-only opener never
-// truncates saved history (TUI-15, SESS-5).
+// SaveHistory atomically writes secret-redacted conversation bytes to the
+// session dir at 0600, requiring writer ownership so a crash or read-only
+// opener never truncates saved history (TUI-15, SESS-5, SEC-2).
 func (s *Session) SaveHistory(data []byte) error {
 	if s.ReadOnly {
 		return errs.New(errs.ReasonSessionReadOnly, "this session is attached read-only",
 			map[string]string{"session": s.ID})
+	}
+	red := layeredRedactor{extra: s.Redactor}
+	if scrubbed, err := redactJSONBytesPreserve(red, data); err == nil {
+		data = scrubbed
+	} else {
+		data = []byte(red.Redact(string(data)))
 	}
 	return writeFileAtomic(filepath.Join(s.Dir, historyName), data, 0o600)
 }

@@ -74,22 +74,36 @@ const DefaultLSPIdleTimeout = 10 * time.Minute
 const maxLSPMessageBytes = 16 << 20
 
 // Diagnose starts the server, opens uri with the given text, waits up to timeout
-// for its diagnostics, and returns them capped. It always shuts the server down.
+// for its diagnostics, and returns them capped and redacted. It fails closed
+// with SANDBOX_UNAVAILABLE when Wrap is nil (SBX-6) and always tears down the
+// server's process group.
 func (s LSPServer) Diagnose(ctx context.Context, uri, text string, timeout time.Duration) ([]LSPDiagnostic, error) {
+	if s.Wrap == nil {
+		return nil, errs.New(errs.ReasonSandboxUnavailable,
+			fmt.Sprintf("language server %q refused: no sandbox wrapper configured (SBX-6)", s.Command),
+			map[string]string{"server": filepath.Base(s.Command)})
+	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	argv := append([]string{s.Command}, s.Args...)
-	if s.Wrap != nil {
-		wrapped, err := s.Wrap(argv)
-		if err != nil {
-			return nil, fmt.Errorf("language server not started: it could not be sandboxed: %w", err)
-		}
-		argv = wrapped
+	wrapped, err := s.Wrap(argv)
+	if err != nil {
+		return nil, errs.New(errs.ReasonSandboxUnavailable,
+			fmt.Sprintf("language server %q not started: it could not be sandboxed (SBX-6)", s.Command),
+			map[string]string{"server": filepath.Base(s.Command)}).Wrap(err)
 	}
-	cmd := exec.CommandContext(cctx, argv[0], argv[1:]...)
+	if len(wrapped) == 0 {
+		return nil, errs.New(errs.ReasonSandboxUnavailable,
+			fmt.Sprintf("language server %q not started: sandbox wrapper returned empty argv", s.Command),
+			map[string]string{"server": filepath.Base(s.Command)})
+	}
+	argv = wrapped
+
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = s.Dir
 	cmd.Env = filteredLSPEnv(os.Environ())
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -127,12 +141,32 @@ func (s LSPServer) Diagnose(ctx context.Context, uri, text string, timeout time.
 
 	_ = c.request(2, "shutdown", nil)
 	_ = c.notify("exit", nil)
-	stdin.Close()
-	_ = cmd.Wait()
+	_ = stdin.Close()
+
+	waitDone := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(400 * time.Millisecond):
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Process.Kill()
+		}
+		<-waitDone
+	}
+	<-done
 
 	out := c.diagnosticsFor(uri)
 	if len(out) > DefaultDiagnosticsCap {
 		out = out[:DefaultDiagnosticsCap]
+	}
+	red := redact.New()
+	for i := range out {
+		out[i].Message = red.Redact(out[i].Message)
+		out[i].Source = red.Redact(out[i].Source)
 	}
 	return out, nil
 }
@@ -221,21 +255,17 @@ func canonicalPath(p string) string {
 // filteredLSPEnv removes Gravity's own API keys and ambient secret credentials
 // from the environment passed to a spawned language server child (SBX-6, SEC-1).
 func filteredLSPEnv(baseEnv []string) []string {
-	blocked := map[string]bool{
-		"GEMINI_API_KEY":        true,
-		"GOOGLE_API_KEY":        true,
-		"AI_GATEWAY_API_KEY":    true,
-		"ANTHROPIC_API_KEY":     true,
-		"OPENAI_API_KEY":        true,
-		"OPENROUTER_API_KEY":    true,
-		"AWS_SECRET_ACCESS_KEY": true,
-		"AWS_SESSION_TOKEN":     true,
-		"GITHUB_TOKEN":          true,
-		"GH_TOKEN":              true,
-	}
 	env := make([]string, 0, len(baseEnv))
 	for _, kv := range baseEnv {
-		if k, _, ok := strings.Cut(kv, "="); ok && blocked[k] {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		u := strings.ToUpper(k)
+		if strings.Contains(u, "API_KEY") ||
+			strings.Contains(u, "SECRET") ||
+			strings.Contains(u, "TOKEN") ||
+			strings.Contains(u, "PASSWORD") {
 			continue
 		}
 		env = append(env, kv)
@@ -432,6 +462,10 @@ func (p *LSPPool) DiagnoseFile(ctx context.Context, absPath, text string, timeou
 	if len(ds) > DefaultDiagnosticsCap {
 		ds = ds[:DefaultDiagnosticsCap]
 	}
+	for i := range ds {
+		ds[i].Message = p.redactor.Redact(ds[i].Message)
+		ds[i].Source = p.redactor.Redact(ds[i].Source)
+	}
 	return ds, nil
 }
 
@@ -602,7 +636,11 @@ func (p *LSPPool) startClient(ctx context.Context, srv LSPServer) (*lspClient, e
 		diagVersion: map[string]int{},
 		diagWaiters: map[string][]chan struct{}{},
 		readDone:    make(chan struct{}),
+		replyCh:     make(chan any, 64),
+		replyStop:   make(chan struct{}),
+		replyDone:   make(chan struct{}),
 	}
+	go c.replyLoop()
 	go c.readLoop(bufio.NewReaderSize(stdout, 1<<20))
 
 	initCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -695,8 +733,32 @@ type lspClient struct {
 	closedErr        error
 	supportsPullDiag bool
 
-	closeOnce sync.Once
-	readDone  chan struct{}
+	closeOnce     sync.Once
+	stopReplyOnce sync.Once
+	readDone      chan struct{}
+	replyCh       chan any
+	replyStop     chan struct{}
+	replyDone     chan struct{}
+}
+
+func (c *lspClient) stopReplies() {
+	c.stopReplyOnce.Do(func() {
+		if c.replyStop != nil {
+			close(c.replyStop)
+		}
+	})
+}
+
+func (c *lspClient) replyLoop() {
+	defer close(c.replyDone)
+	for {
+		select {
+		case <-c.replyStop:
+			return
+		case msg := <-c.replyCh:
+			_ = c.writeMessage(msg)
+		}
+	}
 }
 
 func (c *lspClient) isClosed() bool {
@@ -768,7 +830,10 @@ func (c *lspClient) call(ctx context.Context, method string, params any) (json.R
 }
 
 func (c *lspClient) readLoop(r *bufio.Reader) {
-	defer close(c.readDone)
+	defer func() {
+		c.stopReplies()
+		close(c.readDone)
+	}()
 	for {
 		raw, err := readMessage(r)
 		if err != nil {
@@ -788,16 +853,24 @@ func (c *lspClient) readLoop(r *bufio.Reader) {
 		if json.Unmarshal(raw, &env) != nil {
 			continue
 		}
-		// Server-initiated request (has both id and method): reply with null
-		// result so servers like gopls/pyright never block waiting on us.
+		// Server-initiated request (has both id and method): enqueue a null
+		// reply for the dedicated reply writer goroutine so readLoop never
+		// blocks on stdin while draining stdout (prevents pipe deadlock).
 		if len(env.ID) > 0 && string(env.ID) != "null" && env.Method != "" {
 			var idVal any
 			_ = json.Unmarshal(env.ID, &idVal)
-			_ = c.writeMessage(map[string]any{
+			reply := map[string]any{
 				"jsonrpc": "2.0",
 				"id":      idVal,
 				"result":  nil,
-			})
+			}
+			if c.replyCh != nil {
+				select {
+				case c.replyCh <- reply:
+				case <-c.replyStop:
+				default:
+				}
+			}
 			continue
 		}
 		// Notification from server.
@@ -1068,33 +1141,49 @@ func (c *lspClient) pullDiagnostics(ctx context.Context, uri string) ([]LSPDiagn
 
 func (c *lspClient) Close() error {
 	c.closeOnce.Do(func() {
-		// Best-effort graceful LSP shutdown before killing the process group.
-		shutCtx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-		_, _ = c.call(shutCtx, "shutdown", nil)
-		cancel()
-		_ = c.notify("exit", nil)
+		// Best-effort graceful LSP shutdown with a bounded wall-clock cap so a
+		// wedged stdin pipe or busy writeMu can never stall Close().
+		shutDone := make(chan struct{})
+		go func() {
+			defer close(shutDone)
+			shutCtx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+			defer cancel()
+			_, _ = c.call(shutCtx, "shutdown", nil)
+			_ = c.notify("exit", nil)
+		}()
+		select {
+		case <-shutDone:
+		case <-time.After(450 * time.Millisecond):
+		}
 
 		c.mu.Lock()
 		c.closed = true
 		c.mu.Unlock()
 
+		c.stopReplies()
 		_ = c.in.Close()
 
-		waitDone := make(chan struct{})
-		go func() {
-			_ = c.cmd.Wait()
-			close(waitDone)
-		}()
-		select {
-		case <-waitDone:
-		case <-time.After(400 * time.Millisecond):
-			if c.cmd.Process != nil {
-				_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
-				_ = c.cmd.Process.Kill()
+		if c.cmd != nil {
+			waitDone := make(chan struct{})
+			go func() {
+				_ = c.cmd.Wait()
+				close(waitDone)
+			}()
+			select {
+			case <-waitDone:
+			case <-time.After(400 * time.Millisecond):
+				if c.cmd.Process != nil {
+					_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
+					_ = c.cmd.Process.Kill()
+				}
+				<-waitDone
 			}
-			<-waitDone
 		}
 		<-c.readDone
+		if c.replyDone != nil {
+			<-c.replyDone
+		}
+		<-shutDone
 	})
 	return nil
 }

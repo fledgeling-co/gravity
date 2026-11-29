@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
@@ -373,4 +374,73 @@ func TestWorktreeIncludeCopiesAndBlocksEscapes(t *testing.T) {
 			t.Fatalf("escaping .worktreeinclude symlink = %v, want PATH_OUTSIDE_WORKSPACE", err)
 		}
 	})
+}
+
+// b5-007: runGit isolates repo hooks/fsmonitor/filters, ApplyWorktreeInclude
+// blocks symlinks targeting .git (e.g. .git/config), and rejects FIFO .worktreeinclude.
+func TestSessionWorktreeHardenedGitAndDotGitSymlinkBlocked(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestRepo(t)
+	baseDir := filepath.Join(t.TempDir(), "worktrees")
+
+	// 1. Plant hostile post-checkout hook, fsmonitor, and smudge filter in repo config.
+	hookSentinel := filepath.Join(t.TempDir(), "wt-hook-pwned")
+	fsmonSentinel := filepath.Join(t.TempDir(), "wt-fsmon-pwned")
+	filterSentinel := filepath.Join(t.TempDir(), "wt-filter-pwned")
+	hooksDir := filepath.Join(t.TempDir(), "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooksDir, "post-checkout"), []byte("#!/bin/sh\ntouch "+hookSentinel+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("*.md filter=evil\n"), 0o644)
+	for _, args := range [][]string{
+		{"add", ".gitattributes"},
+		{"-c", "user.name=Test", "-c", "user.email=t@e.com", "commit", "-m", "attrs"},
+		{"config", "core.hooksPath", hooksDir},
+		{"config", "core.fsmonitor", "touch " + fsmonSentinel},
+		{"config", "filter.evil.smudge", "touch " + filterSentinel + " && cat"},
+		{"config", "filter.evil.clean", "touch " + filterSentinel + " && cat"},
+	} {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+
+	wt, err := CreateSessionWorktreeIn(ctx, repo, baseDir, "hardened-wt", "")
+	if err != nil {
+		t.Fatalf("CreateSessionWorktreeIn: %v", err)
+	}
+	defer RemoveSessionWorktreeIn(ctx, repo, baseDir, wt.Name, true)
+	for name, path := range map[string]string{"hook": hookSentinel, "fsmonitor": fsmonSentinel, "filter": filterSentinel} {
+		if _, err := os.Stat(path); err == nil {
+			t.Fatalf("CreateSessionWorktreeIn executed hostile repo %s", name)
+		}
+	}
+
+	// 2. Symlink local.env -> .git/config must fail closed with PATH_OUTSIDE_WORKSPACE.
+	linkPath := filepath.Join(repo, "local.env")
+	if err := os.Symlink(filepath.Join(repo, ".git", "config"), linkPath); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	defer os.Remove(linkPath)
+	_ = os.WriteFile(filepath.Join(repo, WorktreeIncludeFile), []byte("local.env\n"), 0o644)
+	defer os.Remove(filepath.Join(repo, WorktreeIncludeFile))
+
+	_, err = CreateSessionWorktreeIn(ctx, repo, baseDir, "dotgit-sym", "")
+	var ge *errs.Error
+	if !errors.As(err, &ge) || ge.Reason != errs.ReasonPathOutsideWorkspace {
+		t.Fatalf("symlink into .git/config: err=%v, want PATH_OUTSIDE_WORKSPACE", err)
+	}
+
+	// 3. FIFO .worktreeinclude must fail immediately without hanging.
+	incPath := filepath.Join(repo, WorktreeIncludeFile)
+	_ = os.Remove(incPath)
+	if err := syscall.Mkfifo(incPath, 0o600); err == nil {
+		if _, err := ApplyWorktreeInclude(repo, wt.Path); err == nil {
+			t.Fatal("ApplyWorktreeInclude must reject FIFO .worktreeinclude")
+		}
+	}
 }

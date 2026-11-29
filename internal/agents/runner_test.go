@@ -197,3 +197,96 @@ func TestWorktreeDiffNeutralisesFilter(t *testing.T) {
 		t.Fatal("planted clean filter executed — attribute hardening failed")
 	}
 }
+
+func run(ctx context.Context, dir, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// b5-006: NewWorktree validates refs/paths against flag injection, neutralises
+// repo hooks/fsmonitor/filters during NewWorktree and Apply (even after Remove,
+// matching cmd/gty/attempts.go), and Remove returns joined errors on failure.
+func TestWorktreeHardeningFlagInjectionHooksFiltersAndRemoveError(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repo := t.TempDir()
+	ctx := context.Background()
+	for _, a := range [][]string{
+		{"init", "-b", "main"}, {"config", "user.email", "t@t"}, {"config", "user.name", "t"},
+	} {
+		if out, err := run(ctx, repo, "git", a...); err != nil {
+			t.Fatalf("git %v: %v %s", a, err, out)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("*.txt filter=evil\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0o644)
+	_, _ = run(ctx, repo, "git", "add", "-A")
+	_, _ = run(ctx, repo, "git", "commit", "-m", "init")
+
+	// 1. Reject flag injection in branch and dir.
+	if _, err := NewWorktree(ctx, repo, filepath.Join(t.TempDir(), "wt"), "--detach"); err == nil {
+		t.Fatal("NewWorktree accepted flag-like branch name")
+	}
+	if _, err := NewWorktree(ctx, repo, "-evil-dir", "worker/ok"); err == nil {
+		t.Fatal("NewWorktree accepted flag-like dir")
+	}
+
+	// 2. Plant hostile post-checkout hook, fsmonitor, and clean/smudge filters in repo config.
+	hookSentinel := filepath.Join(t.TempDir(), "hook-pwned")
+	filterSentinel := filepath.Join(t.TempDir(), "filter-pwned")
+	fsmonSentinel := filepath.Join(t.TempDir(), "fsmon-pwned")
+	hooksDir := filepath.Join(t.TempDir(), "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	postCheckout := filepath.Join(hooksDir, "post-checkout")
+	if err := os.WriteFile(postCheckout, []byte("#!/bin/sh\ntouch "+hookSentinel+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = run(ctx, repo, "git", "config", "core.hooksPath", hooksDir)
+	_, _ = run(ctx, repo, "git", "config", "core.fsmonitor", "touch "+fsmonSentinel)
+	_, _ = run(ctx, repo, "git", "config", "filter.evil.smudge", "touch "+filterSentinel+" && cat")
+	_, _ = run(ctx, repo, "git", "config", "filter.evil.clean", "touch "+filterSentinel+" && cat")
+
+	wt, err := NewWorktree(ctx, repo, filepath.Join(t.TempDir(), "wt"), "worker/hardened")
+	if err != nil {
+		t.Fatalf("NewWorktree failed under hostile repo config: %v", err)
+	}
+	for name, path := range map[string]string{"hook": hookSentinel, "filter": filterSentinel, "fsmonitor": fsmonSentinel} {
+		if _, err := os.Stat(path); err == nil {
+			t.Fatalf("NewWorktree executed hostile repo %s", name)
+		}
+	}
+
+	// Produce a patch, remove the worktree FIRST (just like cmd/gty/attempts.go:93->126),
+	// then call wt.Apply and verify none of the hostile repo hooks/filters execute!
+	_ = os.WriteFile(filepath.Join(wt.Path, "a.txt"), []byte("one\ntwo\n"), 0o644)
+	patch, err := wt.Diff(ctx)
+	if err != nil {
+		t.Fatalf("Diff: %v", err)
+	}
+	if err := wt.Remove(ctx); err != nil {
+		t.Fatalf("first Remove: %v", err)
+	}
+	// Second Remove must surface joined errors rather than returning nil.
+	if err := wt.Remove(ctx); err == nil {
+		t.Fatal("Remove on already-deleted worktree/branch silently returned nil")
+	}
+
+	if err := wt.Apply(ctx, patch); err != nil {
+		t.Fatalf("Apply after Remove failed: %v", err)
+	}
+	for name, path := range map[string]string{"hook": hookSentinel, "filter": filterSentinel, "fsmonitor": fsmonSentinel} {
+		if _, err := os.Stat(path); err == nil {
+			t.Fatalf("Apply executed hostile repo %s after Remove", name)
+		}
+	}
+	got, _ := os.ReadFile(filepath.Join(repo, "a.txt"))
+	if string(got) != "one\ntwo\n" {
+		t.Fatalf("Apply did not update parent file: got %q", got)
+	}
+}

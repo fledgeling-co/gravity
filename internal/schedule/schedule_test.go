@@ -523,3 +523,118 @@ func TestSchedulerReloadSanitizesTamperedCounters(t *testing.T) {
 		}
 	}
 }
+
+// b5-016: Pause/Resume/Stop roll back in-memory state when persistence fails;
+// New validates loaded task ID and known Status (failing closed to failed);
+// store.go rejects symlinks and tightens existing directory permissions to 0700.
+func TestSchedulerRollbackUnknownStatusAndStoreSymlinkGuards(t *testing.T) {
+	// 1. Unknown status fails closed to StatusFailed; empty ID is ignored.
+	dir1 := t.TempDir()
+	raw := `{
+  "schema_version": 1,
+  "next_id": 2,
+  "tasks": [
+    {"id": "", "spec": "10s", "prompt": "empty-id", "status": "active", "max_iterations": 3},
+    {"id": "sched-2", "spec": "10s", "prompt": "unknown-status", "status": "bogus_state", "max_iterations": 3}
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(dir1, FileName), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s1, err := New(Options{
+		SessionDir: dir1,
+		Runner: func(_ context.Context, _ Task) (RunResult, error) {
+			t.Error("unknown-status task must never run")
+			return RunResult{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer s1.Close()
+
+	if _, ok := s1.Get(""); ok {
+		t.Fatal("empty task ID should not be loaded")
+	}
+	t2, ok := s1.Get("sched-2")
+	if !ok || t2.Status != StatusFailed {
+		t.Fatalf("unknown status task = (%+v, %v), want StatusFailed", t2, ok)
+	}
+	if _, err := s1.RunOnce(context.Background(), "sched-2"); err == nil {
+		t.Fatal("RunOnce succeeded on task loaded with unknown status")
+	}
+
+	// 2. Existing loose-mode directory (0755) is tightened to 0700 on save.
+	looseDir := filepath.Join(t.TempDir(), "loose-sess")
+	if err := os.MkdirAll(looseDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(looseDir, 0o755)
+	s2, err := New(Options{SessionDir: looseDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	added, err := s2.Add(AddOptions{Spec: "30s", Prompt: "check build"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(looseDir)
+	if err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("session dir mode after save = %o (err=%v), want 0700", fi.Mode().Perm(), err)
+	}
+
+	// 3. Inject persistence failure via symlinked schedules.json and verify
+	// Pause, Stop, and Resume all roll back in-memory state on persist error.
+	storeFile := filepath.Join(looseDir, FileName)
+	outside := filepath.Join(t.TempDir(), "outside.json")
+	_ = os.WriteFile(outside, []byte("{}"), 0o600)
+
+	// Force Pause failure -> must stay StatusActive with original UpdatedAt.
+	origBeforePause, _ := s2.Get(added.ID)
+	_ = os.Remove(storeFile)
+	if err := os.Symlink(outside, storeFile); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if _, err := s2.Pause(added.ID); err == nil {
+		t.Fatal("Pause must fail when schedules.json is a symlink")
+	}
+	afterFailedPause, _ := s2.Get(added.ID)
+	if afterFailedPause.Status != StatusActive || !afterFailedPause.UpdatedAt.Equal(origBeforePause.UpdatedAt) {
+		t.Fatalf("Pause did not roll back: got status=%s updated=%v, want active/%v",
+			afterFailedPause.Status, afterFailedPause.UpdatedAt, origBeforePause.UpdatedAt)
+	}
+
+	// Force Stop failure -> must stay StatusActive with original UpdatedAt.
+	if _, err := s2.Stop(added.ID); err == nil {
+		t.Fatal("Stop must fail when schedules.json is a symlink")
+	}
+	afterFailedStop, _ := s2.Get(added.ID)
+	if afterFailedStop.Status != StatusActive || !afterFailedStop.UpdatedAt.Equal(origBeforePause.UpdatedAt) {
+		t.Fatalf("Stop did not roll back: got status=%s updated=%v", afterFailedStop.Status, afterFailedStop.UpdatedAt)
+	}
+
+	// Remove symlink so Pause succeeds, then plant symlink again and test Resume rollback.
+	_ = os.Remove(storeFile)
+	paused, err := s2.Pause(added.ID)
+	if err != nil || paused.Status != StatusPaused {
+		t.Fatalf("Pause after removing symlink: (%+v, %v)", paused, err)
+	}
+	_ = os.Remove(storeFile)
+	_ = os.Symlink(outside, storeFile)
+	if _, err := s2.Resume(added.ID); err == nil {
+		t.Fatal("Resume must fail when schedules.json is a symlink")
+	}
+	afterFailedResume, _ := s2.Get(added.ID)
+	if afterFailedResume.Status != StatusPaused ||
+		!afterFailedResume.NextRunAt.Equal(paused.NextRunAt) ||
+		!afterFailedResume.UpdatedAt.Equal(paused.UpdatedAt) {
+		t.Fatalf("Resume did not roll back: got %+v, want %+v", afterFailedResume, paused)
+	}
+
+	// 4. loadPersistedStore refuses symlinked schedules.json.
+	if _, err := New(Options{SessionDir: looseDir}); err == nil {
+		t.Fatal("New must refuse symlinked schedules.json")
+	}
+}

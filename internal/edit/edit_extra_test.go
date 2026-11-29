@@ -1,11 +1,13 @@
 package edit
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/fledgeling-co/gravity/internal/errs"
 	"github.com/fledgeling-co/gravity/internal/workspace"
 )
 
@@ -49,6 +51,35 @@ func TestApplyLineEditsMultipleBottomUp(t *testing.T) {
 	}
 	if out != "one\nuno\n2\n3\n4\nfive\n" {
 		t.Errorf("got %q", out)
+	}
+}
+
+// b5-005: overlapping line edit ranges must be rejected without panic or corruption.
+func TestApplyLineEditsRejectsOverlappingRanges(t *testing.T) {
+	src := "1\n2\n3\n4\n5\n6\n"
+	cases := [][]LineEdit{
+		// Previously panicked with slice bounds out of range [5:3].
+		{
+			{StartLine: 2, EndLine: 5, ReplacementContent: "x"},
+			{StartLine: 4, EndLine: 6, ReplacementContent: ""},
+		},
+		// Touching at a shared boundary line (line 3).
+		{
+			{StartLine: 1, EndLine: 3, ReplacementContent: "a"},
+			{StartLine: 3, EndLine: 5, ReplacementContent: "b"},
+		},
+		// Identical start line.
+		{
+			{StartLine: 2, EndLine: 2, ReplacementContent: "a"},
+			{StartLine: 2, EndLine: 4, ReplacementContent: "b"},
+		},
+	}
+	for i, edits := range cases {
+		_, err := ApplyLineEdits(src, edits)
+		var ge *errs.Error
+		if !errors.As(err, &ge) || ge.Reason != errs.ReasonEditTargetNotUnique {
+			t.Errorf("case %d: got err=%v, want ReasonEditTargetNotUnique", i, err)
+		}
 	}
 }
 

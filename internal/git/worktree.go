@@ -1,7 +1,6 @@
 package git
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -10,11 +9,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
@@ -35,6 +34,8 @@ const (
 	maxIncludeFiles       = 500
 	maxIncludeTotalBytes  = 100 << 20 // 100 MiB total copy cap
 	maxIncludeSingleBytes = 32 << 20  // 32 MiB per file cap
+	maxIncludeConfigBytes = 1 << 20   // 1 MiB cap for .worktreeinclude itself
+	maxDotGitFileBytes    = 4096      // cap for worktree .git pointer file
 )
 
 var (
@@ -444,7 +445,7 @@ func dirOwnedByRepoWorktrees(dir, worktreesAdminDir string) bool {
 	if err != nil || !fi.Mode().IsRegular() {
 		return false
 	}
-	raw, err := os.ReadFile(dotGit)
+	raw, err := readBoundedRegularFile(dotGit, maxDotGitFileBytes)
 	if err != nil {
 		return false
 	}
@@ -539,18 +540,20 @@ func ApplyWorktreeInclude(repoRoot, wtPath string) (IncludeReport, error) {
 		}
 		return rep, err
 	}
-	// Refuse if `.worktreeinclude` itself is a symlink escaping repoRoot.
+	realInc := incFile
+	// Refuse if `.worktreeinclude` itself is a symlink escaping repoRoot or targeting `.git`.
 	if fi.Mode()&os.ModeSymlink != 0 {
-		realInc, rerr := filepath.EvalSymlinks(incFile)
-		if rerr != nil || !isStrictlyContained(canonRepo, realInc) {
+		resolved, rerr := filepath.EvalSymlinks(incFile)
+		if rerr != nil || !isAllowedIncludeTarget(canonRepo, resolved) {
 			return rep, errs.New(errs.ReasonPathOutsideWorkspace,
-				".worktreeinclude symlink escapes repository root",
+				".worktreeinclude symlink escapes repository root or targets .git",
 				map[string]string{"path": WorktreeIncludeFile})
 		}
+		realInc = resolved
 	}
-	rawBytes, err := os.ReadFile(incFile)
+	rawBytes, err := readBoundedRegularFile(realInc, maxIncludeConfigBytes)
 	if err != nil {
-		return rep, err
+		return rep, fmt.Errorf("read %s: %w", WorktreeIncludeFile, err)
 	}
 	rules, err := parseWorktreeIncludeRules(string(rawBytes))
 	if err != nil {
@@ -575,7 +578,7 @@ func ApplyWorktreeInclude(repoRoot, wtPath string) (IncludeReport, error) {
 		}
 		relSlash := filepath.ToSlash(rel)
 		// Never copy anything under `.git`.
-		if relSlash == ".git" || strings.HasPrefix(relSlash, ".git/") {
+		if hasDotGitSegment(relSlash) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -584,12 +587,12 @@ func ApplyWorktreeInclude(repoRoot, wtPath string) (IncludeReport, error) {
 		isDir := d.IsDir()
 		if d.Type()&os.ModeSymlink != 0 {
 			// Check whether this symlink matches any include rule; if it does,
-			// validate its real target strictly inside canonRepo (fail closed!).
+			// validate its real target strictly inside canonRepo and outside .git (fail closed!).
 			if matchIncludeRules(rules, relSlash, false) || matchIncludeRules(rules, relSlash, true) {
 				realTarget, serr := filepath.EvalSymlinks(p)
-				if serr != nil || !isStrictlyContained(canonRepo, realTarget) {
+				if serr != nil || !isAllowedIncludeTarget(canonRepo, realTarget) {
 					return errs.New(errs.ReasonPathOutsideWorkspace,
-						fmt.Sprintf(".worktreeinclude matched symlink %q escaping repository root", relSlash),
+						fmt.Sprintf(".worktreeinclude matched symlink %q escaping repository root or targeting .git", relSlash),
 						map[string]string{"path": relSlash})
 				}
 				tfi, stErr := os.Stat(realTarget)
@@ -618,7 +621,8 @@ func ApplyWorktreeInclude(repoRoot, wtPath string) (IncludeReport, error) {
 
 	// Also validate explicit non-glob include rules directly so a rule naming
 	// `symdir/secret.env` (where `symdir` is a directory symlink escaping
-	// repoRoot that filepath.WalkDir did not descend into) is caught fail-closed.
+	// repoRoot or pointing into `.git` that filepath.WalkDir did not descend
+	// into) is caught fail-closed.
 	for _, r := range rules {
 		if r.negate || strings.ContainsAny(r.pattern, "*?[") {
 			continue
@@ -626,9 +630,9 @@ func ApplyWorktreeInclude(repoRoot, wtPath string) (IncludeReport, error) {
 		cand := filepath.Join(canonRepo, filepath.FromSlash(r.pattern))
 		if _, lerr := os.Lstat(cand); lerr == nil {
 			realCand, serr := filepath.EvalSymlinks(cand)
-			if serr != nil || !isStrictlyContained(canonRepo, realCand) {
+			if serr != nil || !isAllowedIncludeTarget(canonRepo, realCand) {
 				return rep, errs.New(errs.ReasonPathOutsideWorkspace,
-					fmt.Sprintf(".worktreeinclude path %q resolves outside repository root", r.pattern),
+					fmt.Sprintf(".worktreeinclude path %q resolves outside repository root or into .git", r.pattern),
 					map[string]string{"path": r.pattern})
 			}
 		} else {
@@ -643,9 +647,9 @@ func ApplyWorktreeInclude(repoRoot, wtPath string) (IncludeReport, error) {
 				}
 				if fi.Mode()&os.ModeSymlink != 0 {
 					realCur, eerr := filepath.EvalSymlinks(cur)
-					if eerr != nil || !isStrictlyContained(canonRepo, realCur) {
+					if eerr != nil || !isAllowedIncludeTarget(canonRepo, realCur) {
 						return rep, errs.New(errs.ReasonPathOutsideWorkspace,
-							fmt.Sprintf(".worktreeinclude path %q traverses symlink outside repository root", r.pattern),
+							fmt.Sprintf(".worktreeinclude path %q traverses symlink outside repository root or into .git", r.pattern),
 							map[string]string{"path": r.pattern})
 					}
 				}
@@ -667,9 +671,9 @@ func ApplyWorktreeInclude(repoRoot, wtPath string) (IncludeReport, error) {
 	for _, relSlash := range rels {
 		src := filepath.Join(canonRepo, filepath.FromSlash(relSlash))
 		realSrc, rerr := filepath.EvalSymlinks(src)
-		if rerr != nil || !isStrictlyContained(canonRepo, realSrc) {
+		if rerr != nil || !isAllowedIncludeTarget(canonRepo, realSrc) {
 			return rep, errs.New(errs.ReasonPathOutsideWorkspace,
-				fmt.Sprintf(".worktreeinclude source %q resolves outside repository root", relSlash),
+				fmt.Sprintf(".worktreeinclude source %q resolves outside repository root or into .git", relSlash),
 				map[string]string{"path": relSlash})
 		}
 		sfi, serr := os.Stat(realSrc)
@@ -881,11 +885,16 @@ func copyFileAtomicPreservingMode(src, dst string, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	in, err := os.Open(src)
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	if fi, serr := in.Stat(); serr != nil {
+		return serr
+	} else if !fi.Mode().IsRegular() {
+		return fmt.Errorf(".worktreeinclude source %q is not a regular file", src)
+	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(dst), ".wtinc-*")
 	if err != nil {
@@ -988,14 +997,57 @@ func branchExists(ctx context.Context, repoRoot, branch string) bool {
 }
 
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	// Keep git non-interactive so credential/editor prompts can never hang.
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	err := cmd.Run()
-	return out.String(), err
+	return RunHardenedGit(ctx, dir, args...)
+}
+
+func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%q is not a regular file", path)
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fstat, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fstat.Mode().IsRegular() {
+		return nil, fmt.Errorf("%q is not a regular file", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%q exceeds maximum allowed size (%d bytes)", path, maxBytes)
+	}
+	return data, nil
+}
+
+func hasDotGitSegment(relSlash string) bool {
+	for _, seg := range strings.Split(relSlash, "/") {
+		if strings.EqualFold(seg, ".git") {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllowedIncludeTarget(canonRepo, target string) bool {
+	if !isStrictlyContained(canonRepo, target) {
+		return false
+	}
+	rel, err := filepath.Rel(canonRepo, target)
+	if err != nil {
+		return false
+	}
+	return !hasDotGitSegment(filepath.ToSlash(rel))
 }
 
 func sanitizeRepoSlug(base string) string {

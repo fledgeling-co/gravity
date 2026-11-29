@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/untrusted"
@@ -171,8 +172,11 @@ func (t *NestedInstructionTracker) Discover(targetPath string) ([]NestedInstruct
 				return nil, fmt.Errorf("nested instruction %q escapes workspace root via symlink", p)
 			}
 			fi, serr := os.Stat(realFile)
-			if serr != nil || fi.IsDir() {
+			if serr != nil || !fi.Mode().IsRegular() {
 				continue
+			}
+			if instructionReadDenied(realFile, "") {
+				return nil, fmt.Errorf("nested instruction %q targets a read-denied credential path", p)
 			}
 			if t.seen[realFile] {
 				break // already injected this directory's winning instruction file
@@ -296,11 +300,25 @@ func (t *NestedInstructionTracker) resolveContainedDir(cand string) (string, err
 }
 
 func readBoundedInstruction(path string, maxBytes int) (string, error) {
-	f, err := os.Open(path)
+	fi, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("instruction file %q is not a regular file", path)
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
+	fstat, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !fstat.Mode().IsRegular() {
+		return "", fmt.Errorf("instruction file %q is not a regular file", path)
+	}
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxNestedInstructionBytes
 	}

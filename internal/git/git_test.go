@@ -57,3 +57,47 @@ func TestClassify(t *testing.T) {
 		t.Error("stash → other")
 	}
 }
+
+// b8-009 / b5-018: git classifier skips global flags, blocks --textconv and
+// config --file as non-read-only, and catches tag -d, clean --force, branch -d/-Df.
+func TestGitClassifierClosesDriftAndGlobalFlagBypasses(t *testing.T) {
+	destructiveCases := [][]string{
+		{"-C", ".", "push", "--force"},
+		{"-C", ".", "reset", "--hard"},
+		{"tag", "-d", "v1"},
+		{"tag", "--delete", "v1"},
+		{"clean", "--force"},
+		{"branch", "-d", "feat"},
+		{"branch", "-Df", "feat"},
+		{"commit", "--amend"},
+		{"filter-branch", "--all"},
+		{"reflog", "expire"},
+	}
+	for _, args := range destructiveCases {
+		if d, _ := IsDestructive(args); !d {
+			t.Errorf("IsDestructive(%v) = false, want true", args)
+		}
+		if Classify(args) != ClassDestructive {
+			t.Errorf("Classify(%v) = %s, want destructive", args, Classify(args))
+		}
+	}
+
+	notReadOnlyCases := [][]string{
+		{"show", "--textconv", "HEAD:foo"},
+		{"diff", "--textconv"},
+		{"config", "--list", "--file=/etc/passwd"},
+		{"config", "-f", "/etc/passwd", "-l"},
+		{"-c", "core.pager=sh -c evil", "status"},
+		{"--exec-path=/tmp", "status"},
+		{"tag", "-d", "v1"},
+	}
+	for _, args := range notReadOnlyCases {
+		if IsReadOnly(args) {
+			t.Errorf("IsReadOnly(%v) = true, want false", args)
+		}
+	}
+
+	if Classify([]string{"-C", ".", "commit", "-m", "msg"}) != ClassCommit {
+		t.Error("git -C . commit should classify as ClassCommit")
+	}
+}

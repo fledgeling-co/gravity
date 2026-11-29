@@ -3,8 +3,10 @@ package schedule
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
@@ -19,6 +21,7 @@ const (
 
 	maxRunOutputBytes = 2048
 	maxHistoryEntries = 50
+	maxStoreBytes     = 16 << 20 // 16 MiB store read cap
 )
 
 // Status represents a scheduled task's lifecycle state.
@@ -31,6 +34,15 @@ const (
 	StatusCompleted Status = "completed"
 	StatusFailed    Status = "failed"
 )
+
+func isKnownStatus(st Status) bool {
+	switch st {
+	case StatusActive, StatusPaused, StatusStopped, StatusCompleted, StatusFailed:
+		return true
+	default:
+		return false
+	}
+}
 
 // RunRecord captures one bounded iteration of a scheduled task.
 type RunRecord struct {
@@ -105,16 +117,56 @@ func storePath(sessionDir string) string {
 	return filepath.Join(sessionDir, FileName)
 }
 
+func rejectSymlink(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing symlink at %q", path)
+	}
+	return nil
+}
+
 func loadPersistedStore(path string) (persistedStore, error) {
 	if path == "" {
 		return persistedStore{SchemaVersion: SchemaVersion}, nil
 	}
-	data, err := os.ReadFile(path)
+	if err := rejectSymlink(filepath.Dir(path)); err != nil {
+		return persistedStore{}, fmt.Errorf("unsafe schedule store dir: %w", err)
+	}
+	if err := rejectSymlink(path); err != nil {
+		return persistedStore{}, fmt.Errorf("unsafe schedule store %s: %w", path, err)
+	}
+	fi, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return persistedStore{SchemaVersion: SchemaVersion}, nil
 		}
+		return persistedStore{}, fmt.Errorf("stat schedule store %s: %w", path, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return persistedStore{}, fmt.Errorf("schedule store %s is not a regular file", path)
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return persistedStore{}, fmt.Errorf("open schedule store %s: %w", path, err)
+	}
+	defer f.Close()
+	if fstat, serr := f.Stat(); serr != nil {
+		return persistedStore{}, fmt.Errorf("stat schedule store %s: %w", path, serr)
+	} else if !fstat.Mode().IsRegular() {
+		return persistedStore{}, fmt.Errorf("schedule store %s is not a regular file", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxStoreBytes+1))
+	if err != nil {
 		return persistedStore{}, fmt.Errorf("read schedule store %s: %w", path, err)
+	}
+	if int64(len(data)) > maxStoreBytes {
+		return persistedStore{}, fmt.Errorf("schedule store %s exceeds max size (%d bytes)", path, maxStoreBytes)
 	}
 	var st persistedStore
 	if err := json.Unmarshal(data, &st); err != nil {
@@ -129,14 +181,24 @@ func loadPersistedStore(path string) (persistedStore, error) {
 }
 
 // savePersistedStore writes the schedule store atomically with 0600 permissions
-// inside a 0700 parent directory, scrubbing all secrets before hitting disk.
+// inside a 0700 parent directory, refusing symlinks and scrubbing all secrets
+// before hitting disk.
 func savePersistedStore(path string, nextID int, tasks []Task, red *redact.Redactor) error {
 	if path == "" {
 		return nil
 	}
 	dir := filepath.Dir(path)
+	if err := rejectSymlink(dir); err != nil {
+		return fmt.Errorf("unsafe schedule store dir: %w", err)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create schedule store dir: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("chmod schedule store dir 0700: %w", err)
+	}
+	if err := rejectSymlink(path); err != nil {
+		return fmt.Errorf("unsafe schedule store %s: %w", path, err)
 	}
 
 	sanitized := make([]Task, len(tasks))
