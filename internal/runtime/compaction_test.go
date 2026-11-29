@@ -32,13 +32,19 @@ func TestCompactIfNeeded(t *testing.T) {
 	if !strings.Contains(out[0].Parts[0].Text, "GOAL: build the thing") {
 		t.Error("the first turn (goal) must be kept verbatim")
 	}
-	// second turn is the snapshot
-	if !strings.Contains(out[1].Parts[0].Text, "<compacted_context>") || !strings.Contains(out[1].Parts[0].Text, "Goal:") {
-		t.Errorf("the second turn should be the structured snapshot: %q", out[1].Parts[0].Text[:min(120, len(out[1].Parts[0].Text))])
+	// the structured snapshot rides on the first turn as its last part, so the
+	// view keeps strict user/model alternation (MODEL-4)
+	snap := out[0].Parts[len(out[0].Parts)-1].Text
+	if !strings.Contains(snap, "<compacted_context>") || !strings.Contains(snap, "Goal:") {
+		t.Errorf("the first turn should carry the structured snapshot: %q", snap[:min(120, len(snap))])
 	}
 	// the snapshot names files touched in the replaced span
-	if !strings.Contains(out[1].Parts[0].Text, "Files touched") {
+	if !strings.Contains(snap, "Files touched") {
 		t.Error("the snapshot should list files touched in the replaced span")
+	}
+	assertAlternates(t, out)
+	if len(contents[0].Parts) != 1 {
+		t.Errorf("compaction mutated the caller's head turn: %d parts", len(contents[0].Parts))
 	}
 	// the most recent turn is kept verbatim (not the snapshot)
 	last := out[len(out)-1]
@@ -105,6 +111,16 @@ func TestCompactionPreservesCallResponsePairs(t *testing.T) {
 		}
 		if out, dropped := ForceCompact(contents); dropped > 0 {
 			checkBalanced(t, "ForceCompact", out)
+			assertAlternates(t, out)
+		}
+	}
+}
+
+func assertAlternates(t *testing.T, contents []model.Content) {
+	t.Helper()
+	for i := 1; i < len(contents); i++ {
+		if contents[i].Role == contents[i-1].Role {
+			t.Fatalf("adjacent turns %d and %d share role %q (MODEL-4 violation)", i-1, i, contents[i].Role)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -15,7 +16,7 @@ func TestJobBasicAndExit(t *testing.T) {
 	var out strings.Builder
 	var st JobStatus
 	for i := 0; i < 50; i++ {
-		st, _ = jm.Status(id, 1)
+		st, _ = jm.Status(context.Background(), id, 1)
 		out.WriteString(st.Output)
 		if !st.Running {
 			break
@@ -32,7 +33,7 @@ func TestJobBasicAndExit(t *testing.T) {
 func TestJobExitCode(t *testing.T) {
 	jm := NewJobManager(New())
 	id, _ := jm.Start("exit 2", Options{}, ReadySpec{})
-	st, _ := jm.Status(id, 2)
+	st, _ := jm.Status(context.Background(), id, 2)
 	if st.ExitCode != 2 {
 		t.Errorf("exit code = %d, want 2", st.ExitCode)
 	}
@@ -42,7 +43,7 @@ func TestJobExitCode(t *testing.T) {
 func TestJobReadyRegex(t *testing.T) {
 	jm := NewJobManager(New())
 	id, _ := jm.Start("echo listening-on-4000; sleep 0.3", Options{}, ReadySpec{Regex: "listening-on"})
-	st, _ := jm.Status(id, 2)
+	st, _ := jm.Status(context.Background(), id, 2)
 	if !st.Ready {
 		t.Errorf("job should be ready after the regex matched: %+v", st)
 	}
@@ -53,12 +54,12 @@ func TestJobIncrementalAndList(t *testing.T) {
 	jm := NewJobManager(New())
 	id, _ := jm.Start("printf 'a\\n'; sleep 0.2; printf 'b\\n'", Options{}, ReadySpec{})
 	// first read gets 'a' (waits for the first output)
-	st, _ := jm.Status(id, 1)
+	st, _ := jm.Status(context.Background(), id, 1)
 	if !strings.Contains(st.Output, "a") {
 		t.Errorf("first status missing a: %q", st.Output)
 	}
 	// subsequent read gets 'b' after it arrives
-	st, _ = jm.Status(id, 1)
+	st, _ = jm.Status(context.Background(), id, 1)
 	if !strings.Contains(st.Output, "b") {
 		t.Errorf("second status missing b: %q", st.Output)
 	}
@@ -69,7 +70,7 @@ func TestJobIncrementalAndList(t *testing.T) {
 
 func TestStatusUnknownJob(t *testing.T) {
 	jm := NewJobManager(New())
-	if _, err := jm.Status("nope", 0); err == nil {
+	if _, err := jm.Status(context.Background(), "nope", 0); err == nil {
 		t.Error("unknown job should error")
 	}
 }

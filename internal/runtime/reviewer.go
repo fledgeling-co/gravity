@@ -103,7 +103,8 @@ func ModelReviewer(tr model.Transport, modelID string) func(context.Context, mod
 		if tr == nil {
 			return policy.Review{}, fmt.Errorf("no reviewer transport configured")
 		}
-		userPrompt, _ := BuildReviewPrompt(call)
+		userPrompt, hiddenBytes := BuildReviewPrompt(call)
+		hiddenChars := reviewHiddenChars(call)
 		ch, err := tr.Stream(ctx, model.Request{
 			Model:  modelID,
 			System: reviewerSystemPrompt,
@@ -130,8 +131,50 @@ func ModelReviewer(tr model.Transport, modelID string) func(context.Context, mod
 		if ctx.Err() != nil {
 			return policy.Review{}, ctx.Err()
 		}
-		return ParseReview(sb.String())
+		rev, err := ParseReview(sb.String())
+		if err != nil {
+			return policy.Review{}, err
+		}
+		// POL-5 / SEC-3 are enforced in code, not left to the reviewer model's
+		// compliance: bytes it never saw or hidden characters it may have been
+		// told to ignore always require a human look.
+		if hiddenBytes > 0 || hiddenChars > 0 {
+			rev.NeedsInspection = true
+		}
+		return rev, nil
 	}
+}
+
+// reviewHiddenChars counts hidden control / zero-width characters across the
+// call's raw string arguments (recursively) and its JSON encoding, so an
+// escape-encoded character in either form is seen (SEC-3).
+func reviewHiddenChars(call model.FunctionCall) int {
+	n := 0
+	var walk func(v any)
+	walk = func(v any) {
+		switch t := v.(type) {
+		case string:
+			n += untrusted.HiddenCharCount(t)
+		case map[string]any:
+			for k, x := range t {
+				n += untrusted.HiddenCharCount(k)
+				walk(x)
+			}
+		case []any:
+			for _, x := range t {
+				walk(x)
+			}
+		case []string:
+			for _, x := range t {
+				n += untrusted.HiddenCharCount(x)
+			}
+		}
+	}
+	walk(call.Args)
+	if raw, err := json.Marshal(call.Args); err == nil {
+		n += untrusted.HiddenCharCount(string(raw))
+	}
+	return n
 }
 
 // ShouldReviewAutoCommand reports whether cmd in ModeAuto must be evaluated by
@@ -165,34 +208,66 @@ var sandboxCrossingSubstrings = []string{
 }
 
 // CrossesSandbox reports whether cmd references external/network/host/parent
-// boundaries that cross the local workspace sandbox (PRD §12.2).
+// boundaries that cross the local workspace sandbox (PRD §12.2). The raw text
+// is checked for crossing substrings, then the command is parsed as a shell AST
+// (the same walker POL-7 uses) so quoting and escaping cannot hide a crossing
+// command word: `'curl' x`, `c\url x` and `sh -c 'git  push'` are all seen as
+// the unquoted words they execute. Anything the parser cannot see through — a
+// parse error, a dynamic command name, an opaque wrapper or a pipe into a shell
+// — is treated as crossing, so it goes to the reviewer (fail closed).
 func CrossesSandbox(cmd string) bool {
-	lower := strings.ToLower(cmd)
+	if containsCrossingSubstring(cmd) {
+		return true
+	}
+	an := policy.AnalyzeCompound(cmd)
+	if !an.ParseOK || an.HasDynamicCmdName || an.HasOpaqueWrap || an.HasPipeToShell {
+		return true
+	}
+	for _, sub := range an.Commands {
+		for _, argv := range [][]string{sub.RawArgv, sub.Argv} {
+			if argvCrossesSandbox(argv) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func containsCrossingSubstring(s string) bool {
+	lower := strings.ToLower(s)
 	for _, sub := range sandboxCrossingSubstrings {
 		if strings.Contains(lower, strings.ToLower(sub)) {
 			return true
 		}
 	}
-	fields := strings.FieldsFunc(lower, func(r rune) bool {
-		switch r {
-		case ' ', '\t', '\n', ';', '|', '&', '(', ')', '`':
-			return true
-		}
+	return false
+}
+
+// argvCrossesSandbox checks one parsed (unquoted) command: any word naming a
+// crossing tool, a git network subcommand after global flags, or a crossing
+// substring in the space-joined words (which normalises `git  push` spacing).
+func argvCrossesSandbox(argv []string) bool {
+	if len(argv) == 0 {
 		return false
-	})
-	for i, f := range fields {
-		base := f
-		if idx := strings.LastIndexByte(f, '/'); idx >= 0 {
-			base = f[idx+1:]
+	}
+	words := make([]string, len(argv))
+	for i, w := range argv {
+		words[i] = strings.ToLower(w)
+	}
+	if containsCrossingSubstring(strings.Join(words, " ")) {
+		return true
+	}
+	for i, w := range words {
+		base := w
+		if idx := strings.LastIndexByte(w, '/'); idx >= 0 {
+			base = w[idx+1:]
 		}
 		for _, tok := range sandboxCrossingTokens {
 			if base == tok {
 				return true
 			}
 		}
-		// Catch git remote/network subcommands even when global flags such as
-		// `-C <dir>` or `-c k=v` precede the subcommand (e.g. `git -C repo push`).
-		if base == "git" && gitCrossesSandbox(fields[i+1:]) {
+		if base == "git" && gitCrossesSandbox(words[i+1:]) {
 			return true
 		}
 	}

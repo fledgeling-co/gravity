@@ -151,13 +151,8 @@ func GateCall(mode PermissionMode, pol policy.Policy, c model.FunctionCall) Verd
 	if c.Name == "code_mode_exec" {
 		script, _ := c.Args["script"].(string)
 		if dec, ok := pol.Evaluate(policy.Action{Tool: c.Name, Command: script}); ok {
-			switch dec {
-			case policy.Deny:
+			if base = narrowByPolicy(base, dec); base == Deny {
 				return Deny
-			case policy.Allow:
-				if base == NeedsApproval {
-					base = Allow
-				}
 			}
 		}
 		if script != "" {
@@ -200,29 +195,43 @@ func GateCall(mode PermissionMode, pol policy.Policy, c model.FunctionCall) Verd
 		return base
 	}
 	if dec, ok := pol.Evaluate(act); ok {
-		switch dec {
-		case policy.Deny:
+		if base = narrowByPolicy(base, dec); base == Deny {
 			return Deny
-		case policy.Allow:
-			if base == NeedsApproval {
-				base = Allow
-			}
 		}
 	}
 	// Deferred MCP dispatch (EXT-3): evaluate policy against the target MCP tool
-	// name too so a deny rule for "server__tool" cannot be bypassed via mcp_invoke.
+	// and its own command/path arguments too, so a deny or ask rule for
+	// "server__tool" (tool-, command- or path-scoped) cannot be bypassed via
+	// mcp_invoke.
 	if c.Name == "mcp_invoke" {
 		if target := argString(c.Args, "name"); target != "" {
-			if dec, ok := pol.Evaluate(policy.Action{Tool: target}); ok {
-				switch dec {
-				case policy.Deny:
+			inner, _ := c.Args["arguments"].(map[string]any)
+			targetAct := policy.Action{Tool: target, Command: argString(inner, "command"), Path: argString(inner, "path")}
+			if dec, ok := pol.Evaluate(targetAct); ok {
+				if base = narrowByPolicy(base, dec); base == Deny {
 					return Deny
-				case policy.Allow:
-					if base == NeedsApproval {
-						base = Allow
-					}
 				}
 			}
+		}
+	}
+	return base
+}
+
+// narrowByPolicy applies a matched policy decision to the mode verdict (POL-1):
+// Deny always wins, Ask narrows an Allow to NeedsApproval (an explicit ask rule
+// is honoured in every mode, and fails closed in headless runs), and Allow lifts
+// an approval the mode would otherwise require.
+func narrowByPolicy(base Verdict, dec policy.Decision) Verdict {
+	switch dec {
+	case policy.Deny:
+		return Deny
+	case policy.Ask:
+		if base == Allow {
+			return NeedsApproval
+		}
+	case policy.Allow:
+		if base == NeedsApproval {
+			return Allow
 		}
 	}
 	return base

@@ -11,12 +11,13 @@ import (
 )
 
 func TestServerHandshakePromptAndCancel(t *testing.T) {
+	proj := t.TempDir()
 	srvIn, cliOut := io.Pipe()
 	cliIn, srvOut := io.Pipe()
 
 	srv := &Server{
 		Version:    "1.0.0-test",
-		DefaultCWD: "/default",
+		DefaultCWD: t.TempDir(),
 		RunTurn: func(ctx context.Context, sid, cwd, prompt string, emit func(kind, text string)) (string, error) {
 			if prompt == "hang" {
 				<-ctx.Done()
@@ -62,7 +63,7 @@ func TestServerHandshakePromptAndCancel(t *testing.T) {
 	}
 
 	// 2. session/new
-	write(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": map[string]any{"cwd": "/proj"}})
+	write(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": map[string]any{"cwd": proj}})
 	r = readMsg()
 	sid, _ := r["result"].(map[string]any)["sessionId"].(string)
 	if sid == "" {
@@ -75,7 +76,7 @@ func TestServerHandshakePromptAndCancel(t *testing.T) {
 		"prompt":    []map[string]any{{"type": "text", "text": "hello"}},
 	}})
 	n := readMsg()
-	if n["method"] != "session/update" || !strings.Contains(n["params"].(map[string]any)["update"].(map[string]any)["content"].(map[string]any)["text"].(string), "echo:/proj:hello") {
+	if n["method"] != "session/update" || !strings.Contains(n["params"].(map[string]any)["update"].(map[string]any)["content"].(map[string]any)["text"].(string), "echo:"+proj+":hello") {
 		t.Fatalf("unexpected notification: %+v", n)
 	}
 	r = readMsg()
@@ -100,15 +101,17 @@ func TestServerHandshakePromptAndCancel(t *testing.T) {
 }
 
 // Panel #8: session/load validates sessionId, embeddedContext resource.text is
-// extracted, and concurrent prompts on one session do not clobber cancel tokens.
+// extracted, and (b3-012) a second prompt on a session whose turn is still
+// running is rejected without disturbing the running turn's cancellation.
 func TestServerLoadEmbeddedContextAndConcurrentCancel(t *testing.T) {
+	wsDir := t.TempDir()
 	srvIn, cliOut := io.Pipe()
 	cliIn, srvOut := io.Pipe()
 
 	hangStarted := make(chan struct{}, 1)
 	srv := &Server{
 		Version:    "1.0.0-test",
-		DefaultCWD: "/default",
+		DefaultCWD: t.TempDir(),
 		RunTurn: func(ctx context.Context, sid, cwd, prompt string, emit func(kind, text string)) (string, error) {
 			if prompt == "hang" {
 				select {
@@ -153,7 +156,7 @@ func TestServerLoadEmbeddedContextAndConcurrentCancel(t *testing.T) {
 	}
 
 	// Create session and verify embeddedContext extraction.
-	write(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": map[string]any{"cwd": "/ws"}})
+	write(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": map[string]any{"cwd": wsDir}})
 	sid := readMsg()["result"].(map[string]any)["sessionId"].(string)
 
 	write(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": map[string]any{
@@ -170,8 +173,8 @@ func TestServerLoadEmbeddedContextAndConcurrentCancel(t *testing.T) {
 	}
 	_ = readMsg() // end_turn response
 
-	// Concurrent turns: start hanging turn (id=4), then fast turn (id=5) on same session.
-	// Fast turn completing must NOT delete turn 4's cancel function.
+	// Concurrent turns: start hanging turn (id=4), then a second prompt (id=5) on
+	// the same session. The second must be rejected while turn 4 runs.
 	write(map[string]any{"jsonrpc": "2.0", "id": 4, "method": "session/prompt", "params": map[string]any{
 		"sessionId": sid,
 		"prompt":    []map[string]any{{"type": "text", "text": "hang"}},
@@ -181,10 +184,10 @@ func TestServerLoadEmbeddedContextAndConcurrentCancel(t *testing.T) {
 		"sessionId": sid,
 		"prompt":    []map[string]any{{"type": "text", "text": "fast"}},
 	}})
-	_ = readMsg() // fast update notification
 	rFast := readMsg()
-	if rFast["id"].(float64) != 5 || rFast["result"].(map[string]any)["stopReason"] != "end_turn" {
-		t.Fatalf("unexpected fast turn response: %+v", rFast)
+	errObj, _ := rFast["error"].(map[string]any)
+	if rFast["id"].(float64) != 5 || errObj == nil || errObj["code"].(float64) != CodeInvalidRequest {
+		t.Fatalf("expected id=5 rejected with CodeInvalidRequest while turn 4 runs, got %+v", rFast)
 	}
 
 	// Now cancel session: hanging turn (id=4) must still be cancelled cleanly.
@@ -192,6 +195,16 @@ func TestServerLoadEmbeddedContextAndConcurrentCancel(t *testing.T) {
 	rHang := readMsg()
 	if rHang["id"].(float64) != 4 || rHang["result"].(map[string]any)["stopReason"] != "cancelled" {
 		t.Fatalf("expected id=4 cancelled after concurrent fast turn, got %+v", rHang)
+	}
+
+	// Once the turn has finished, the session accepts a new prompt.
+	write(map[string]any{"jsonrpc": "2.0", "id": 6, "method": "session/prompt", "params": map[string]any{
+		"sessionId": sid,
+		"prompt":    []map[string]any{{"type": "text", "text": "again"}},
+	}})
+	_ = readMsg() // update notification
+	if r := readMsg(); r["id"].(float64) != 6 || r["result"].(map[string]any)["stopReason"] != "end_turn" {
+		t.Fatalf("prompt after the turn finished = %+v", r)
 	}
 
 	_ = cliOut.Close()

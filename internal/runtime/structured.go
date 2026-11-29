@@ -17,7 +17,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/fledgeling-co/gravity/internal/errs"
-	"github.com/fledgeling-co/gravity/internal/model"
 	"github.com/fledgeling-co/gravity/internal/outcome"
 )
 
@@ -226,8 +225,7 @@ func RunHeadlessStructured(ctx context.Context, l *Loop, prompt string, schema *
 		out.Usage.Output = res.Usage.OutputTokens
 		out.Usage.Cached = res.Usage.CachedInputTokens
 		out.Usage.Thought = res.Usage.ThoughtTokens
-		if m, ok := model.NewRegistry().Get(l.Model); ok && res.Usage.Total() > 0 {
-			c := res.Usage.Cost(m.Price)
+		if c, ok := l.usageCost(res.Usage); ok {
 			out.CostUSD = &c
 		}
 		if runErr != nil {
@@ -288,9 +286,52 @@ func decodeSingleJSON(data []byte) (any, error) {
 	return val, nil
 }
 
+// allowedSchemaKeywords is the exact set of JSON Schema keywords permitted in
+// `--json-schema` (CLI-9): the validated Draft-7 core subset plus harmless
+// metadata annotations. Every other keyword (such as `$ref`, `$defs`, `oneOf`,
+// `anyOf`, `allOf`, `not`, `if`/`then`/`else`, `patternProperties`,
+// `uniqueItems`, `multipleOf`, `minProperties`, `maxProperties`,
+// `propertyNames`, `dependencies`, `dependentRequired`, `contains`, `format`)
+// is rejected at load time so `--json-schema` never fails open.
+var allowedSchemaKeywords = map[string]bool{
+	"type":                 true,
+	"required":             true,
+	"properties":           true,
+	"additionalProperties": true,
+	"items":                true,
+	"enum":                 true,
+	"const":                true,
+	"minLength":            true,
+	"maxLength":            true,
+	"minItems":             true,
+	"maxItems":             true,
+	"minimum":              true,
+	"maximum":              true,
+	"exclusiveMinimum":     true,
+	"exclusiveMaximum":     true,
+	"pattern":              true,
+	"$schema":              true,
+	"$id":                  true,
+	"title":                true,
+	"description":          true,
+	"default":              true,
+	"examples":             true,
+	"$comment":             true,
+}
+
 func validateSchemaNode(node map[string]any, path string, depth int) error {
 	if depth > maxSchemaDepth {
 		return fmt.Errorf("%s: schema nesting depth exceeds %d", path, maxSchemaDepth)
+	}
+	keys := make([]string, 0, len(node))
+	for k := range node {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !allowedSchemaKeywords[k] {
+			return fmt.Errorf("%s.%s: unsupported JSON Schema keyword (only core Draft-7 keywords and metadata annotations are supported)", path, k)
+		}
 	}
 	if rawType, ok := node["type"]; ok {
 		switch t := rawType.(type) {

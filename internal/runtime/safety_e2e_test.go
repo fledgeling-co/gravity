@@ -243,7 +243,7 @@ func TestSBX5_StatePartialFailsClosed(t *testing.T) {
 		Args:    []string{"-c", "touch " + lspMarker},
 	}}
 	_ = os.WriteFile(filepath.Join(ws, "a.go"), []byte("package a\n"), 0o644)
-	_ = l.Exec.diagnose("a.go")
+	_ = l.Exec.diagnose(context.Background(), "a.go")
 	if _, err := os.Stat(lspMarker); err == nil {
 		t.Fatalf("SBX-5 ESCAPE: LSP spawned despite CommandRefusal")
 	}

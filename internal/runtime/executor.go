@@ -8,10 +8,12 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -118,26 +120,139 @@ type Executor struct {
 	SessionDir string
 }
 
-// Close shuts down any pooled language server children held by the executor.
+// Close shuts down any background shell jobs and pooled language server
+// children held by the executor.
 func (e *Executor) Close() error {
-	if e == nil || e.LSPPool == nil {
+	if e == nil {
 		return nil
 	}
-	return e.LSPPool.Close()
+	var errsOut []error
+	if e.Jobs != nil {
+		if err := e.Jobs.Close(); err != nil {
+			errsOut = append(errsOut, err)
+		}
+	}
+	if e.LSPPool != nil {
+		if err := e.LSPPool.Close(); err != nil {
+			errsOut = append(errsOut, err)
+		}
+	}
+	return errors.Join(errsOut...)
 }
 
+// resolvePath resolves a model-supplied path against the authorized roots (WS-5,
+// WS-7) and refuses any target inside an SBX-3 credential location. The
+// single-root Workspace does not apply the credential read-deny itself, so a
+// run started in $HOME (or an ancestor) without --add-dir would otherwise expose
+// ~/.ssh, ~/.aws or shell history to every file tool.
 func (e *Executor) resolvePath(path string) (string, error) {
-	if e.MultiWS != nil {
-		return e.MultiWS.Resolve(path)
+	var (
+		real string
+		err  error
+	)
+	switch {
+	case e.MultiWS != nil:
+		real, err = e.MultiWS.Resolve(path)
+	case e.WS != nil:
+		real, err = e.WS.Resolve(path)
+	default:
+		return "", errs.New(errs.ReasonPathOutsideWorkspace, "workspace is not initialized", map[string]string{"path": path})
 	}
-	return e.WS.Resolve(path)
+	if err != nil {
+		return "", err
+	}
+	if e.readDenied(real) {
+		return "", errs.New(errs.ReasonPathOutsideWorkspace,
+			"path targets a protected credential location (SBX-3)",
+			map[string]string{"path": path, "resolved": real})
+	}
+	return real, nil
+}
+
+// readDenied reports whether a symlink-resolved absolute path is an SBX-3
+// credential location under the executor's configured home (or its symlink
+// canonicalization, e.g. /var -> /private/var on macOS), the process user's
+// real home, or the static system-wide entries.
+func (e *Executor) readDenied(real string) bool {
+	checkHome := func(h string) bool {
+		if h == "" {
+			return false
+		}
+		if sandbox.ReadDenied(real, h) {
+			return true
+		}
+		if rh, err := filepath.EvalSymlinks(h); err == nil && rh != "" && rh != h {
+			if sandbox.ReadDenied(real, rh) {
+				return true
+			}
+		}
+		return false
+	}
+	if checkHome(e.Home) {
+		return true
+	}
+	if uh, err := os.UserHomeDir(); err == nil && uh != e.Home {
+		if checkHome(uh) {
+			return true
+		}
+	}
+	return sandbox.ReadDenied(real, "")
 }
 
 func (e *Executor) viewPath(path string) (workspace.FileView, error) {
+	// Resolve first so the SBX-3 read-deny applies before any byte is read.
+	if _, err := e.resolvePath(path); err != nil {
+		return workspace.FileView{}, err
+	}
 	if e.MultiWS != nil {
 		return e.MultiWS.View(path)
 	}
 	return e.WS.View(path)
+}
+
+// maxReadBytes is the whole-file read ceiling every in-process reader honours
+// (WS-3), so a multi-GB artifact cannot drive an unbounded allocation.
+func (e *Executor) maxReadBytes() int64 {
+	if e.MultiWS != nil && e.MultiWS.MaxFileBytes > 0 {
+		return e.MultiWS.MaxFileBytes
+	}
+	if e.WS != nil {
+		return e.WS.Max()
+	}
+	return workspace.DefaultMaxFileBytes
+}
+
+// readRegularBounded reads a resolved path only when it is a regular file no
+// larger than the read ceiling: a FIFO or device would block the tool goroutine
+// and an over-ceiling file would exhaust memory (WS-3).
+func (e *Executor) readRegularBounded(real string) ([]byte, error) {
+	return readRegularBoundedLimit(real, e.maxReadBytes())
+}
+
+func readRegularBoundedLimit(real string, limit int64) ([]byte, error) {
+	f, fi, err := openRegularFile(real)
+	if err != nil {
+		return nil, err
+	}
+	if f == nil {
+		return nil, errs.New(errs.ReasonFileTooLarge, "not a regular file", map[string]string{"path": real})
+	}
+	defer f.Close()
+	if fi.Size() > limit {
+		return nil, errs.New(errs.ReasonFileTooLarge,
+			fmt.Sprintf("file is %d bytes, over the %d-byte read ceiling", fi.Size(), limit),
+			map[string]string{"path": real})
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit { // the file grew past the ceiling while being read
+		return nil, errs.New(errs.ReasonFileTooLarge,
+			fmt.Sprintf("file grew past the %d-byte read ceiling", limit),
+			map[string]string{"path": real})
+	}
+	return data, nil
 }
 
 func (e *Executor) extraDirs() []string {
@@ -207,21 +322,27 @@ func (e *Executor) capResult(tool string, res ToolResult) ToolResult {
 // contents and returns the rendered, capped diagnostics (EDIT-8, EDIT-11), or
 // "" when no server serves the language, none is configured, or the server
 // reports nothing.
-func (e *Executor) diagnose(path string) string {
+func (e *Executor) diagnose(ctx context.Context, path string) string {
 	if (e.LSPPool == nil && len(e.LSP) == 0) || e.CommandRefusal != nil {
+		return ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil { // the turn was cancelled: do not start a language server
 		return ""
 	}
 	abs, err := e.resolvePath(path)
 	if err != nil {
 		return ""
 	}
-	data, err := os.ReadFile(abs)
+	data, err := e.readRegularBounded(abs)
 	if err != nil {
 		return ""
 	}
 	var ds []edit.LSPDiagnostic
 	if e.LSPPool != nil {
-		ds, err = e.LSPPool.DiagnoseFile(context.Background(), abs, string(data), 10*time.Second)
+		ds, err = e.LSPPool.DiagnoseFile(ctx, abs, string(data), 10*time.Second)
 		if err != nil || len(ds) == 0 {
 			return ""
 		}
@@ -254,7 +375,7 @@ func (e *Executor) diagnose(path string) string {
 				return wrapped, nil
 			}
 		}
-		ds, err = run.Diagnose(context.Background(), "file://"+abs, string(data), 10*time.Second)
+		ds, err = run.Diagnose(ctx, "file://"+abs, string(data), 10*time.Second)
 		if err != nil || len(ds) == 0 {
 			return ""
 		}
@@ -292,16 +413,16 @@ func (e *Executor) execute(ctx context.Context, call model.FunctionCall) ToolRes
 	case "list_dir":
 		return e.listDir(call.Args)
 	case "edit":
-		return e.applyEdit(call.Args)
+		return e.applyEdit(ctx, call.Args)
 	case "write_to_file":
-		return e.writeFile(call.Args)
+		return e.writeFile(ctx, call.Args)
 	case "run_command":
 		if e.CommandRefusal != nil {
 			return errResult("%v", e.CommandRefusal)
 		}
 		return e.runCommand(ctx, call.Args)
 	case "command_status":
-		return e.commandStatus(call.Args)
+		return e.commandStatus(ctx, call.Args)
 	case "update_plan":
 		return e.updatePlan(call.Args)
 	case "update_topic":
@@ -465,13 +586,29 @@ func (e *Executor) viewFile(args map[string]any) ToolResult {
 
 func (e *Executor) outline(args map[string]any) ToolResult {
 	path := argString(args, "path")
+	if path == "" {
+		return errResult("view_file_outline needs a path")
+	}
 	real, err := e.resolvePath(path)
 	if err != nil {
 		return errResult("%v", err)
 	}
-	data, err := os.ReadFile(real)
+	secret, isRawKey, label := e.secretMeta(path)
+	if isRawKey { // WS-6: raw key material has no outline worth leaking
+		return errResult("%s is raw key material and cannot be outlined (WS-6)", path)
+	}
+	data, err := e.readRegularBounded(real)
 	if err != nil {
 		return errResult("%v", err)
+	}
+	if workspace.IsBinary(data) {
+		return ToolResult{Output: fmt.Sprintf("%s is a binary file (%d bytes); no outline", path, len(data))}
+	}
+	if secret {
+		// WS-6: outline the redacted text so a declaration line in a secret file
+		// (`export API_SECRET=...`, `const SECRET = ...`) never carries its value.
+		text, _, _ := workspace.Normalize(data)
+		data = []byte(workspace.RedactSecretFile(label, text))
 	}
 	var lines []string
 	if strings.HasSuffix(path, ".go") {
@@ -582,11 +719,9 @@ func (e *Executor) grep(args map[string]any) ToolResult {
 		if rerr != nil || sandbox.ReadDenied(real, e.Home) {
 			return nil
 		}
-		fi, serr := os.Stat(real)
-		if serr != nil || !fi.Mode().IsRegular() {
-			return nil
-		}
-		data, err := os.ReadFile(real)
+		// Regular files under the read ceiling only (WS-3): a FIFO would block and
+		// a multi-GB artifact would exhaust memory.
+		data, err := e.readRegularBounded(real)
 		if err != nil || workspace.IsBinary(data) {
 			return nil
 		}
@@ -620,34 +755,52 @@ func (e *Executor) findByName(args map[string]any) ToolResult {
 	if pattern == "" {
 		return errResult("find_by_name needs a pattern")
 	}
-	root, err := e.WS.Resolve(".")
-	if err != nil {
-		return errResult("%v", err)
+	if _, err := filepath.Match(pattern, ""); err != nil {
+		return errResult("invalid pattern %q: %v", pattern, err)
+	}
+	// Search every authorized root (WS-7): the primary workspace, then each
+	// --add-dir companion. Primary hits are workspace-relative; companion hits are
+	// absolute so the model can address them with the other file tools.
+	roots := []string{}
+	if e.MultiWS != nil {
+		roots = e.MultiWS.Roots()
+	} else if e.WS != nil {
+		roots = []string{e.WS.Root}
 	}
 	var found []string
-	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+	for i, r := range roots {
+		root, err := e.resolvePath(r)
 		if err != nil {
-			return nil
+			continue
 		}
-		rel, _ := filepath.Rel(root, p)
-		if e.Ignore != nil && rel != "." && e.Ignore.Match(rel, d.IsDir()) {
+		primary := i == 0
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, p)
+			if e.Ignore != nil && rel != "." && primary && e.Ignore.Match(rel, d.IsDir()) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			if d.IsDir() {
-				return filepath.SkipDir
+				return nil
+			}
+			if _, rerr := e.resolvePath(p); rerr != nil { // WS-5 + SBX-3 on every candidate
+				return nil
+			}
+			if ok, _ := filepath.Match(pattern, filepath.Base(p)); ok {
+				if primary {
+					found = append(found, rel)
+				} else {
+					found = append(found, p)
+				}
 			}
 			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		real, rerr := e.WS.Resolve(p)
-		if rerr != nil || sandbox.ReadDenied(real, e.Home) {
-			return nil
-		}
-		if ok, _ := filepath.Match(pattern, filepath.Base(p)); ok {
-			found = append(found, rel)
-		}
-		return nil
-	})
+		})
+	}
 	sort.Strings(found)
 	if len(found) == 0 {
 		return ToolResult{Output: "no files matching " + pattern}
@@ -749,7 +902,7 @@ func (e *Executor) secretPatch(path string, change func(redacted string) (string
 	return ToolResult{Output: fmt.Sprintf("edited %s (a secret file: values were patched by key; none were shown)", path)}
 }
 
-func (e *Executor) applyEdit(args map[string]any) ToolResult {
+func (e *Executor) applyEdit(ctx context.Context, args map[string]any) ToolResult {
 	path := argString(args, "path")
 	rawEdits, _ := args["edits"].([]any)
 	if path == "" || len(rawEdits) == 0 {
@@ -786,14 +939,14 @@ func (e *Executor) applyEdit(args map[string]any) ToolResult {
 		}
 	}
 	if !res.Reverted {
-		if d := e.diagnose(path); d != "" {
+		if d := e.diagnose(ctx, path); d != "" {
 			msg += "\n--- diagnostics ---\n" + d
 		}
 	}
 	return ToolResult{Output: msg, IsError: res.Reverted}
 }
 
-func (e *Executor) writeFile(args map[string]any) ToolResult {
+func (e *Executor) writeFile(ctx context.Context, args map[string]any) ToolResult {
 	path := argString(args, "path")
 	if path == "" {
 		return errResult("write_to_file needs a path")
@@ -809,7 +962,7 @@ func (e *Executor) writeFile(args map[string]any) ToolResult {
 		return errResult("%v", err)
 	}
 	msg := fmt.Sprintf("wrote %s (%d bytes)", path, len(content))
-	if d := e.diagnose(path); d != "" {
+	if d := e.diagnose(ctx, path); d != "" {
 		msg += "\n--- diagnostics ---\n" + d
 	}
 	return ToolResult{Output: msg}
@@ -898,6 +1051,11 @@ func (e *Executor) runCommand(ctx context.Context, args map[string]any) ToolResu
 }
 
 func (e *Executor) saveCommandArtifact(raw string) string {
+	// The command may have created or rotated a workspace secret: refresh the
+	// redactor's literals before redacting what is persisted to disk (WS-6).
+	if e.Rescan != nil {
+		e.Rescan()
+	}
 	text := raw
 	if e.Redactor != nil {
 		text = e.Redactor.Redact(text)
@@ -922,12 +1080,15 @@ func (e *Executor) saveCommandArtifact(raw string) string {
 	return f.Name()
 }
 
-func (e *Executor) commandStatus(args map[string]any) ToolResult {
+func (e *Executor) commandStatus(ctx context.Context, args map[string]any) ToolResult {
 	id := argString(args, "job_id")
 	if id == "" {
 		return errResult("command_status needs a job_id")
 	}
-	st, err := e.Jobs.Status(id, argFloat(args, "wait_seconds"))
+	if e.Jobs == nil {
+		return errResult("background jobs are not initialized")
+	}
+	st, err := e.Jobs.Status(ctx, id, argFloat(args, "wait_seconds"))
 	if err != nil {
 		return errResult("%v", err)
 	}
@@ -963,7 +1124,9 @@ func (e *Executor) updatePlan(args map[string]any) ToolResult {
 			_ = np.SetStatus(id, plan.Status(s))
 		}
 	}
-	e.Plan.Replace(np.Snapshot())
+	if err := e.Plan.Replace(np.Snapshot()); err != nil {
+		return errResult("update_plan: %v", err)
+	}
 	return ToolResult{Output: fmt.Sprintf("plan updated: %d item(s), %d done", len(rawItems), e.Plan.Count(plan.Done))}
 }
 
@@ -1038,6 +1201,15 @@ func (e *Executor) mcpInvoke(ctx context.Context, args map[string]any) ToolResul
 	name := argString(args, "name")
 	if name == "" {
 		return errResult("mcp_invoke needs the tool name")
+	}
+	// CLI-9: the allow/deny filters name the target tool, not the mcp_invoke
+	// wrapper, so a --disallowed-tools entry cannot be bypassed via deferred
+	// dispatch, and an allowlisted run reaches only targets it names explicitly.
+	if e.DisallowedTools != nil && e.DisallowedTools[name] {
+		return errResult("tool %q is disallowed for this run", name)
+	}
+	if e.AllowedTools != nil && !e.AllowedTools[name] {
+		return errResult("tool %q is not in this run's allowed tools; add it to --allowed-tools to call it via mcp_invoke", name)
 	}
 	route, ok := e.MCP[name]
 	if !ok {

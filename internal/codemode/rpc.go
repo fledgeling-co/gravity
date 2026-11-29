@@ -30,7 +30,10 @@ const (
 	defaultMaxRPCCalls     = 32
 	hardMaxRPCCalls        = 64
 	maxRPCRequestLineBytes = 256 * 1024
-	rpcConnIOGrace         = 30 * time.Second
+	// maxConcurrentRPCConns caps simultaneously served client connections; a
+	// script opening more waits in the listen backlog until a slot frees.
+	maxConcurrentRPCConns = 8
+	rpcConnIOGrace        = 30 * time.Second
 )
 
 // ToolResponse is the normalized result returned by a ToolDispatcher.
@@ -87,6 +90,10 @@ type RPCServerConfig struct {
 	ArtifactDir string
 	MaxCalls    int
 	Dispatch    ToolDispatcher
+	// Reviewer, when set, is the POL-3 auto-mode reviewer consulted for every
+	// nested run_command after the policy gate allows it. When nil,
+	// StartRPCServer uses CommandReviewerFrom(parent).
+	Reviewer CommandReviewer
 }
 
 // RPCServer serves policy-gated, workspace-contained, redacted, 32 KB-capped
@@ -106,6 +113,12 @@ type RPCServer struct {
 	wg        sync.WaitGroup
 	calls     atomic.Int64
 	closeOnce sync.Once
+	reviewer  CommandReviewer
+
+	connSem chan struct{} // bounds concurrently served connections
+	connMu  sync.Mutex
+	conns   map[net.Conn]struct{} // active connections, closed by Close
+	closing bool                  // set by Close under connMu; no new conns tracked
 }
 
 // StartRPCServer binds a new per-run 0600 Unix domain socket inside a 0700
@@ -179,6 +192,11 @@ func StartRPCServer(parent context.Context, cfg RPCServerConfig) (*RPCServer, er
 		return nil, fmt.Errorf("chmod code mode RPC socket 0600: %w", err)
 	}
 
+	reviewer := cfg.Reviewer
+	if reviewer == nil {
+		reviewer = CommandReviewerFrom(parent)
+	}
+
 	ctx, cancel := context.WithCancel(parent)
 	s := &RPCServer{
 		cfg:      cfg,
@@ -192,6 +210,9 @@ func StartRPCServer(parent context.Context, cfg RPCServerConfig) (*RPCServer, er
 		ln:       ln,
 		ctx:      ctx,
 		cancel:   cancel,
+		reviewer: reviewer,
+		connSem:  make(chan struct{}, maxConcurrentRPCConns),
+		conns:    map[net.Conn]struct{}{},
 	}
 
 	s.wg.Add(1)
@@ -211,33 +232,82 @@ func (s *RPCServer) Token() string { return s.token }
 // CallCount returns the total number of authenticated RPC tool calls processed.
 func (s *RPCServer) CallCount() int { return int(s.calls.Load()) }
 
-// Close stops accepting connections, cancels in-flight calls, waits for all
-// server goroutines to exit, and removes the temporary socket directory.
+// Close stops accepting connections, cancels in-flight calls, closes every
+// active client connection (so an idle client cannot stall shutdown in a read),
+// waits for all server goroutines to exit, and removes the temporary socket
+// directory.
 func (s *RPCServer) Close() error {
 	var closeErr error
 	s.closeOnce.Do(func() {
 		s.cancel()
 		closeErr = s.ln.Close()
+		s.connMu.Lock()
+		s.closing = true
+		for c := range s.conns {
+			_ = c.Close()
+		}
+		s.connMu.Unlock()
 		s.wg.Wait()
 		_ = os.RemoveAll(s.sockDir)
 	})
 	return closeErr
 }
 
+// trackConn registers an accepted connection so Close can close it; it
+// reports false once Close has begun.
+func (s *RPCServer) trackConn(c net.Conn) bool {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if s.closing {
+		return false
+	}
+	s.conns[c] = struct{}{}
+	return true
+}
+
+func (s *RPCServer) untrackConn(c net.Conn) {
+	s.connMu.Lock()
+	delete(s.conns, c)
+	s.connMu.Unlock()
+}
+
 func (s *RPCServer) acceptLoop() {
 	defer s.wg.Done()
 	for {
+		// Take a connection slot before accepting, so at most
+		// maxConcurrentRPCConns connections are served at once.
+		select {
+		case s.connSem <- struct{}{}:
+		case <-s.ctx.Done():
+			return
+		}
 		conn, err := s.ln.Accept()
 		if err != nil {
+			<-s.connSem
 			if errors.Is(err, net.ErrClosed) || s.ctx.Err() != nil {
+				return
+			}
+			// Transient accept failure (e.g. EMFILE): back off instead of spinning.
+			select {
+			case <-time.After(10 * time.Millisecond):
+			case <-s.ctx.Done():
 				return
 			}
 			continue
 		}
+		if !s.trackConn(conn) {
+			_ = conn.Close()
+			<-s.connSem
+			return
+		}
 		s.wg.Add(1)
 		go func(c net.Conn) {
 			defer s.wg.Done()
-			defer c.Close()
+			defer func() {
+				s.untrackConn(c)
+				_ = c.Close()
+				<-s.connSem
+			}()
 			s.serveConn(c)
 		}(conn)
 	}
@@ -286,7 +356,7 @@ func readLine(r *bufio.Reader, maxBytes int) (string, error) {
 		frag, err := r.ReadSlice('\n')
 		if len(frag) > 0 {
 			if len(buf)+len(frag) > maxBytes+1 {
-				return "", fmt.Errorf("RPC request exceeds %d-byte limit", maxBytes)
+				return "", fmt.Errorf("RPC message exceeds %d-byte limit", maxBytes)
 			}
 			buf = append(buf, frag...)
 		}
@@ -295,7 +365,7 @@ func readLine(r *bufio.Reader, maxBytes int) (string, error) {
 				buf = buf[:len(buf)-1]
 			}
 			if len(buf) > maxBytes {
-				return "", fmt.Errorf("RPC request exceeds %d-byte limit", maxBytes)
+				return "", fmt.Errorf("RPC message exceeds %d-byte limit", maxBytes)
 			}
 			return string(buf), nil
 		}
@@ -304,7 +374,7 @@ func readLine(r *bufio.Reader, maxBytes int) (string, error) {
 		}
 		if errors.Is(err, io.EOF) && len(buf) > 0 {
 			if len(buf) > maxBytes {
-				return "", fmt.Errorf("RPC request exceeds %d-byte limit", maxBytes)
+				return "", fmt.Errorf("RPC message exceeds %d-byte limit", maxBytes)
 			}
 			return string(buf), nil
 		}
@@ -343,6 +413,19 @@ func (s *RPCServer) handleRequest(req RPCRequest) RPCResponse {
 	args := req.Args
 	if args == nil {
 		args = map[string]any{}
+	}
+
+	// 3b. Background commands would outlive Code Mode's timeout and process-group
+	// kill with no way to inspect or stop them (EXT-14a): refuse them outright.
+	if req.Tool == "run_command" {
+		if bg, _ := args["background"].(bool); bg {
+			return RPCResponse{
+				OK:      false,
+				IsError: true,
+				Reason:  string(errs.ReasonPolicyApprovalRequired),
+				Error:   "background commands are not permitted in code mode",
+			}
+		}
 	}
 
 	// 4. Workspace, broken-symlink, and SBX-2/SBX-3 boundary validation before policy/dispatch.
@@ -416,6 +499,20 @@ func (s *RPCServer) handleRequest(req RPCRequest) RPCResponse {
 			IsError: true,
 			Reason:  reason,
 			Error:   errMsg,
+		}
+	}
+
+	// 5b. POL-3 auto-mode reviewer for nested commands: the policy gate allowed
+	// the call, but the reviewer the host attached still gets the final say.
+	if req.Tool == "run_command" && s.reviewer != nil {
+		cmd, _ := args["command"].(string)
+		if rerr := s.reviewer(s.ctx, cmd); rerr != nil {
+			return RPCResponse{
+				OK:      false,
+				IsError: true,
+				Reason:  string(errs.ReasonPolicyApprovalRequired),
+				Error:   "auto-mode reviewer refused: " + rerr.Error(),
+			}
 		}
 	}
 
@@ -562,6 +659,10 @@ func CallRPC(ctx context.Context, sockPath, token, tool string, args map[string]
 	} else {
 		_ = conn.SetDeadline(time.Now().Add(rpcConnIOGrace))
 	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
 
 	req := RPCRequest{Token: token, Tool: tool, Args: args}
 	payload, err := json.Marshal(req)
@@ -573,13 +674,13 @@ func CallRPC(ctx context.Context, sockPath, token, tool string, args map[string]
 		return RPCResponse{}, fmt.Errorf("write RPC request: %w", err)
 	}
 
-	reader := bufio.NewReader(conn)
-	line, err := reader.ReadBytes('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
+	reader := bufio.NewReaderSize(conn, 8192)
+	line, err := readLine(reader, maxRPCRequestLineBytes)
+	if err != nil {
 		return RPCResponse{}, fmt.Errorf("read RPC response: %w", err)
 	}
 	var resp RPCResponse
-	if err := json.Unmarshal(line, &resp); err != nil {
+	if err := json.Unmarshal([]byte(line), &resp); err != nil {
 		return RPCResponse{}, fmt.Errorf("decode RPC response: %w", err)
 	}
 	return resp, nil

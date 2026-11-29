@@ -176,7 +176,10 @@ func RunStreamJSONInput(ctx context.Context, l *Loop, r io.Reader, w io.Writer, 
 				if opts.Schema != nil {
 					promptText = PromptInstruction(opts.Schema) + "\n\n" + content
 				}
-				prevHistLen := len(l.History)
+				// Snapshot the history verbatim (deep copy): compaction or masking in
+				// an interrupted turn may shrink or rewrite l.History, so a length
+				// comparison alone cannot detect what needs rolling back.
+				prevHist := CloneHistory(l.History)
 				turnCtx, turnCancel := context.WithCancel(ctx)
 				setActiveCancel(turnCancel)
 				res, runErr := runLoopStreamJSON(turnCtx, l, promptText, w, turnBase, opts.Schema)
@@ -188,11 +191,9 @@ func RunStreamJSONInput(ctx context.Context, l *Loop, r io.Reader, w io.Writer, 
 				// RoleUser turn or unanswered FunctionCall so subsequent user frames preserve
 				// valid alternating user/model turns.
 				if canceledByFrame {
-					if len(l.History) > prevHistLen {
-						l.History = l.History[:prevHistLen]
-					}
-				} else if (runErr != nil || res.Outcome == outcome.Error) && len(l.History) > prevHistLen && !historyEndsCleanly(l.History) {
-					l.History = l.History[:prevHistLen]
+					l.History = prevHist
+				} else if (runErr != nil || res.Outcome == outcome.Error) && !historyEndsCleanly(l.History) {
+					l.History = prevHist
 				}
 
 				if res.Turns > 0 {
@@ -314,7 +315,7 @@ func runLoopStreamJSON(ctx context.Context, l *Loop, prompt string, w io.Writer,
 		case "update_plan":
 			var items []map[string]any
 			if l.Exec != nil && l.Exec.Plan != nil {
-				for _, it := range l.Exec.Plan.Items {
+				for _, it := range l.Exec.Plan.Snapshot() {
 					items = append(items, map[string]any{"id": it.ID, "text": it.Text, "status": string(it.Status)})
 				}
 			}
@@ -326,10 +327,7 @@ func runLoopStreamJSON(ctx context.Context, l *Loop, prompt string, w io.Writer,
 		}
 	}
 	l.OnUsage = func(u model.Usage) {
-		dollars := 0.0
-		if l.Price != nil {
-			dollars = u.Cost(*l.Price)
-		}
+		dollars, _ := l.usageCost(u)
 		_ = pw.Usage(cur(), u.InputTokens, u.CachedInputTokens, u.OutputTokens, u.ThoughtTokens, dollars)
 	}
 
