@@ -28,24 +28,40 @@ type Action struct {
 func (r Rule) matchesArgv(argv []string, a Action) bool {
 	any := false
 	if r.Tool != "" {
+		if strings.TrimSpace(r.Tool) == "" {
+			return false
+		}
 		any = true
 		if r.Tool != a.Tool {
 			return false
 		}
 	}
 	if r.CommandPrefix != "" {
+		toks := prefixTokens(r.CommandPrefix)
+		if len(toks) == 0 {
+			return false // whitespace-only prefix never matches
+		}
 		any = true
-		if argv == nil || !matchTokens(argv, strings.Fields(r.CommandPrefix)) {
+		if argv == nil || !matchCommandPrefix(argv, toks, r.Effect != Allow) {
 			return false
 		}
 	}
 	if r.PathPrefix != "" {
+		if strings.TrimSpace(r.PathPrefix) == "" {
+			return false
+		}
 		any = true
-		if !pathMatches(a.Path, r.PathPrefix) {
+		// Deny and Ask rules match case-insensitively to prevent APFS case-variant
+		// bypasses (e.g. `cd SECRETS`); Allow rules stay case-sensitive so they
+		// never widen access on case-sensitive Linux filesystems.
+		if !pathMatches(a.Path, r.PathPrefix, r.Effect != Allow) {
 			return false
 		}
 	}
 	if r.Host != "" {
+		if strings.TrimSpace(r.Host) == "" {
+			return false
+		}
 		any = true
 		if r.Host != a.Host {
 			return false
@@ -54,13 +70,36 @@ func (r Rule) matchesArgv(argv []string, a Action) bool {
 	return any // a rule with no criteria matches nothing
 }
 
-func pathMatches(path, prefix string) bool {
-	if path == "" {
+func matchCommandPrefix(argv, toks []string, skipGitGlobalFlags bool) bool {
+	if matchTokens(argv, toks) {
+		return true
+	}
+	// For restriction rules (Deny/Ask), skip git global flags (-C, -c, --git-dir, ...)
+	// so `git -C . push` cannot evade `Deny: git push`. Allow rules keep exact
+	// matchTokens so `Allow: git status` never allows `git -c core.pager=... status`.
+	if skipGitGlobalFlags && len(argv) >= 2 && len(toks) >= 2 && argv[0] == "git" && toks[0] == "git" {
+		sub, rest := gitSubcommand(argv[1:])
+		if sub != "" && sub == toks[1] {
+			return len(toks) == 2 || matchTokens(rest, toks[2:])
+		}
+	}
+	return false
+}
+
+func pathMatches(path, prefix string, caseInsensitive bool) bool {
+	if path == "" || strings.TrimSpace(prefix) == "" {
 		return false
 	}
-	p := filepath.Clean(path)
-	pre := filepath.Clean(prefix)
-	return p == pre || strings.HasPrefix(p, pre+string(filepath.Separator))
+	p := filepath.ToSlash(filepath.Clean(path))
+	pre := filepath.ToSlash(filepath.Clean(prefix))
+	if caseInsensitive {
+		p = strings.ToLower(p)
+		pre = strings.ToLower(pre)
+	}
+	if pre == "/" {
+		return strings.HasPrefix(p, "/")
+	}
+	return p == pre || strings.HasPrefix(p, pre+"/")
 }
 
 // Policy is a set of rules (POL-1).
@@ -68,74 +107,33 @@ type Policy struct {
 	Rules []Rule
 }
 
-// Evaluate returns the decision for an action and whether any rule matched. Deny
-// always wins. A command is decomposed into its simple commands (chaining,
-// pipes, substitutions): a deny matching any part denies the whole, and an allow
-// is returned only when the command is a single simple command and every part is
-// allowed — a chained or unparseable command never auto-allows (POL-1).
+// Evaluate returns the decision for an action and whether any rule matched
+// (POL-1, POL-7). It delegates to EvaluateCompound so every caller shares the
+// same wrapper/shell/compound AST precision (Deny > Ask > Allow).
 func (p Policy) Evaluate(a Action) (Decision, bool) {
-	return p.evaluate(a, 0)
-}
-
-func (p Policy) evaluate(a Action, depth int) (Decision, bool) {
-	if a.Command == "" {
-		return p.evalArgv(nil, a)
-	}
-	an := analyze(a.Command)
-	if !an.parseOK {
-		return p.evalArgv(nil, a) // only non-command rules can apply; command allows cannot
-	}
-	anyMatch := false
-	allAllow := true
-	for _, raw := range an.argvs {
-		argv := stripEnvAndPath(raw)
-		d, m := p.evalArgv(argv, a)
-		if m {
-			anyMatch = true
-		}
-		if d == Deny {
-			return Deny, true
-		}
-		if d != Allow {
-			allAllow = false
-		}
-		// Recurse into wrapper shells (`sh -c '...'`, `bash -lc '...'`, `eval ...`)
-		// so explicit command deny rules cannot be bypassed via nesting (POL-1).
-		if depth < 8 {
-			if inner := wrapperInner(argv); inner != "" && inner != a.Command {
-				innerAction := a
-				innerAction.Command = inner
-				id, im := p.evaluate(innerAction, depth+1)
-				if im {
-					anyMatch = true
-				}
-				if id == Deny {
-					return Deny, true
-				}
-				allAllow = false // wrapped commands never auto-allow
-			}
-		}
-	}
-	if len(an.argvs) > 0 && an.simple && allAllow {
-		return Allow, true
-	}
-	return Ask, anyMatch
+	return p.EvaluateCompound(a)
 }
 
 func (p Policy) evalArgv(argv []string, a Action) (Decision, bool) {
 	matched := false
+	ask := false
 	allow := false
 	for _, r := range p.Rules {
 		if !r.matchesArgv(argv, a) {
 			continue
 		}
 		matched = true
-		if r.Effect == Deny {
+		switch r.Effect {
+		case Deny:
 			return Deny, true
-		}
-		if r.Effect == Allow {
+		case Ask:
+			ask = true
+		case Allow:
 			allow = true
 		}
+	}
+	if ask {
+		return Ask, true
 	}
 	if allow {
 		return Allow, true
@@ -144,12 +142,12 @@ func (p Policy) evalArgv(argv []string, a Action) (Decision, bool) {
 }
 
 // Merge combines the user and repo policies under the repo-narrows-user rule
-// (POL-1): the repo may add deny rules (narrowing), but its allow rules are
-// dropped, because the repo file can only narrow, never widen.
+// (POL-1): the repo may add Deny and Ask restrictions (narrowing), while its
+// Allow rules are dropped, matching OnlyRestrictions.
 func Merge(user, repo Policy) Policy {
 	out := Policy{Rules: append([]Rule{}, user.Rules...)}
 	for _, r := range repo.Rules {
-		if r.Effect == Deny {
+		if r.Effect == Deny || r.Effect == Ask {
 			out.Rules = append(out.Rules, r)
 		}
 	}

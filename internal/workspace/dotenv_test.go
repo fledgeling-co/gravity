@@ -88,3 +88,58 @@ func TestDotenvTailKeepsLineRedacted(t *testing.T) {
 		t.Errorf("plain benign values should stay visible:\n%s", red)
 	}
 }
+
+// WS-6 / b1-016: Rehydrate must preserve multi-line dotenv secrets intact even
+// when lines are inserted or deleted above them, when continuation lines
+// contain '=', or when export/unparsed lines shift.
+func TestRehydrateShiftedMultiLineSecrets(t *testing.T) {
+	real := strings.Join([]string{
+		`# header`,
+		`API_KEY=real_api_key_value`,
+		`export PRIVATE_KEY="-----BEGIN KEY-----`,
+		`API_KEY=inside_cert_body_not_a_key`,
+		`line3_secret_body`,
+		`-----END KEY-----"`,
+		`UNPARSED_RAW_SECRET_LINE`,
+		`PORT=3000`,
+	}, "\n")
+
+	red := RedactSecretFileContent(real)
+	// Insert two lines above the multi-line secret and change PORT=3000 -> PORT=4000.
+	edited := "# added line 1\nNEW_VAR=hello\n" + strings.Replace(red, "PORT=3000", "PORT=4000", 1)
+	got := Rehydrate(edited, real)
+
+	want := strings.Join([]string{
+		`# added line 1`,
+		`NEW_VAR=hello`,
+		`# header`,
+		`API_KEY=real_api_key_value`,
+		`export PRIVATE_KEY="-----BEGIN KEY-----`,
+		`API_KEY=inside_cert_body_not_a_key`,
+		`line3_secret_body`,
+		`-----END KEY-----"`,
+		`UNPARSED_RAW_SECRET_LINE`,
+		`PORT=4000`,
+	}, "\n")
+	if got != want {
+		t.Fatalf("Rehydrate after line insertion corrupted file:\ngot:\n%s\n\nwant:\n%s", got, want)
+	}
+
+	// Delete the header line above the multi-line secret (shift upward) and replace API_KEY with a new literal.
+	redLines := strings.Split(red, "\n")
+	// Drop `# header` (line 0) and change API_KEY line (line 1) to a new value.
+	shiftedUp := strings.Join(append([]string{"API_KEY=new_literal_val"}, redLines[2:]...), "\n")
+	gotUp := Rehydrate(shiftedUp, real)
+	wantUp := strings.Join([]string{
+		`API_KEY=new_literal_val`,
+		`export PRIVATE_KEY="-----BEGIN KEY-----`,
+		`API_KEY=inside_cert_body_not_a_key`,
+		`line3_secret_body`,
+		`-----END KEY-----"`,
+		`UNPARSED_RAW_SECRET_LINE`,
+		`PORT=3000`,
+	}, "\n")
+	if gotUp != wantUp {
+		t.Fatalf("Rehydrate after upward shift corrupted file:\ngot:\n%s\n\nwant:\n%s", gotUp, wantUp)
+	}
+}

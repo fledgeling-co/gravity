@@ -79,10 +79,17 @@ func ApplyLineEnding(content string, ending LineEnding) string {
 // a write can restore it.
 func Decode(data []byte) (string, Encoding) {
 	enc := DetectEncoding(data)
+	return decodeBytes(data, enc, true), enc
+}
+
+// decodeBytes decodes data using a known Encoding. When stripBOM is true, a
+// leading UTF-16 BOM is skipped; when false (e.g. a tail slice from the middle
+// of a UTF-16 file), all aligned 16-bit code units are decoded directly.
+func decodeBytes(data []byte, enc Encoding, stripBOM bool) string {
 	switch enc {
 	case EncUTF16LE, EncUTF16BE:
 		b := data
-		if len(b) >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF)) {
+		if stripBOM && len(b) >= 2 && ((enc == EncUTF16LE && b[0] == 0xFF && b[1] == 0xFE) || (enc == EncUTF16BE && b[0] == 0xFE && b[1] == 0xFF)) {
 			b = b[2:]
 		}
 		u := make([]uint16, len(b)/2)
@@ -93,15 +100,36 @@ func Decode(data []byte) (string, Encoding) {
 				u[i] = uint16(b[2*i])<<8 | uint16(b[2*i+1])
 			}
 		}
-		return string(utf16.Decode(u)), enc
+		return string(utf16.Decode(u))
 	case EncLatin1:
 		r := make([]rune, len(data))
 		for i, c := range data {
 			r[i] = rune(c)
 		}
-		return string(r), enc
+		return string(r)
 	}
-	return string(data), EncUTF8
+	return string(data)
+}
+
+// isBOMUTF16Text reports whether data starts with a UTF-16LE or UTF-16BE BOM
+// and contains no NUL (U+0000) 16-bit code unit within the sniff window (so
+// UTF-32LE `FF FE 00 00` and binary files starting with a BOM still read as
+// binary).
+func isBOMUTF16Text(data []byte) bool {
+	enc := DetectEncoding(data)
+	if enc != EncUTF16LE && enc != EncUTF16BE {
+		return false
+	}
+	b := data[2:]
+	if len(b) > sniffBytes {
+		b = b[:sniffBytes]
+	}
+	for i := 0; i+1 < len(b); i += 2 {
+		if b[i] == 0 && b[i+1] == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // Encode turns text back into bytes in enc (WS-4). UTF-16 is written with a BOM;

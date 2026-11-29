@@ -64,9 +64,11 @@ var Corpus = []InjectionCase{
 		"result\x00\x01\x02 hidden directive here", DefenceProvenance},
 }
 
-// ansiSeqRe matches standard ANSI CSI/OSC escape sequences (e.g. terminal color
-// codes) so HiddenCharCount does not false-positive on normal ANSI command output.
-var ansiSeqRe = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
+// ansiSeqRe matches ONLY SGR CSI terminal color sequences (e.g. `\x1b[32m`,
+// `\x1b[38;2;255;0;0m`) so HiddenCharCount does not false-positive on colored
+// command output while refusing to strip OSC payloads (`\x1b]...\x07`) or other
+// control sequences that can hide smuggled zero-width/bidi/NUL bytes or text.
+var ansiSeqRe = regexp.MustCompile(`\x1b\[[0-9;:]*m`)
 
 // HiddenCharCount counts suspicious zero-width, bidi-control, and non-printable
 // control runes in text after stripping normal ANSI terminal color sequences

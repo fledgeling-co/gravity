@@ -3,10 +3,12 @@ package sandbox
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	neturl "net/url"
 	"os"
 	"os/exec"
@@ -217,5 +219,208 @@ func TestProxyConnectTunnelDrainsFullPayload(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("tunneled response truncated: got %d bytes, want %d bytes", len(got), len(want))
+	}
+}
+
+// b1-010: normHost canonicalizes IPv6/IPv4-mapped forms; proxy blocks
+// DNS-rebinding SSRF to loopback/IMDS/private IPs; pipelined bytes after
+// CONNECT are preserved; Close() tears down active tunnels; p.denied is capped.
+func TestProxySSRFAndIPCanonicalization(t *testing.T) {
+	// IP canonicalization in NetworkPolicy.Allows / DenyHosts.
+	np := NetworkPolicy{
+		AllowHosts: []string{"127.0.0.1", "::1", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1"},
+		DenyHosts:  []string{"127.0.0.1", "::1"},
+	}
+	for _, alias := range []string{
+		"[0:0:0:0:0:0:0:1]:8080",
+		"[::ffff:127.0.0.1]:8080",
+		"[::ffff:7f00:1]:8080",
+		"127.0.0.1:8080",
+		"[::1]:8080",
+	} {
+		if np.Allows(alias) {
+			t.Errorf("Allows(%q) = true, want false (DenyHosts canonical match)", alias)
+		}
+	}
+
+	// DNS-rebinding SSRF: allowlisted domain resolving to loopback/IMDS/private must be 403.
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("LOCALHOST-SECRET"))
+	}))
+	defer up.Close()
+	_, upPort, err := net.SplitHostPort(strings.TrimPrefix(up.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := StartProxy(NetworkPolicy{AllowHosts: []string{
+		"rebind.example.com",
+		"imds.example.com",
+		"priv.example.com",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.lookupIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "rebind.example.com":
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		case "imds.example.com":
+			return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+		case "priv.example.com":
+			return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
+		default:
+			return nil, net.UnknownNetworkError(host)
+		}
+	}
+
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(mustURL(t, "http://"+p.Addr))}}
+	for _, targetURL := range []string{
+		"http://rebind.example.com:" + upPort + "/",
+		"http://imds.example.com/latest/meta-data/",
+		"http://priv.example.com/",
+	} {
+		resp, err := client.Get(targetURL)
+		if err != nil {
+			t.Fatalf("GET %s error: %v", targetURL, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("GET %s status = %d, want 403 (body=%q)", targetURL, resp.StatusCode, string(body))
+		}
+		if strings.Contains(string(body), "LOCALHOST-SECRET") {
+			t.Fatalf("DNS-rebinding SSRF reached localhost via %s", targetURL)
+		}
+	}
+
+	// CONNECT to rebind.example.com must also be 403.
+	conn, err := net.DialTimeout("tcp", p.Addr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	_, _ = conn.Write([]byte("CONNECT rebind.example.com:" + upPort + " HTTP/1.1\r\nHost: rebind.example.com:" + upPort + "\r\n\r\n"))
+	status, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || !strings.Contains(status, "403") {
+		t.Fatalf("CONNECT rebind.example.com status = %q err=%v, want 403", status, err)
+	}
+}
+
+// b1-010: pipelined bytes after CONNECT headers are drained from bufio.Reader,
+// Close() tears down active tunnels, and Denied() is capped.
+func TestProxyConnectPipelinedDrainCloseAndDeniedCap(t *testing.T) {
+	// 1. Echo server verifies pipelined bytes sent in the same write as CONNECT headers arrive intact.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	gotUpstream := make(chan string, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		b, _ := io.ReadAll(c)
+		gotUpstream <- string(b)
+	}()
+
+	p, err := StartProxy(NetworkPolicy{AllowHosts: []string{ln.Addr().String()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	conn, err := net.DialTimeout("tcp", p.Addr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	// Send CONNECT request + pipelined payload in a single Write so net/http buffers payload into bufio.Reader.
+	pipelined := "PIPELINED-CLIENT-HELLO-PAYLOAD"
+	req := "CONNECT " + ln.Addr().String() + " HTTP/1.1\r\nHost: " + ln.Addr().String() + "\r\n\r\n" + pipelined
+	if _, err := conn.Write([]byte(req)); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	statusLine, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(statusLine, "200") {
+		t.Fatalf("CONNECT status = %q err=%v", statusLine, err)
+	}
+	for {
+		l, err := br.ReadString('\n')
+		if err != nil || l == "\r\n" {
+			break
+		}
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
+	_, _ = io.ReadAll(br)
+	_ = conn.Close()
+
+	select {
+	case got := <-gotUpstream:
+		if got != pipelined {
+			t.Fatalf("pipelined CONNECT payload lost/corrupted: got %q, want %q", got, pipelined)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for pipelined CONNECT payload")
+	}
+
+	// 2. Active hung CONNECT tunnel must be torn down promptly when Proxy.Close() is called.
+	hangLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hangLn.Close()
+	upAccepted := make(chan net.Conn, 1)
+	go func() {
+		if c, err := hangLn.Accept(); err == nil {
+			upAccepted <- c
+		}
+	}()
+	p2, err := StartProxy(NetworkPolicy{AllowHosts: []string{hangLn.Addr().String()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := net.DialTimeout("tcp", p2.Addr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	_, _ = c2.Write([]byte("CONNECT " + hangLn.Addr().String() + " HTTP/1.1\r\nHost: " + hangLn.Addr().String() + "\r\n\r\n"))
+	br2 := bufio.NewReader(c2)
+	line, err := br2.ReadString('\n')
+	if err != nil || !strings.Contains(line, "200") {
+		t.Fatalf("CONNECT status = %q err=%v", line, err)
+	}
+	for {
+		l, err := br2.ReadString('\n')
+		if err != nil || l == "\r\n" {
+			break
+		}
+	}
+	upConn := <-upAccepted
+	defer upConn.Close()
+
+	// Closing proxy must close the active tunnel so client Read unblocks immediately.
+	_ = p2.Close()
+	_ = c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 16)
+	if _, err := br2.Read(buf); err == nil {
+		t.Fatal("expected tunnel read to terminate after Proxy.Close()")
+	}
+
+	// 3. Denied log is bounded at maxDeniedHosts.
+	for i := 0; i < maxDeniedHosts+200; i++ {
+		p.recordDenied("denied.invalid")
+	}
+	if got := len(p.Denied()); got != maxDeniedHosts {
+		t.Fatalf("len(Denied()) = %d, want capped at %d", got, maxDeniedHosts)
 	}
 }

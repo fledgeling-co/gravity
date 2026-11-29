@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"net"
+	"net/netip"
 	"strings"
 )
 
@@ -54,7 +55,8 @@ func (p NetworkPolicy) Allows(host string) bool {
 }
 
 // normHost splits host[:port] into a canonical host (lower case, no trailing
-// dot, no IPv6 brackets) and its port, "" when none was given.
+// dot, no IPv6 brackets, canonicalized/unmapped IP literals) and its port, ""
+// when none was given.
 func normHost(s string) (host, port string) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if s == "" {
@@ -64,7 +66,42 @@ func normHost(s string) (host, port string) {
 		s, port = hh, pp
 	}
 	s = strings.TrimSuffix(strings.Trim(s, "[]"), ".")
+	if addr, err := netip.ParseAddr(s); err == nil {
+		s = addr.WithZone("").Unmap().String()
+	}
 	return s, port
+}
+
+// deniesIP reports whether ip matches any literal IP in DenyHosts.
+func (p NetworkPolicy) deniesIP(ip netip.Addr) bool {
+	want := ip.WithZone("").Unmap()
+	for _, d := range p.DenyHosts {
+		dh, _ := normHost(d)
+		if addr, err := netip.ParseAddr(dh); err == nil && addr.WithZone("").Unmap() == want {
+			return true
+		}
+	}
+	return false
+}
+
+// allowsLiteralIP reports whether ip (and optional port) is explicitly
+// allowlisted as a literal IP in AllowHosts and not present in DenyHosts.
+func (p NetworkPolicy) allowsLiteralIP(ip netip.Addr, port string) bool {
+	if p.deniesIP(ip) {
+		return false
+	}
+	want := ip.WithZone("").Unmap()
+	for _, a := range p.AllowHosts {
+		ah, aport := normHost(a)
+		addr, err := netip.ParseAddr(ah)
+		if err != nil || addr.WithZone("").Unmap() != want {
+			continue
+		}
+		if aport == "" || aport == port {
+			return true
+		}
+	}
+	return false
 }
 
 // NetworkEnabled reports whether any network is permitted (SBX-4). Off by default.

@@ -49,34 +49,20 @@ func within(root, target string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
-// resolveExisting resolves symlinks on the longest existing prefix of abs and
-// re-appends the non-existent remainder, so a path to a not-yet-created file is
-// still checked against where its real parent points.
-func resolveExisting(abs string) string {
-	abs = filepath.Clean(abs)
-	rest := ""
-	cur := abs
-	for {
-		if real, err := filepath.EvalSymlinks(cur); err == nil {
-			return filepath.Join(real, rest)
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return abs // nothing resolved; fall back to the clean path
-		}
-		rest = filepath.Join(filepath.Base(cur), rest)
-		cur = parent
-	}
-}
-
 // Resolve turns a (possibly relative) path into an absolute, symlink-resolved
-// path and refuses one that escapes the workspace or temp dir (WS-5).
+// path — following dangling symlinks as well as existing ones — and refuses any
+// path that escapes the workspace or temp dir or hits a symlink loop (WS-5).
 func (w *Workspace) Resolve(path string) (string, error) {
 	abs := path
 	if !filepath.IsAbs(abs) {
 		abs = filepath.Join(w.Root, abs)
 	}
-	real := resolveExisting(abs)
+	real, rerr := resolveWithBrokenSymlinks(abs)
+	if rerr != nil {
+		return "", errs.New(errs.ReasonPathOutsideWorkspace,
+			"path could not be safely resolved: "+rerr.Error(),
+			map[string]string{"path": path})
+	}
 	if within(w.Root, real) {
 		return real, nil
 	}
@@ -93,8 +79,13 @@ func (w *Workspace) Resolve(path string) (string, error) {
 		map[string]string{"path": path, "resolved": real, "root": w.Root})
 }
 
-// IsBinary reports whether data looks binary (a null byte in the sniff window, WS-2).
+// IsBinary reports whether data looks binary (a null byte in the sniff window,
+// WS-2). BOM-marked UTF-16LE/BE text (WS-4) is not treated as binary unless it
+// contains a U+0000 code unit.
 func IsBinary(data []byte) bool {
+	if isBOMUTF16Text(data) {
+		return false
+	}
 	n := len(data)
 	if n > sniffBytes {
 		n = sniffBytes
@@ -148,26 +139,23 @@ func (w *Workspace) StatRegular(path string) (string, os.FileInfo, error) {
 	return real, fi, nil
 }
 
-// View reads a file subject to the containment, binary and size rules (WS-2,
-// WS-3). An over-ceiling file is read only at its head and tail — never whole —
-// so its size cannot drive an unbounded allocation.
+// View reads a file subject to the containment, binary, encoding, and size
+// rules (WS-2, WS-3, WS-4). An over-ceiling file is read only at its head and
+// tail — never whole — and even the small-file path is bounded by w.Max() so a
+// growing or pseudo-filesystem file cannot drive an unbounded allocation.
 func (w *Workspace) View(path string) (FileView, error) {
 	real, err := w.Resolve(path)
 	if err != nil {
 		return FileView{}, err
 	}
-	fi, err := os.Stat(real)
+	f, fi, err := openRegularForView(real)
 	if err != nil {
 		return FileView{}, err
 	}
 	fv := FileView{Path: path, Size: fi.Size()}
-	if !fi.Mode().IsRegular() {
+	if f == nil {
 		fv.Note = "not a regular file; not shown"
 		return fv, nil
-	}
-	f, err := os.Open(real)
-	if err != nil {
-		return FileView{}, err
 	}
 	defer f.Close()
 
@@ -182,29 +170,74 @@ func (w *Workspace) View(path string) (FileView, error) {
 		fv.Note = "binary file; not shown as text"
 		return fv, nil
 	}
+	enc := DetectEncoding(head)
+	maxBytes := w.Max()
 
-	if fi.Size() > w.Max() {
+	truncateView := func(size int64) FileView {
+		fv.Size = size
 		fv.Truncated = true
-		fv.Head = string(head)
-		if fi.Size() > int64(tailWindow) {
-			tbuf := make([]byte, tailWindow)
-			if _, err := f.ReadAt(tbuf, fi.Size()-int64(tailWindow)); err == nil || err == io.EOF {
-				fv.Tail = string(tbuf)
-			}
-		}
+		fv.Head = decodeBytes(head, enc, true)
+		fv.Tail = readViewTail(f, size, enc)
 		fv.Note = "file exceeds the size ceiling; showing head and tail — use a line range or grep_search"
-		return fv, nil
+		return fv
 	}
 
-	// small enough to read whole (bounded by the ceiling)
-	rest, err := io.ReadAll(f)
+	if fi.Size() > maxBytes || int64(hn) > maxBytes {
+		size := fi.Size()
+		if int64(hn) > size {
+			size = int64(hn)
+		}
+		return truncateView(size), nil
+	}
+
+	// Small enough according to Stat, but still bound the read to maxBytes+1 so
+	// a growing or size-0 procfs file cannot cause unbounded memory allocation.
+	remaining := maxBytes - int64(hn)
+	rest, err := io.ReadAll(io.LimitReader(f, remaining+1))
 	if err != nil {
 		return FileView{}, err
 	}
-	data := append(append([]byte{}, head...), rest...)
-	fv.Content = string(data)
-	fv.Lines = countLines(data)
+	totalRead := int64(hn) + int64(len(rest))
+	if totalRead > maxBytes {
+		size := totalRead
+		if curInfo, serr := f.Stat(); serr == nil && curInfo.Size() > size {
+			size = curInfo.Size()
+		}
+		return truncateView(size), nil
+	}
+
+	data := make([]byte, 0, int(totalRead))
+	data = append(data, head...)
+	data = append(data, rest...)
+	text := decodeBytes(data, enc, true)
+	fv.Size = totalRead
+	fv.Content = text
+	fv.Lines = countLines([]byte(text))
 	return fv, nil
+}
+
+// readViewTail reads up to tailWindow bytes from the end of f using size,
+// slicing strictly to the bytes ReadAt actually read (preventing trailing NUL
+// leaks on concurrent shrink) and aligning offsets to 2-byte code-unit
+// boundaries for UTF-16LE/BE files.
+func readViewTail(f *os.File, size int64, enc Encoding) string {
+	if size <= int64(tailWindow) {
+		return ""
+	}
+	tailOff := size - int64(tailWindow)
+	if enc == EncUTF16LE || enc == EncUTF16BE {
+		if tailOff < 2 {
+			tailOff = 2
+		} else if tailOff%2 != 0 {
+			tailOff++
+		}
+	}
+	tbuf := make([]byte, tailWindow)
+	tn, err := f.ReadAt(tbuf, tailOff)
+	if (err == nil || err == io.EOF) && tn > 0 {
+		return decodeBytes(tbuf[:tn], enc, false)
+	}
+	return ""
 }
 
 func countLines(data []byte) int {

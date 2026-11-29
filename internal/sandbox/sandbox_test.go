@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -227,4 +228,101 @@ func containsArg(args []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// b1-007: WrapCommand and WrapCommandWithExtraDirs must place "--" immediately
+// before argv so a leading-dash argv[0] cannot inject sandbox-exec/bwrap flags.
+func TestWrapCommandInsertsEndOfOptionsTerminator(t *testing.T) {
+	argv := []string{"--bind", "/", "/", "/bin/sh"}
+	w1, _, err := WrapCommand(StateBwrap, "/ws", "/home/u", NetworkPolicy{}, argv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	termIdx := len(w1) - len(argv) - 1
+	if termIdx < 0 || w1[termIdx] != "--" {
+		t.Fatalf("WrapCommand missing '--' immediately before argv: %v", w1)
+	}
+	w2, _, err := WrapCommandWithExtraDirs(StateBwrap, "/ws", nil, "/home/u", NetworkPolicy{}, argv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	termIdx2 := len(w2) - len(argv) - 1
+	if termIdx2 < 0 || w2[termIdx2] != "--" {
+		t.Fatalf("WrapCommandWithExtraDirs missing '--' immediately before argv: %v", w2)
+	}
+}
+
+// b1-008 + gap-005: WriteDenied blocks workspace policy.json (exact basename)
+// and Gravity config dirs without falsely denying normal repo paths like
+// internal/gravity/config.go or docs/my_policy.yaml.
+func TestWriteDeniedPolicyJSONAndConfigScoping(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "/tmp/custom-xdg")
+	for _, denied := range []string{
+		"policy.json",
+		"/repo/policy.json",
+		"/repo/POLICY.JSON",
+		"/repo/policy.yaml",
+		"/repo/.mcp.json",
+		"/repo/.MCP.JSON",
+		"/home/u/.config/gravity/config",
+		"/home/u/.config/gravity/configurations/default.yaml",
+		"/home/u/.config/gravity/mcp.json",
+		"/home/u/.config/gravity/keybindings.yaml",
+		"/tmp/custom-xdg/gravity/policy.json",
+		"/etc/gravity/config",
+	} {
+		if !WriteDenied(denied) {
+			t.Errorf("WriteDenied(%q) = false, want true", denied)
+		}
+	}
+	for _, allowed := range []string{
+		"internal/gravity/config.go",
+		"/repo/internal/gravity/config/loader.go",
+		"docs/my_policy.yaml",
+		"docs/my_policy.json",
+		"src/not.mcp.json",
+	} {
+		if WriteDenied(allowed) {
+			t.Errorf("WriteDenied(%q) = true, want false", allowed)
+		}
+	}
+}
+
+// b1-008: single-dir SeatbeltProfile and BwrapArgs canonicalize symlinked home
+// and enforce SBX-3 read AND write masks even when workspace == home.
+func TestSingleDirProfilesCanonicalizeAndMaskCredentials(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	if err := os.MkdirAll(filepath.Join(realHome, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realHome, ".netrc"), []byte("machine x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	canonHome := canonicalSandboxPath(realHome)
+
+	prof := SeatbeltProfile(linkHome, linkHome, NetworkPolicy{})
+	wantRead := `(deny file-read* (subpath "` + filepath.Join(canonHome, ".ssh") + `"))`
+	wantWrite := `(deny file-write* (subpath "` + filepath.Join(canonHome, ".ssh") + `"))`
+	if !strings.Contains(prof, wantRead) || !strings.Contains(prof, wantWrite) {
+		t.Fatalf("single-dir SeatbeltProfile missing canonicalized SBX-3 read/write denies:\n%s", prof)
+	}
+	allowIdx := strings.Index(prof, `(allow file-write* (subpath "`+canonHome+`"))`)
+	denyIdx := strings.Index(prof, wantWrite)
+	if allowIdx < 0 || denyIdx <= allowIdx {
+		t.Fatalf("SBPL precedence broken in single-dir SeatbeltProfile: allowIdx=%d denyIdx=%d", allowIdx, denyIdx)
+	}
+
+	bargs := BwrapArgs(linkHome, linkHome, NetworkPolicy{})
+	joined := strings.Join(bargs, " ")
+	if !strings.Contains(joined, "--tmpfs "+filepath.Join(canonHome, ".ssh")) {
+		t.Errorf("single-dir BwrapArgs missing --tmpfs mask for ~/.ssh:\n%s", joined)
+	}
+	if !strings.Contains(joined, "--ro-bind /dev/null "+filepath.Join(canonHome, ".netrc")) {
+		t.Errorf("single-dir BwrapArgs missing --ro-bind /dev/null mask for existing ~/.netrc:\n%s", joined)
+	}
 }

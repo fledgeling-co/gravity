@@ -2,9 +2,11 @@ package policy
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Policy files (POL-1). Rules are declared in a JSON file — .gravity/policy.json
@@ -43,13 +45,23 @@ func LoadFile(path string) (Policy, error) {
 		return Policy{}, err
 	}
 	p := Policy{}
-	for _, r := range pj.Rules {
-		eff := Ask
+	var parseErrs []error
+	for i, r := range pj.Rules {
+		var eff Decision
 		switch r.Effect {
 		case "allow":
 			eff = Allow
 		case "deny":
 			eff = Deny
+		case "ask":
+			eff = Ask
+		default:
+			// Report an error for unknown effects (e.g. a typo like "denyy"),
+			// while still returning valid rules and failing closed as Ask for
+			// the malformed rule so callers that ignore LoadFile errors never
+			// silently drop valid Deny rules or widen the rule to Allow.
+			eff = Ask
+			parseErrs = append(parseErrs, fmt.Errorf("policy rule %d: unknown effect %q", i, r.Effect))
 		}
 		rule := Rule{
 			Effect: eff, Tool: r.Tool, CommandPrefix: r.CommandPrefix,
@@ -60,7 +72,7 @@ func LoadFile(path string) (Policy, error) {
 		}
 		p.Rules = append(p.Rules, rule)
 	}
-	return p, nil
+	return p, errors.Join(parseErrs...)
 }
 
 // OnlyRestrictions returns a copy of p with its Allow rules removed, so an
@@ -79,11 +91,14 @@ func OnlyRestrictions(p Policy) Policy {
 	return out
 }
 
-// matchesEverything reports whether a rule has no matcher set, so it would match
-// every action. An Allow that matches everything is never intended and is dropped
-// by the loader.
+// matchesEverything reports whether a rule has no non-whitespace matcher set,
+// so it would match every action. An Allow that matches everything is never
+// intended and is dropped by the loader / refused by AppendRule.
 func (r Rule) matchesEverything() bool {
-	return r.Tool == "" && r.CommandPrefix == "" && r.PathPrefix == "" && r.Host == ""
+	return strings.TrimSpace(r.Tool) == "" &&
+		len(prefixTokens(r.CommandPrefix)) == 0 &&
+		strings.TrimSpace(r.PathPrefix) == "" &&
+		strings.TrimSpace(r.Host) == ""
 }
 
 // Describe renders a rule as a human-readable line, for the suggested rule shown
@@ -138,12 +153,39 @@ func AppendRule(path string, r Rule) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(out, '\n'), 0o600); err != nil {
+	f, err := os.CreateTemp(dir, ".policy-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(append(out, '\n')); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
